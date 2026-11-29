@@ -7,7 +7,7 @@ included in this release or the app bundle.
 ## Changes
 
 This release collects three firmware drops — 1.3.54 (maps), 1.3.55 (VESC Tool)
-and 1.3.56 (USB flashing, Wi-Fi debug) — since the last published one, 1.3.53.
+and 1.3.56 (USB flashing) — since the last published one, 1.3.53.
 
 ### Flash the head unit from the phone over USB, and have it write
 
@@ -39,21 +39,6 @@ and 1.3.56 (USB flashing, Wi-Fi debug) — since the last published one, 1.3.53.
   checked before the first erase, and the ROM's MD5 is verified afterwards.
 - `usb_serial` is vendored at `flutter-application/packages/usb_serial` and
   patched for the CH343/CH343P bridge.
-
-### Debug the head unit over Wi-Fi, with no cable attached
-
-- A second transport for the debug commands, next to the UART/USB console:
-  **TCP on port 3333** (`CONFIG_DEBUG_WIFI_BRIDGE`, off in release builds). It
-  streams the log live and runs the same `screenshot` / `tap` / `swipe` /
-  `uimode` / `tasks` / `lvtimers` / `navstat` set, which now lives in one file
-  (`main/debug_cmds.c`) shared by both bridges.
-- Reachable at `192.168.4.1:3333` from the head unit's SoftAP; the firmware logs
-  that line on boot. Logs come from the existing 1 MB PSRAM ring
-  (`components/log_capture`) through a new cursor-based `log_capture_read()`, and
-  the client is first sent the last 32 KB — the boot log is already in there.
-- Host tools: `scripts/wifi_debug.py` for the head unit, and
-  `scripts/phone_wifi.py` for ADB over Wi-Fi (pair/connect/discover/status/logs)
-  — the only way to watch the phone while its USB port flashes the head unit.
 
 ### VESC Tool through the display works again
 
@@ -90,7 +75,7 @@ each image is 1.3.56. The APK was built from the app sources of 0.3.69 (build
 number 133) and carries the three images plus their 0x20000-byte heads. The
 merged USB images were generated from each board's `flasher_args.json`.
 `release/SHA256SUMS.txt` was regenerated from the seven published artifacts.
-Release builds keep the UART and Wi-Fi debug bridges off.
+Release builds keep the debug bridges off.
 
 The USB-flashing fixes were found and closed against a real board; the VESC Tool
 bridge fix is built for all three boards and validated by its code paths, so
