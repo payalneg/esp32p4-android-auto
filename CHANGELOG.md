@@ -9,7 +9,7 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
-## Unreleased (Android app)
+## 1.3.56 — 2026-11-25 (Android app 0.3.69+133)
 
 ### USB flashing now actually writes (five defects, found on hardware)
 
