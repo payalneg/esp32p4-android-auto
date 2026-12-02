@@ -1,6 +1,8 @@
 9594bfca0626f221a7a2df0505876bcff2bafd833da2d79a0e3fe5d4bc311089  aa_bridge-0.3.69.apk
 6e675e0c2e0812df6952ace0f97c5f810da604e4289a0c0322d0c136d96c490d  esp32p4_android_auto-jc4880-1.3.56-merged.bin
 6a249de45f8fcda06046202c966c4daa422debc2036406917f417bc755bb032d  esp32p4_android_auto-jc4880-1.3.56.bin
+c3d435c17fba0142c09bbb5a3a2876cd29ce403940c627cb6192c0060eb48a1a  esp32p4_android_auto-jc4880-rev3-1.3.56-merged.bin
+05ab5609df132bd4aba6672bc6d2f41e060502593527ee0a79d0e7ff1fd0ac67  esp32p4_android_auto-jc4880-rev3-1.3.56.bin
 95ff9b5b0cc194d83293fd45bde9b16dc834ff93bfe53e82c0c45616d32f13b8  esp32p4_android_auto-waveshare-1.3.56-merged.bin
 59c58238ea1443a4aa29c36db2c1f244dede6a0ce7d64fe64cfa7d3586c0749d  esp32p4_android_auto-waveshare-1.3.56.bin
 fea7818c52659eee02e3add14d8caec92f00f335c6e33595342d2cd25439312f  esp32p4_android_auto-waveshare-rev3-1.3.56-merged.bin

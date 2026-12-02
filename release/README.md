@@ -1,7 +1,9 @@
 # Firmware 1.3.56 / Android app 0.3.69
 
 ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 133, compile SDK 36.
-The APK includes the three P4 OTA images below. S3 remains paused and is not
+The APK carries three P4 OTA images (waveshare, waveshare-rev3, jc4880): it was
+built before the `jc4880-rev3` profile existed. That fourth image is published in
+this folder for USB recovery and direct OTA upload; S3 remains paused and is not
 included in this release or the app bundle.
 
 ## Changes
@@ -70,12 +72,13 @@ and 1.3.56 (USB flashing) — since the last published one, 1.3.53.
 
 ## Validation
 
-All three P4 images were rebuilt in this release; the version string embedded in
-each image is 1.3.56. The APK was built from the app sources of 0.3.69 (build
-number 133) and carries the three images plus their 0x20000-byte heads. The
-merged USB images were generated from each board's `flasher_args.json`.
-`release/SHA256SUMS.txt` was regenerated from the seven published artifacts.
-Release builds keep the debug bridges off.
+All three P4 images of 1.3.56 were rebuilt for the release; the version string
+embedded in each image is 1.3.56. `jc4880-rev3` was built from the same tree
+afterwards (same version string) and added to this folder. The APK was built from
+the app sources of 0.3.69 (build number 133) and carries the three images plus
+their 0x20000-byte heads. The merged USB images were generated from each board's
+`flasher_args.json`. `release/SHA256SUMS.txt` was regenerated from the nine
+published artifacts. Release builds keep the debug bridges off.
 
 The USB-flashing fixes were found and closed against a real board; the VESC Tool
 bridge fix is built for all three boards and validated by its code paths, so
@@ -89,16 +92,18 @@ work through the display.
 | `waveshare` | Waveshare P4 4.3, silicon v1.x |
 | `waveshare-rev3` | Waveshare P4 4.3, silicon v3.x / v3.2 |
 | `jc4880` | Guition JC4880P443C, P4 v1.x |
+| `jc4880-rev3` | Guition JC4880P443C, P4 v3.x / v3.2 |
 
 - `*-1.3.56.bin`: application image for OTA.
 - `*-1.3.56-merged.bin`: complete USB image, written at **0x0**.
 - `aa_bridge-0.3.69.apk`: normal companion app, with no automatic test drive
   and no embedded LLM API key. Firmware is selected by reported board profile.
-- `SHA256SUMS.txt`: SHA-256 checksums of the seven binary artifacts.
+- `SHA256SUMS.txt`: SHA-256 checksums of the nine binary artifacts.
 
 For USB recovery use `flash.bat` (Windows) or `flash.command` (macOS), with
 `flash.py` alongside the images. Stable esptool 4.12+ or 5.3+ is required.
-Choose **waveshare-rev3** for P4 v3.2 and do not force a v1.x image onto it.
+Choose the `-rev3` image for your board on P4 v3.x / v3.2 (`waveshare-rev3` or
+`jc4880-rev3`) and do not force a v1.x image onto it.
 See [v3.2 recovery instructions](https://github.com/payalneg/esp32p4-android-auto/blob/v1.3.56/docs/esp32p4-rev3.md). Use the application
 image for ordinary OTA updates; the merged image is the full USB recovery set.
 The app's own USB path needs no PC at all — see `docs/usb-flashing.md`.
