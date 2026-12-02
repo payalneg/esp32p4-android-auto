@@ -22,7 +22,7 @@ Current app bundles and default builds target the ESP32-P4 head units
 (Waveshare 4.3" and Guition JC4880P443C). **ESP32-S3 support is temporarily
 paused**; its sources and explicit developer build remain available.
 
-**Firmware 1.3.52 / Android companion app 0.3.63:** files in [release/](release/).
+**Firmware 1.3.57 / Android companion app 0.3.70:** files in [release/](release/).
 Release details, navigation bench results and remaining limitations: [release notes](release/README.md).
 
 Waveshare and the JC4880P443C each have separate P4 v1.x (`waveshare`,

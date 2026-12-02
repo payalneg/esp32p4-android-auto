@@ -1,14 +1,36 @@
-# Firmware 1.3.56 / Android app 0.3.69
+# Firmware 1.3.57 / Android app 0.3.70
 
-ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 133, compile SDK 36.
-The APK carries three P4 OTA images (waveshare, waveshare-rev3, jc4880): it was
-built before the `jc4880-rev3` profile existed. That fourth image is published in
-this folder for USB recovery and direct OTA upload; S3 remains paused and is not
-included in this release or the app bundle.
+ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 134, compile SDK 36.
+The APK carries all four P4 OTA images: `waveshare`, `waveshare-rev3`,
+`jc4880` and `jc4880-rev3`. S3 remains paused and is not included in this
+release or the app bundle.
 
-## Changes
+## Changes in 1.3.57
 
-This release collects three firmware drops — 1.3.54 (maps), 1.3.55 (VESC Tool)
+### Guition JC4880P443C on ESP32-P4 rev3.x / v3.2
+
+- The v3.x silicon profile existed only for the Waveshare 4.3", so a JC4880
+  with a rev3.x / v3.2 chip had no image it could boot. There is now a fourth
+  build (`sdkconfig.defaults.jc4880-rev3`): the `waveshare-rev3` silicon
+  switches (rev min 3.0, no ROM watchdog implementation per AR2026-004,
+  DIO / 80 MHz flash, 200 MHz PSRAM with the startup test) on top of the JC
+  board half — 16 MB flash, `partitions_16mb.csv`, CAN 51/52.
+- The firmware advertises `jc4880-rev3` over BLE OTA-info and `GET /info`, so
+  the app picks that image; the picker and the USB flasher refuse a
+  cross-revision write, exactly as they already did for Waveshare.
+- `release/flash.py` lists the profile, and `release/` publishes both the OTA
+  and the merged recovery image for it.
+
+### Windows release staging
+
+- `stage_firmware_asset.bat` now writes the `*-head.bin` recovery images that
+  `pubspec.yaml` lists (the `.sh` counterpart already did through an inline
+  script that is now `scripts/stage_firmware_heads.py`). Without them a clean
+  `release.bat` failed at `flutter build apk`.
+
+## Changes in 1.3.56
+
+1.3.56 collected three firmware drops — 1.3.54 (maps), 1.3.55 (VESC Tool)
 and 1.3.56 (USB flashing) — since the last published one, 1.3.53.
 
 ### Flash the head unit from the phone over USB, and have it write
@@ -72,16 +94,15 @@ and 1.3.56 (USB flashing) — since the last published one, 1.3.53.
 
 ## Validation
 
-All three P4 images of 1.3.56 were rebuilt for the release; the version string
-embedded in each image is 1.3.56. `jc4880-rev3` was built from the same tree
-afterwards (same version string) and added to this folder. The APK was built from
-the app sources of 0.3.69 (build number 133) and carries the three images plus
-their 0x20000-byte heads. The merged USB images were generated from each board's
-`flasher_args.json`. `release/SHA256SUMS.txt` was regenerated from the nine
-published artifacts. Release builds keep the debug bridges off.
+All four P4 images were rebuilt in this release; the version string embedded in
+each image is 1.3.57. The APK was built from the app sources of 0.3.70 (build
+number 134) and carries the four images plus their 0x20000-byte heads. The
+merged USB images were generated from each board's `flasher_args.json`.
+`release/SHA256SUMS.txt` was regenerated from the nine published artifacts.
+Release builds keep the debug bridges off.
 
 The USB-flashing fixes were found and closed against a real board; the VESC Tool
-bridge fix is built for all three boards and validated by its code paths, so
+bridge fix is built for all four boards and validated by its code paths, so
 please report whether reads, the realtime page and a configuration write all
 work through the display.
 
@@ -94,9 +115,9 @@ work through the display.
 | `jc4880` | Guition JC4880P443C, P4 v1.x |
 | `jc4880-rev3` | Guition JC4880P443C, P4 v3.x / v3.2 |
 
-- `*-1.3.56.bin`: application image for OTA.
-- `*-1.3.56-merged.bin`: complete USB image, written at **0x0**.
-- `aa_bridge-0.3.69.apk`: normal companion app, with no automatic test drive
+- `*-1.3.57.bin`: application image for OTA.
+- `*-1.3.57-merged.bin`: complete USB image, written at **0x0**.
+- `aa_bridge-0.3.70.apk`: normal companion app, with no automatic test drive
   and no embedded LLM API key. Firmware is selected by reported board profile.
 - `SHA256SUMS.txt`: SHA-256 checksums of the nine binary artifacts.
 
@@ -104,7 +125,7 @@ For USB recovery use `flash.bat` (Windows) or `flash.command` (macOS), with
 `flash.py` alongside the images. Stable esptool 4.12+ or 5.3+ is required.
 Choose the `-rev3` image for your board on P4 v3.x / v3.2 (`waveshare-rev3` or
 `jc4880-rev3`) and do not force a v1.x image onto it.
-See [v3.2 recovery instructions](https://github.com/payalneg/esp32p4-android-auto/blob/v1.3.56/docs/esp32p4-rev3.md). Use the application
+See [v3.2 recovery instructions](https://github.com/payalneg/esp32p4-android-auto/blob/v1.3.57/docs/esp32p4-rev3.md). Use the application
 image for ordinary OTA updates; the merged image is the full USB recovery set.
 The app's own USB path needs no PC at all — see `docs/usb-flashing.md`.
 

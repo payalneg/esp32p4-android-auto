@@ -415,6 +415,16 @@ scripts/build_board.sh s3touch4 -p <PORT> flash monitor # Waveshare ESP32-S3-Tou
   включают `CONFIG_ESP32P4_REV_MIN_300`, выключают
   `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` и ROM-реализацию WDT (AR2026-004).
   Не переименовывать v1.x-образ в `*-rev3`.
+- **Переезд репозитория.** `build_<board>/CMakeCache.txt` помнит абсолютный путь,
+  с которым его конфигурировали. Если путь сменился (или репозиторий открывают
+  через junction, как `C:\Users\payal\work` → `D:\work`), то `reconfigure`
+  дописывает старую ссылку `@"…/toolchain/cflags"` внутрь самого файла флагов:
+  gcc падает с `too many @-files`, а ccache на такой self-reference зависает
+  (сборка «идёт» часами, не создавая ни одного `.obj`). Лечится заменой старого
+  пути в `CMakeCache.txt` (`CMAKE_{C,CXX,ASM}_FLAGS`) на актуальный, удалением
+  строк `@"` из `build_*/toolchain/{cflags,cxxflags,asmflags,ldflags}` — и в
+  подпроекте `build_*/bootloader/` тоже — и повторным `reconfigure`; как
+  быстрый обход — `idf.py --no-ccache`.
 - **JC = 16 МБ** → отдельная `partitions_16mb.csv`: OTA 5 МБ ×2 + storage 1 МБ +
   triplog ~4.9 МБ. Образ ~3.8 МБ → запас в слоте ~1.2 МБ (24%), следить за ростом.
 - **JC пины** (свободный хедер): BT-агент `TX=33 RX=31 RST=30 IO0=29`,

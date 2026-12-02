@@ -9,7 +9,7 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
-## Unreleased
+## 1.3.57 — 2026-12-02 (Android app 0.3.70+134)
 
 ### Guition JC4880P443C: separate build for ESP32-P4 rev3.x / v3.2
 
@@ -30,7 +30,24 @@ a rev3.x / v3.2 chip had no image it could boot.
   boards.
 - Windows staging now also writes the `*-head.bin` recovery images (the `.bat`
   counterpart of the `.sh` step), which `pubspec.yaml` already expects — the
-  shared helper is `scripts/stage_firmware_heads.py`.
+  shared helper is `scripts/stage_firmware_heads.py`. A clean `release.bat` used
+  to fail at `flutter build apk` for the missing assets.
+- The APK now carries all four P4 images, so a JC4880 on rev3.x / v3.2 can be
+  updated from the app like the Waveshare; `release/` publishes the matching
+  `jc4880-rev3` OTA and merged images.
+
+### Tests
+
+- `test/nav/way_classes_test.dart` reads `scripts/mapgen/profiles.py` with
+  normalised line endings: `core.autocrlf` on Windows checks it out as CRLF and
+  the `\n`-anchored patterns silently stopped matching.
+
+### Build tooling
+
+- `flutter-application/android/gradle.properties` disables Kotlin incremental
+  compilation. The pub cache lives on `C:` while the checkout lives on `D:`, and
+  release builds died in `compileReleaseKotlin` with "Could not close
+  incremental caches … this and base files have different roots".
 
 ## 1.3.56 — 2026-11-25 (Android app 0.3.69+133)
 
