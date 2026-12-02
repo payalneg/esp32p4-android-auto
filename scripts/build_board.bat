@@ -10,6 +10,7 @@
 ::   scripts\build_board.bat waveshare build
 ::   scripts\build_board.bat jc4880 -p COM7 flash monitor
 ::   scripts\build_board.bat jc4880 reconfigure
+::   scripts\build_board.bat jc4880-rev3 -p COM7 flash monitor
 setlocal enabledelayedexpansion
 set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
@@ -19,7 +20,7 @@ set ROOT=%~dp0..
 cd /d "%ROOT%"
 
 :: Keep in sync with release.bat / build_board.sh.
-set BOARDS=waveshare waveshare-rev3 jc4880
+set BOARDS=waveshare waveshare-rev3 jc4880 jc4880-rev3
 
 :: Make idf.py available if the caller forgot to run export.bat.
 where idf.py >nul 2>nul
@@ -61,7 +62,7 @@ set VALID=0
 if /i "%BOARD%"=="s3touch4" set VALID=1
 for %%B in (%BOARDS%) do if /i "%BOARD%"=="%%B" set VALID=1
 if "%VALID%"=="0" (
-    echo usage: %~nx0 [all^|waveshare^|waveshare-rev3^|jc4880^|s3touch4] [idf.py args...] 1>&2
+    echo usage: %~nx0 [all^|waveshare^|waveshare-rev3^|jc4880^|jc4880-rev3^|s3touch4] [idf.py args...] 1>&2
     exit /b 2
 )
 

@@ -21,14 +21,16 @@ layered on the common `sdkconfig.defaults`.
 idf.py build                                   # Waveshare (default dir: build/)
 scripts/build_board.sh waveshare build         # → build_waveshare/
 scripts/build_board.sh jc4880   build          # → build_jc4880/  (16 MB board)
+scripts/build_board.sh jc4880-rev3 build       # → build_jc4880-rev3/ (same board, P4 v3.x)
+scripts/build_board.sh waveshare-rev3 build    # → build_waveshare-rev3/ (P4 v3.x)
 scripts/build_board.sh s3touch4 build          # → build_s3touch4/ (ESP32-S3, 480x480, no AA)
 scripts/build_board.sh                          # build EVERY board
 scripts/build_board.sh waveshare menuconfig    # change Kconfig for one board
 scripts/build_board.sh waveshare size          # partition / size report
 ```
 
-Boards live in the `BOARDS=(waveshare jc4880 s3touch4)` list in
-`build_board.sh`. **Not all of them are ESP32-P4**: `s3touch4` is the
+Boards live in the `BOARDS=(waveshare waveshare-rev3 jc4880 jc4880-rev3)`
+list in `build_board.sh`. **Not all of them are ESP32-P4**: `s3touch4` is the
 Waveshare ESP32-S3-Touch-LCD-4 (480x480, VESC dashboard only — no Android
 Auto). The script exports `IDF_TARGET` per board and points each chip at its
 own `dependencies.lock.<target>`; the root CMakeLists drops the other chip's

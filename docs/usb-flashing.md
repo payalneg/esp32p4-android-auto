@@ -120,13 +120,14 @@ native USB port the baud rate is virtual and the transfer is USB-limited.
 
 ## Building the bundled recovery image into the APK
 
-`scripts/stage_firmware_asset.sh` copies each board's application `.bin` and
-writes `esp32p4_android_auto-<board>-head.bin` — the first 0x20000 bytes of the
-merged image (0xFF padding, bootloader at 0x2000, partition table at 0x8000) from
-that build's `flasher_args.json`. `FirmwareUpdater.usbImageFor()` concatenates
-the head with the application at flash time, so the APK carries one application
-image per board plus a ~128 KB (highly compressible) head, not a second full
-copy.
+`scripts/stage_firmware_asset.sh` (and `stage_firmware_asset.bat` on Windows,
+both through `scripts/stage_firmware_heads.py`) copies each board's application
+`.bin` and writes `esp32p4_android_auto-<board>-head.bin` — the first 0x20000
+bytes of the merged image (0xFF padding, bootloader at 0x2000, partition table at
+0x8000) from that build's `flasher_args.json`. `FirmwareUpdater.usbImageFor()`
+concatenates the head with the application at flash time, so the APK carries one
+application image per board plus a ~128 KB (highly compressible) head, not a
+second full copy.
 
 Check the staged result without a phone:
 

@@ -26,7 +26,9 @@ What it does, in order:
    `flutter-application/pubspec.yaml` (app `version: X.Y.Z+build`).
 2. **Build each board** — `scripts/build_board.sh <board> reconfigure build`
    (the `reconfigure` is essential so CMake picks up `PROJECT_VER` from the new
-   `version.txt`). Boards: `waveshare`, `jc4880`.
+   `version.txt`). Boards: `waveshare`, `waveshare-rev3`, `jc4880`,
+   `jc4880-rev3` (the `*-rev3` profiles are for P4 rev3.x / v3.2 silicon and
+   are not interchangeable with the v1.x images).
 3. **Stage firmwares into the app** — `scripts/stage_firmware_asset.sh` copies
    `build_<board>/esp32p4_android_auto.bin` →
    `flutter-application/assets/firmware/esp32p4_android_auto-<board>.bin` plus

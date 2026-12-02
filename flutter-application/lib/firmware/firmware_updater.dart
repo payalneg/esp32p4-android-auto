@@ -73,7 +73,7 @@ class FirmwareUpdater {
   /// BOARD_MODEL_ID (main/board.h) and the staged asset names
   /// (scripts/stage_firmware_asset.sh). Drives the manual firmware picker.
   static const boards = <String>[
-    'waveshare', 'waveshare-rev3', 'jc4880',
+    'waveshare', 'waveshare-rev3', 'jc4880', 'jc4880-rev3',
   ];
 
   /// Human-readable product name for a board slug (untranslated — these are
@@ -85,7 +85,9 @@ class FirmwareUpdater {
       case 'waveshare-rev3':
         return 'Waveshare 4.3" (P4 v3.x)';
       case 'jc4880':
-        return 'Guition JC4880P443C';
+        return 'Guition JC4880P443C (P4 v1.x)';
+      case 'jc4880-rev3':
+        return 'Guition JC4880P443C (P4 v3.x)';
       case 's3touch4':
         return 'Waveshare ESP32-S3 4" (480x480)';
       default:

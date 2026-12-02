@@ -24,8 +24,9 @@ VESC Tool — настраиваешь контроллер прямо во вр
 **Прошивка 1.3.48 / приложение Android 0.3.57:** файлы в [release/](release/).
 Изменения, стендовые проверки навигатора и оставшиеся ограничения: [заметки к релизу](release/README.md).
 
-Для Waveshare доступны отдельные образы P4 v1.x (`waveshare`) и v3.x / v3.2
-(`waveshare-rev3`). Приложение выбирает образ по данным платы.
+Для Waveshare и JC4880P443C доступны отдельные образы P4 v1.x (`waveshare`,
+`jc4880`) и v3.x / v3.2 (`waveshare-rev3`, `jc4880-rev3`). Приложение выбирает
+образ по данным платы.
 [Инструкция по восстановлению v3.2](docs/esp32p4-rev3.md).
 В 1.3.42 исправлен и проверен на плате белый экран Twin Arc; новые дашборды и
 путь JK-BMS ещё не проверены на настоящем аппарате, ограничения ниже
@@ -278,10 +279,11 @@ BT-агент по UART, если версии разъехались. Так ч
 
 ## 🚀 Сборка и прошивка
 
-**ESP32-P4 v3.x / v3.2:** используй отдельный профиль `waveshare-rev3`:
-`scripts\build_board.bat waveshare-rev3 build` (Windows) или
+**ESP32-P4 v3.x / v3.2:** используй отдельный профиль `*-rev3` —
+`waveshare-rev3` для Waveshare 4.3", `jc4880-rev3` для Guition JC4880P443C:
+`scripts\build_board.bat jc4880-rev3 build` (Windows) или
 `scripts/build_board.sh waveshare-rev3 build` (Linux/macOS).
-Образы `waveshare` 1.3.33 рассчитаны на v1.x и несовместимы с v3.x.
+Образ v1.x несовместим с v3.x и наоборот.
 Не используй `--force`. [Инструкция и требования к esptool](docs/esp32p4-rev3.md).
 
 ### Что нужно
@@ -318,13 +320,17 @@ idf.py -p /dev/cu.usbmodem* flash monitor
 
 | Плата | Slug | Флеш | Примечание |
 |---|---|---|---|
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 | `waveshare` | 32 МБ | по умолчанию (это же собирает обычный `idf.py`) |
-| Guition JC4880P443C_I_W | `jc4880` | 16 МБ | ST7701S, уменьшенная партишен-таблица (`partitions_16mb.csv`) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (P4 v1.x) | `waveshare` | 32 МБ | по умолчанию (это же собирает обычный `idf.py`) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (P4 v3.x / v3.2) | `waveshare-rev3` | 32 МБ | отдельный профиль под ревизию чипа, см. [docs/esp32p4-rev3.md](docs/esp32p4-rev3.md) |
+| Guition JC4880P443C_I_W (P4 v1.x) | `jc4880` | 16 МБ | ST7701S, уменьшенная партишен-таблица (`partitions_16mb.csv`) |
+| Guition JC4880P443C_I_W (P4 v3.x / v3.2) | `jc4880-rev3` | 16 МБ | образ v1.x несовместим; та же раскладка 16 МБ |
+| Waveshare ESP32-S3-Touch-LCD-4 | `s3touch4` | 16 МБ | только дашборд VESC, без Android Auto |
 
 ```bash
 scripts/build_board.sh                              # собрать прошивки под ВСЕ платы
 scripts/build_board.sh waveshare flash monitor
 scripts/build_board.sh jc4880 -p /dev/cu.usbmodem* flash monitor
+scripts/build_board.sh jc4880-rev3 -p /dev/cu.usbmodem* flash monitor
 ```
 
 Без аргумента (или `all`) — собираются образы под все платы за один прогон.

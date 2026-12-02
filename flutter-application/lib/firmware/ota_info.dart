@@ -28,7 +28,8 @@ class OtaInfo {
   /// Firmware version currently running on the head unit (e.g. "1.1.1").
   final String version;
 
-  /// Board model slug reported by the head unit (e.g. "waveshare", "jc4880").
+  /// Board model slug reported by the head unit (e.g. "waveshare",
+  /// "jc4880-rev3").
   /// Null on firmware that predates the board-model field — callers should fall
   /// back to a sensible default (Waveshare) in that case.
   final String? model;

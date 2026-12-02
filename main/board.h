@@ -13,9 +13,16 @@
  * (BLE OTA-info characteristic + GET /info) so the app can pick the matching
  * bundled firmware image during over-WiFi OTA. Keep these strings in sync with
  * the asset names in flutter-application/ (esp32p4_android_auto-<id>.bin) and
- * the release artifact names in scripts/release.sh. */
+ * the release artifact names in scripts/release.sh.
+ *
+ * The P4 head units get a separate slug per silicon revision (rev1.x vs
+ * rev3.x/v3.2): the images are incompatible and must not be swapped. */
 #if CONFIG_BOARD_JC4880P443C
+#if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
 #define BOARD_MODEL_ID    "jc4880"
+#else
+#define BOARD_MODEL_ID    "jc4880-rev3"
+#endif
 #define BOARD_MODEL_NAME  "Guition JC4880P443C"
 #elif CONFIG_BOARD_S3_TOUCH_LCD_4
 #define BOARD_MODEL_ID    "s3touch4"

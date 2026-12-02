@@ -23,6 +23,24 @@ void main() {
     },
   );
 
+  test('JC4880 v3 profile resolves its own image and cannot cross-flash', () {
+    final info = OtaInfo.parse(
+      utf8.encode('192.168.4.1\n80\nHeadUnit\npassword\n1.3.56\njc4880-rev3'),
+    )!;
+    expect(info.model, 'jc4880-rev3');
+    expect(
+      FirmwareUpdater.assetFor(info.model),
+      'assets/firmware/esp32p4_android_auto-jc4880-rev3.bin',
+    );
+    expect(FirmwareUpdater.canFlash(info.model, info.model), isTrue);
+    expect(FirmwareUpdater.canFlash(info.model, 'jc4880'), isFalse);
+    expect(FirmwareUpdater.canFlash('jc4880', info.model), isFalse);
+    expect(
+      FirmwareUpdater.headAssetFor(info.model),
+      'assets/firmware/esp32p4_android_auto-jc4880-rev3-head.bin',
+    );
+  });
+
   test('P4 revisions cannot be interchanged in the picker', () {
     expect(FirmwareUpdater.canFlash('waveshare-rev3', 'waveshare'), isFalse);
     expect(FirmwareUpdater.canFlash('waveshare', 'waveshare-rev3'), isFalse);

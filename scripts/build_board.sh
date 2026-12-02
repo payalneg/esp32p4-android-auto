@@ -26,7 +26,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 # Boards with a sdkconfig.defaults.<board> overlay. Keep in sync with release.sh.
-BOARDS=(waveshare waveshare-rev3 jc4880)
+BOARDS=(waveshare waveshare-rev3 jc4880 jc4880-rev3)
 
 # board -> chip. Anything not listed here is an ESP32-P4 head unit.
 board_target() {
@@ -99,12 +99,12 @@ case "$board" in
             run_board "$b" "${args[@]}"
         done
         ;;
-    waveshare|waveshare-rev3|jc4880|s3touch4)
+    waveshare|waveshare-rev3|jc4880|jc4880-rev3|s3touch4)
         shift
         run_board "$board" "$@"
         ;;
     *)
-        echo "usage: $0 [all|waveshare|waveshare-rev3|jc4880|s3touch4] [idf.py args...]" >&2
+        echo "usage: $0 [all|waveshare|waveshare-rev3|jc4880|jc4880-rev3|s3touch4] [idf.py args...]" >&2
         exit 2
         ;;
 esac

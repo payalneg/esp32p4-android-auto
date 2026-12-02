@@ -23,11 +23,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BOARDS = {
     "waveshare": "Waveshare ESP32-P4 4.3  rev1.x (32 MB)",
     "waveshare-rev3": "Waveshare ESP32-P4 4.3  rev3.x / v3.2 (32 MB)",
-    "jc4880":    "Guition JC4880P443C                      (16 MB)",
+    "jc4880":    "Guition JC4880P443C  rev1.x                (16 MB)",
+    "jc4880-rev3": "Guition JC4880P443C  rev3.x / v3.2       (16 MB)",
     "s3touch4":  "Waveshare ESP32-S3-Touch-LCD-4           (16 MB)",
 }
 CHIPS = {"waveshare": "esp32p4", "waveshare-rev3": "esp32p4",
-         "jc4880": "esp32p4", "s3touch4": "esp32s3"}
+         "jc4880": "esp32p4", "jc4880-rev3": "esp32p4",
+         "s3touch4": "esp32s3"}
 
 
 def require_modern_esptool(cmd):
@@ -69,8 +71,9 @@ def check_p4_revision(cmd, fw, tool_major=5):
         die(f"chip v{major}.{minor} is incompatible with this image "
             f"(v{minimum // 100}.{minimum % 100:02d}.."
             f"v{maximum // 100}.{maximum % 100:02d}). "
-            "Select an image for both your board and silicon revision. "
-            "For Waveshare v3.x use waveshare-rev3. Do not use --force.")
+            "Select the image for your board AND its silicon revision: "
+            "P4 v3.x needs waveshare-rev3 (Waveshare 4.3) or jc4880-rev3 "
+            "(Guition JC4880P443C). Do not use --force.")
 
 
 def die(msg):

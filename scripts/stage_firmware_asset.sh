@@ -19,7 +19,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VER="${ROOT}/version.txt"
 DEST="${ROOT}/flutter-application/assets/firmware"
-BOARDS=(waveshare waveshare-rev3 jc4880)
+BOARDS=(waveshare waveshare-rev3 jc4880 jc4880-rev3)
 
 mkdir -p "$DEST"
 
@@ -51,32 +51,7 @@ command -v "$PY" >/dev/null 2>&1 || {
     echo "stage_firmware_asset: Python not found (needed for the USB head)" >&2
     exit 1
 }
-"$PY" - "$ROOT" "$DEST" "${BOARDS[@]}" <<'PY'
-import json, os, sys
-
-root, dest, boards = sys.argv[1], sys.argv[2], sys.argv[3:]
-HEAD = 0x20000
-for board in boards:
-    bdir = os.path.join(root, "build_%s" % board)
-    with open(os.path.join(bdir, "flasher_args.json"), encoding="utf-8") as f:
-        args = json.load(f)
-    head = bytearray(b"\xff" * HEAD)
-    for addr, name in args["flash_files"].items():
-        offset = int(addr, 0)
-        if offset >= HEAD:
-            continue
-        with open(os.path.join(bdir, name), "rb") as f:
-            data = f.read()
-        if offset + len(data) > HEAD:
-            raise SystemExit("stage_firmware_asset: %s/%s overruns the head" % (board, name))
-        head[offset:offset + len(data)] = data
-    if head[0x2000] != 0xE9:
-        raise SystemExit("stage_firmware_asset: %s has no bootloader at 0x2000" % board)
-    out = os.path.join(dest, "esp32p4_android_auto-%s-head.bin" % board)
-    with open(out, "wb") as f:
-        f.write(head)
-    print("stage_firmware_asset: recovery head %s: %d bytes" % (board, len(head)))
-PY
+"$PY" "${ROOT}/scripts/stage_firmware_heads.py" "$ROOT" "$DEST" "${BOARDS[@]}"
 
 # --- VESC BLE Helper (ESP32-C3) ----------------------------------------------
 #

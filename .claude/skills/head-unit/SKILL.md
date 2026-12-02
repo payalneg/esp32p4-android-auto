@@ -38,7 +38,9 @@ VESC ──CAN──▶ dashboard (when not projecting)
   ESP32-S3, square 480x480 panel, dashboard only (`CONFIG_AA_ENABLE` is P4-only).
   Its screens live in `Super_VESC_Display_480/`; see CLAUDE.md for the rest.
 - **Boards**: Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (default, 32 MB) and
-  Guition JC4880P443C (16 MB). Display: ST7701 800×480 MIPI-DSI, GT911 touch.
+  Guition JC4880P443C (16 MB). Each P4 board has two profiles — `name` for
+  rev1.x silicon and `name-rev3` for rev3.x / v3.2; the images are not
+  interchangeable. Display: ST7701 800×480 MIPI-DSI, GT911 touch.
 
 ## Build / flash / debug
 
@@ -47,6 +49,7 @@ VESC ──CAN──▶ dashboard (when not projecting)
 idf.py build                              # = Waveshare (default, back-compat)
 scripts/build_board.sh waveshare -p <PORT> flash monitor
 scripts/build_board.sh jc4880   -p <PORT> flash      # 16 MB board
+scripts/build_board.sh jc4880-rev3 -p <PORT> flash   # same board, P4 v3.x
 scripts/build_board.sh s3touch4 -p <PORT> flash      # ESP32-S3, 480x480, no AA
 scripts/build_board.sh                               # build ALL boards (release imgs)
 scripts/ota_push.sh                                  # OTA over Wi-Fi to 192.168.4.1

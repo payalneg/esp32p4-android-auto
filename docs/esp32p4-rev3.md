@@ -1,13 +1,19 @@
-# Waveshare 4.3: ESP32-P4 rev3.x / v3.2
+# ESP32-P4 rev3.x / v3.2 (Waveshare 4.3 and Guition JC4880P443C)
 
 The chip revision printed by esptool is the silicon revision, not the board
 model or PCB revision. ESP32-P4 v1.x and v3.x require separate firmware builds.
 Do not bypass a revision mismatch with `--force` or edit the image header.
 
-| Chip reported by esptool | Build profile | Build/config directory |
-| --- | --- | --- |
-| ESP32-P4 v1.x | `waveshare` | `build_waveshare` |
-| ESP32-P4 v3.x (including v3.2) | `waveshare-rev3` | `build_waveshare-rev3` |
+| Board | Chip reported by esptool | Build profile | Build/config directory |
+| --- | --- | --- | --- |
+| Waveshare 4.3 | ESP32-P4 v1.x | `waveshare` | `build_waveshare` |
+| Waveshare 4.3 | ESP32-P4 v3.x (including v3.2) | `waveshare-rev3` | `build_waveshare-rev3` |
+| Guition JC4880P443C | ESP32-P4 v1.x | `jc4880` | `build_jc4880` |
+| Guition JC4880P443C | ESP32-P4 v3.x (including v3.2) | `jc4880-rev3` | `build_jc4880-rev3` |
+
+The two P4 boards share the silicon switches (`sdkconfig.defaults.waveshare-rev3`
+and `sdkconfig.defaults.jc4880-rev3`); the JC profile only adds its 16 MB flash
+layout, `partitions_16mb.csv` and CAN pins 51/52.
 
 Use ESP-IDF **v5.5.6** for this release (minimum v5.5.3 with v3.x support).
 The new profile disables the ROM watchdog implementation to avoid
@@ -28,6 +34,7 @@ In the ESP-IDF terminal:
 ```bat
 scripts\build_board.bat waveshare-rev3 build
 scripts\build_board.bat waveshare-rev3 -p COM15 -b 115200 flash monitor
+scripts\build_board.bat jc4880-rev3   -p COM15 -b 115200 flash monitor
 ```
 
 Use your actual COM port. Before flashing, verify the esptool version in that
@@ -42,17 +49,20 @@ enable Win32 long paths in Windows policy (`LongPathsEnabled=1`) and restart
 the build from a new process. This is a host build issue, separate from the
 board's serial flashing errors.
 
-On Linux/macOS use `scripts/build_board.sh waveshare-rev3 build` and the same
-profile for `flash monitor`. The separate directory avoids inheriting an
-existing v1.x sdkconfig: defaults do not override an already saved sdkconfig.
+On Linux/macOS use `scripts/build_board.sh waveshare-rev3 build` (or
+`jc4880-rev3`) and the same profile for `flash monitor`. The separate directory
+avoids inheriting an existing v1.x sdkconfig: defaults do not override an
+already saved sdkconfig.
 
 ## Single-file recovery image
 
-Release scripts build both Waveshare profiles and produce separate files:
+Release scripts build every profile and produce separate files:
 
 ```text
 esp32p4_android_auto-waveshare-<version>-merged.bin       # v1.x only
 esp32p4_android_auto-waveshare-rev3-<version>-merged.bin  # v3.x only
+esp32p4_android_auto-jc4880-<version>-merged.bin          # v1.x only
+esp32p4_android_auto-jc4880-rev3-<version>-merged.bin     # v3.x only
 ```
 
 Write a merged image at **0x0**. An application-only `.bin` is not a recovery
@@ -72,12 +82,12 @@ The default transfer rate is 115200. Use the USB-UART connector. If automatic
 reset fails, hold BOOT, press and release RESET, then release BOOT. Capture the
 115200-baud boot log after reset if the display remains black.
 
-The companion app bundles both profiles. A v3.x build advertises
-`waveshare-rev3` over BLE and HTTP so the app selects the matching OTA image.
-The picker distinguishes P4 v1.x and v3.x and blocks a mismatch with a detected
-device. Unknown explicit profiles are rejected; if no model is reported,
-the user must select a profile manually. The first recovery flash still needs
-USB. Do not rename the v1.x image to `waveshare-rev3`.
+The companion app bundles every profile. A v3.x build advertises
+`waveshare-rev3` or `jc4880-rev3` over BLE and HTTP so the app selects the
+matching OTA image. The picker distinguishes P4 v1.x and v3.x for each board and
+blocks a mismatch with a detected device. Unknown explicit profiles are
+rejected; if no model is reported, the user must select a profile manually. The
+first recovery flash still needs USB. Do not rename a v1.x image to `*-rev3`.
 
 References:
 

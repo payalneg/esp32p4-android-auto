@@ -9,6 +9,29 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
+## Unreleased
+
+### Guition JC4880P443C: separate build for ESP32-P4 rev3.x / v3.2
+
+The v3.x silicon profile existed only for the Waveshare 4.3", so a JC4880 with
+a rev3.x / v3.2 chip had no image it could boot.
+
+- New `sdkconfig.defaults.jc4880-rev3` overlay: the same silicon switches as
+  `waveshare-rev3` (rev min 3.0, no `SELECTS_REV_LESS_V3`, ROM watchdog
+  implementation off for AR2026-004, DIO / 80 MHz flash, 200 MHz PSRAM with the
+  startup test) on top of the JC board half — 16 MB flash,
+  `partitions_16mb.csv`, CAN 51/52.
+- The firmware advertises `jc4880-rev3` over BLE OTA-info and `GET /info`, so
+  the companion app selects that image instead of the v1.x one; the picker and
+  the USB flasher refuse a cross-revision write.
+- `build_board.sh`/`.bat`, `release.sh`/`.bat` and
+  `stage_firmware_asset.sh`/`.bat` build and bundle the extra profile;
+  `release/flash.py` lists it and its revision-mismatch message names both P4
+  boards.
+- Windows staging now also writes the `*-head.bin` recovery images (the `.bat`
+  counterpart of the `.sh` step), which `pubspec.yaml` already expects — the
+  shared helper is `scripts/stage_firmware_heads.py`.
+
 ## 1.3.56 — 2026-11-25 (Android app 0.3.69+133)
 
 ### USB flashing now actually writes (five defects, found on hardware)

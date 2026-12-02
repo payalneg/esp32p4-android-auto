@@ -25,8 +25,9 @@ paused**; its sources and explicit developer build remain available.
 **Firmware 1.3.52 / Android companion app 0.3.63:** files in [release/](release/).
 Release details, navigation bench results and remaining limitations: [release notes](release/README.md).
 
-Waveshare has separate P4 v1.x (`waveshare`) and v3.x / v3.2 (`waveshare-rev3`)
-images. The app selects the image using the board's reported profile.
+Waveshare and the JC4880P443C each have separate P4 v1.x (`waveshare`,
+`jc4880`) and v3.x / v3.2 (`waveshare-rev3`, `jc4880-rev3`) images. The app
+selects the image using the board's reported profile.
 See [v3.2 recovery instructions](docs/esp32p4-rev3.md).
 The Twin Arc white-screen freeze is fixed and verified on hardware in 1.3.42;
 the new dashboards and the JK-BMS path still need validation on a real vehicle,
@@ -160,7 +161,7 @@ that talks to the head unit over BLE, independently of Android Auto:
 | Part | Used for | Notes |
 |---|---|---|
 | **Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3** | always | [Shop](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm). Main brain — ESP32-P4 + on-board ESP32-C6 WiFi, 800×480 ST7701 MIPI-DSI, GT911 touch. |
-| **Guition JC4880P443C** | alternative to the above | Same 800×480 picture on a 16 MB board; pick it with `scripts/build_board.sh jc4880`. Its OTA slot is 5 MB, so watch the image size. |
+| **Guition JC4880P443C** | alternative to the above | Same 800×480 picture on a 16 MB board; pick it with `scripts/build_board.sh jc4880` (`jc4880-rev3` on P4 v3.x / v3.2 silicon). Its OTA slot is 5 MB, so watch the image size. |
 | **Waveshare ESP32-S3-Touch-LCD-4** | alternative, dashboard only | Square 480×480 panel on an ESP32-S3: dashboard, VESC, BLE, PAS, trip stats and the navigator, but **no Android Auto** — that needs the P4's video path and the external BT agent. Build with `scripts/build_board.sh s3touch4`; see [`docs/board_s3touch4.md`](docs/board_s3touch4.md). Check the board revision before flashing — the wrong one gives a black screen. |
 | **VESC controller with CAN out** | VESC dashboard | Any rev with CAN. This is the whole point. |
 | **TJA1051 CAN transceiver** (prefer `T/3`) | VESC dashboard | 5V → 3.3V CAN level translation |
@@ -304,10 +305,11 @@ manually once.
 
 ## 🚀 Build & Flash
 
-**ESP32-P4 v3.x / v3.2:** use the separate `waveshare-rev3` profile:
-`scripts\build_board.bat waveshare-rev3 build` (Windows) or
+**ESP32-P4 v3.x / v3.2:** use the separate `*-rev3` profile — `waveshare-rev3`
+for the Waveshare 4.3", `jc4880-rev3` for the Guition JC4880P443C:
+`scripts\build_board.bat jc4880-rev3 build` (Windows) or
 `scripts/build_board.sh waveshare-rev3 build` (Linux/macOS).
-The existing `waveshare` 1.3.33 images target v1.x and cannot run on v3.x.
+A v1.x image cannot run on v3.x silicon and vice versa.
 Do not use `--force`. See [recovery and esptool requirements](docs/esp32p4-rev3.md).
 
 ### Prerequisites
@@ -345,14 +347,17 @@ a per-board build directory and layers the matching
 
 | Board | Slug | Chip | Panel | Flash | Notes |
 |---|---|---|---|---|---|
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 | `waveshare` | ESP32-P4 | 800×480 | 32 MB | default (also what plain `idf.py` builds) |
-| Guition JC4880P443C_I_W | `jc4880` | ESP32-P4 | 800×480 | 16 MB | ST7701S, smaller partition table (`partitions_16mb.csv`) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (P4 v1.x) | `waveshare` | ESP32-P4 | 800×480 | 32 MB | default (also what plain `idf.py` builds) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (P4 v3.x / v3.2) | `waveshare-rev3` | ESP32-P4 | 800×480 | 32 MB | separate silicon profile, see [docs/esp32p4-rev3.md](docs/esp32p4-rev3.md) |
+| Guition JC4880P443C_I_W (P4 v1.x) | `jc4880` | ESP32-P4 | 800×480 | 16 MB | ST7701S, smaller partition table (`partitions_16mb.csv`) |
+| Guition JC4880P443C_I_W (P4 v3.x / v3.2) | `jc4880-rev3` | ESP32-P4 | 800×480 | 16 MB | v1.x image is incompatible; same 16 MB layout |
 | Waveshare ESP32-S3-Touch-LCD-4 | `s3touch4` | ESP32-S3 | 480×480 | 16 MB | **VESC dashboard only, no Android Auto** — see [docs/board_s3touch4.md](docs/board_s3touch4.md) |
 
 ```bash
 scripts/build_board.sh                              # build firmware for ALL boards
 scripts/build_board.sh waveshare flash monitor
 scripts/build_board.sh jc4880 -p /dev/cu.usbmodem* flash monitor
+scripts/build_board.sh jc4880-rev3 -p /dev/cu.usbmodem* flash monitor
 scripts/build_board.sh s3touch4 -p /dev/cu.usbmodem* flash monitor
 ```
 

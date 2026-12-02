@@ -357,7 +357,7 @@ BT-агент в этой ветке не менялся: `CONFIG_BT_AGENT_OTA_E
 
 ## 8. Чеклист приёмки
 
-- [ ] Образ собирается для waveshare, waveshare-rev3, jc4880 (и s3touch4)
+- [ ] Образ собирается для waveshare, waveshare-rev3, jc4880, jc4880-rev3 (и s3touch4)
 - [ ] `build_<board>/sdkconfig` содержит `COMPILER_OPTIMIZATION_PERF=y`
 - [ ] `BT_AGENT_OTA_ENABLED=y` (блоб агента в образе), размер P4 ≤ 5 МБ слота
 - [ ] Нет `Task watchdog`, `assert`, `Guru Meditation` за 30 минут работы

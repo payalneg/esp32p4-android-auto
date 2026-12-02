@@ -1,13 +1,14 @@
 @echo off
 :: Windows counterpart of scripts/stage_firmware_asset.sh — copy each board's
-:: freshly built image plus version.txt into the Flutter app's asset bundle, and
-:: fetch the latest C3 BLE-helper firmware from its GitHub release.
+:: freshly built image plus version.txt into the Flutter app's asset bundle,
+:: stage the USB recovery head (first 0x20000 bytes) for each board, and fetch
+:: the latest C3 BLE-helper firmware from its GitHub release.
 setlocal enabledelayedexpansion
 
 set ROOT=%~dp0..
 set VER=%ROOT%\version.txt
 set DEST=%ROOT%\flutter-application\assets\firmware
-set BOARDS=waveshare waveshare-rev3 jc4880
+set BOARDS=waveshare waveshare-rev3 jc4880 jc4880-rev3
 
 if not exist "%DEST%" mkdir "%DEST%"
 
@@ -29,6 +30,20 @@ for %%B in (%BOARDS%) do (
 set /p VERSION=<"%VER%"
 >"%DEST%\version.txt" (echo|set /p="%VERSION%")
 echo stage_firmware_asset: version %VERSION%
+
+:: --- recovery-image head for USB flashing -----------------------------------
+:: Same first 0x20000 bytes as the .sh: 0xFF pad, bootloader at 0x2000,
+:: partition table at 0x8000. The app appends the application .bin at flash
+:: time (FirmwareUpdater.usbImageFor), so the APK does not carry a second full
+:: merged image per board. pubspec.yaml lists these head assets, so they must
+:: exist before `flutter build apk`.
+where python >nul 2>nul
+if %errorlevel% neq 0 (
+    echo stage_firmware_asset: Python not found - needed for the USB recovery head 1>&2
+    exit /b 1
+)
+python "%ROOT%\scripts\stage_firmware_heads.py" "%ROOT%" "%DEST%" %BOARDS%
+if errorlevel 1 exit /b 1
 
 :: Fetch helper firmware (esp32c3-ble-helper)
 set HELPER_REPO=payalneg/esp32c3-ble-helper

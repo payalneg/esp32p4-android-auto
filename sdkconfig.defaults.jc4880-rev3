@@ -1,0 +1,31 @@
+# Guition JC4880P443C with ESP32-P4 rev3.x (including v3.2).
+# Separate profile: rev1.x and rev3.x cannot run the same binary.
+#
+# Layered on top of sdkconfig.defaults via scripts/build_board.sh:
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.jc4880-rev3"
+# Same silicon switches as sdkconfig.defaults.waveshare-rev3; the board half
+# matches sdkconfig.defaults.jc4880 (16 MB flash, 16 MB partition table, CAN
+# pins on the JC free header).
+CONFIG_BOARD_JC4880P443C=y
+
+# Silicon revision — rev1.x and rev3.x images are not interchangeable.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
+CONFIG_ESP32P4_REV_MIN_100=n
+CONFIG_ESP32P4_REV_MIN_300=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_MEMTEST=y
+# Avoid the v3.2 ROM watchdog workaround mismatch (Espressif AR2026-004).
+CONFIG_HAL_WDT_USE_ROM_IMPL=n
+
+# Conservative flash timing for initial bring-up; retain the 16 MB layout.
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=n
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_120M=n
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_16mb.csv"
+# VESC CAN — pins on the JC free header. "can rx tx — 52 51" => RX=52, TX=51.
+CONFIG_VESC_CAN_TX_GPIO=51
+CONFIG_VESC_CAN_RX_GPIO=52

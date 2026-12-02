@@ -386,6 +386,7 @@ NUS-мост для телефона) зовут `vesc_link_send[_sync]()`, а �
 scripts/build_board.sh                                   # собрать ВСЕ платы (или `all`)
 scripts/build_board.sh waveshare flash monitor
 scripts/build_board.sh jc4880 -p <PORT> flash monitor   # Guition JC4880P443C, 16 МБ флеш
+scripts/build_board.sh jc4880-rev3 -p <PORT> flash monitor # то же на P4 v3.x / v3.2
 scripts/build_board.sh s3touch4 -p <PORT> flash monitor # Waveshare ESP32-S3-Touch-LCD-4, 480x480
 ```
 
@@ -407,6 +408,13 @@ scripts/build_board.sh s3touch4 -p <PORT> flash monitor # Waveshare ESP32-S3-Tou
   `sdkconfig.defaults.jc4880` (16 МБ, `partitions_16mb.csv`, CAN 51/52) и
   `sdkconfig.defaults.s3touch4` (`CONFIG_IDF_TARGET="esp32s3"`, 16 МБ,
   `partitions_s3_16mb.csv`, CAN 6/0, PSRAM octal + XIP, консоль USB-JTAG, -O2).
+- **Ревизия кремния — отдельный образ.** P4 v1.x и v3.x (включая v3.2) не
+  запускают один и тот же бинарь, поэтому у каждой P4-платы два профиля:
+  `waveshare`/`waveshare-rev3` и `jc4880`/`jc4880-rev3`. Оверлеи `*-rev3`
+  (`sdkconfig.defaults.waveshare-rev3`, `sdkconfig.defaults.jc4880-rev3`)
+  включают `CONFIG_ESP32P4_REV_MIN_300`, выключают
+  `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` и ROM-реализацию WDT (AR2026-004).
+  Не переименовывать v1.x-образ в `*-rev3`.
 - **JC = 16 МБ** → отдельная `partitions_16mb.csv`: OTA 5 МБ ×2 + storage 1 МБ +
   triplog ~4.9 МБ. Образ ~3.8 МБ → запас в слоте ~1.2 МБ (24%), следить за ростом.
 - **JC пины** (свободный хедер): BT-агент `TX=33 RX=31 RST=30 IO0=29`,
@@ -414,8 +422,9 @@ scripts/build_board.sh s3touch4 -p <PORT> flash monitor # Waveshare ESP32-S3-Tou
   DPI 34 МГц, vendor-init по умолчанию драйвера; WiFi (SDIO→C6), I2C тача,
   SD — совпадают с Waveshare.
 - **Идентификатор модели** `BOARD_MODEL_ID` (`main/board.h`, `"waveshare"`/
-  `"jc4880"`/`"s3touch4"`) прошивка сообщает приложению (BLE OTA-info `…0006`
-  6-м полем + `GET /info`), чтобы APK выбрал правильный из вшитых бинарей.
+  `"waveshare-rev3"`/`"jc4880"`/`"jc4880-rev3"`/`"s3touch4"`) прошивка сообщает
+  приложению (BLE OTA-info `…0006` 6-м полем + `GET /info`), чтобы APK выбрал
+  правильный из вшитых бинарей.
 - **Релиз** (`scripts/release.sh`) собирает все борды, кладёт per-device бинари
   `release/esp32p4_android_auto-<board>-<ver>.bin` и один APK с обеими прошивками.
   Блобы C6 / BT-агента общие для всех плат.

@@ -16,8 +16,10 @@
             "description": "Target head-unit board",
             "default": "waveshare",
             "options": [
-                { "label": "Waveshare ESP32-P4 4.3\" (32 MB)", "value": "waveshare" },
-                { "label": "Guition JC4880P443C (16 MB)",      "value": "jc4880" }
+                { "label": "Waveshare ESP32-P4 4.3\" rev1.x (32 MB)", "value": "waveshare" },
+                { "label": "Waveshare ESP32-P4 4.3\" rev3.x (32 MB)", "value": "waveshare-rev3" },
+                { "label": "Guition JC4880P443C rev1.x (16 MB)",      "value": "jc4880" },
+                { "label": "Guition JC4880P443C rev3.x (16 MB)",      "value": "jc4880-rev3" }
             ]
         }
     ],

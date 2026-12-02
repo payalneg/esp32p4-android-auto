@@ -60,6 +60,7 @@ flutter:
     - assets/firmware/esp32p4_android_auto-waveshare.bin
     - assets/firmware/esp32p4_android_auto-waveshare-rev3.bin
     - assets/firmware/esp32p4_android_auto-jc4880.bin
+    - assets/firmware/esp32p4_android_auto-jc4880-rev3.bin
     - assets/firmware/version.txt
     # Full-recovery head (first 0x20000 bytes of the merged image: 0xFF pad,
     # bootloader at 0x2000, partition table at 0x8000). The USB flasher appends
@@ -67,6 +68,7 @@ flutter:
     - assets/firmware/esp32p4_android_auto-waveshare-head.bin
     - assets/firmware/esp32p4_android_auto-waveshare-rev3-head.bin
     - assets/firmware/esp32p4_android_auto-jc4880-head.bin
+    - assets/firmware/esp32p4_android_auto-jc4880-rev3-head.bin
     # VESC BLE Helper (ESP32-C3) firmware, so it can be flashed with no network.
     # Fetched from that project's GitHub releases by
     # scripts/stage_firmware_asset.sh — never committed here.

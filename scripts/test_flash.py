@@ -82,12 +82,24 @@ class RecoveryTests(unittest.TestCase):
         self.image.write_bytes(b"\xe9")
         self.assertEqual(self.run_main(), [])
 
+    def test_board_profiles_cover_both_silicon_revisions(self):
+        for board in ("waveshare", "waveshare-rev3", "jc4880", "jc4880-rev3"):
+            with self.subTest(board=board):
+                self.assertIn(board, flash.BOARDS)
+                self.assertEqual(flash.CHIPS[board], "esp32p4")
+
     def test_release_images_match_their_revision_profile(self):
-        for image in (ROOT / "release").glob("esp32p4_android_auto-waveshare-*-merged.bin"):
-            if "waveshare-rev3-" in image.name:
-                self.assertEqual(flash.p4_image_revision_range(image), (300, 399))
-                continue
-            self.assertEqual(flash.p4_image_revision_range(image), (100, 199))
+        boards = ("waveshare", "waveshare-rev3", "jc4880", "jc4880-rev3")
+        seen = 0
+        for board in boards:
+            for image in (ROOT / "release").glob(
+                    f"esp32p4_android_auto-{board}-[0-9]*-merged.bin"):
+                seen += 1
+                expected = (300, 399) if board.endswith("-rev3") else (100, 199)
+                self.assertEqual(
+                    flash.p4_image_revision_range(image), expected,
+                    f"{image.name} does not match {board}")
+        self.assertTrue(seen, "no release images to check")
 
 
 if __name__ == "__main__":
