@@ -52,7 +52,10 @@ Map<String, double?> _pyProfile(String src, String name) {
 }
 
 void main() {
-  final src = _profilesPy().readAsStringSync();
+  // Normalise line endings: git on Windows checks profiles.py out with CRLF
+  // (core.autocrlf), and every pattern below anchors on a bare '\n'. CI and the
+  // dev mac keep LF, so this is the only place the difference shows up.
+  final src = _profilesPy().readAsStringSync().replaceAll('\r\n', '\n');
 
   test('class list matches profiles.py exactly, in order', () {
     expect(kWayClasses, _pyWayClasses(src));
