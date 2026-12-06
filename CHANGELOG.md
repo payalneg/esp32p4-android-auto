@@ -9,7 +9,7 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
-## Unreleased
+## 1.3.58 — 2026-12-06 (Android app 0.3.71+135)
 
 ### JK-BMS: "Connected" with no data on the old BLE module
 
