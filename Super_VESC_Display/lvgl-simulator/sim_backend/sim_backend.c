@@ -265,6 +265,7 @@ void bms_battery_get(bms_telem_t *out)
     float soc = wobble(84.0f, 2.0f, 21.0f);
     out->bound           = s_bms_bound;
     out->connected       = s_bms_bound;
+    out->subscribed      = s_bms_bound;
     out->scanning        = s_bms_scanning;
     out->fresh           = s_bms_bound;
     out->has_data        = s_bms_bound;

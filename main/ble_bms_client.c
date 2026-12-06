@@ -24,6 +24,7 @@ static const ble_uuid_t *BMS_SVC_UUID  = BLE_UUID16_DECLARE(0xFFE0);
 static const ble_uuid_t *CCCD_UUID     = BLE_UUID16_DECLARE(0x2902);
 
 #define BMS_SVC_UUID16 0xFFE0
+#define BMS_CHR_UUID16 0xFFE1
 
 /* ---- protocol ---- */
 #define FRAME_SIZE          300
@@ -39,6 +40,11 @@ static const ble_uuid_t *CCCD_UUID     = BLE_UUID16_DECLARE(0x2902);
 #define STATUS_POLL_MS      2000    /* request a status frame this often */
 #define DEVICE_POLL_MS      60000   /* model/firmware, rarely changes */
 #define FRESH_WINDOW_MS     10000
+/* A subscribed link that stays silent for this long is not working: the CCCD
+ * guess may have landed on the wrong handle, so re-discover the descriptors.
+ * If another window passes with still no frame, drop the link and reconnect. */
+#define SUBSCRIBE_GRACE_MS  4500
+#define RECOVER_RETRY_MS    5000
 
 /* ---- module state ---- */
 
@@ -52,7 +58,8 @@ static bool       s_bound;
 static ble_addr_t s_bound_addr;
 
 static bool      s_scanning;
-static bool      s_connected;          /* link up + subscribed */
+static bool      s_subscribed;         /* link up + CCCD written */
+static bool      s_connected;          /* subscribed + a status frame has arrived */
 static uint16_t  s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static int       s_arb_id = -1;
 
@@ -60,8 +67,17 @@ static uint16_t  s_svc_end;
 static uint16_t  s_notify_val;
 static uint16_t  s_write_val;
 static bool      s_write_no_rsp;
+static uint8_t   s_notify_props;
 static uint16_t  s_cccd_handle;
+#define CCCD_SRC_NONE   0
+#define CCCD_SRC_GUESS  1              /* notify_val + 1, before any discovery */
+#define CCCD_SRC_DSC    2              /* found by ble_gattc_disc_all_dscs */
+static uint8_t   s_cccd_src;
 
+static int64_t   s_subscribed_us;      /* when the CCCD was (re)written */
+static uint8_t   s_recover_stage;      /* 0 quiet, 1 re-discovered, 2 reconnected */
+static bool      s_dsc_done;           /* descriptor walk ran on this link */
+static bool      s_since_sub_frame;    /* a status frame arrived this subscription */
 static int64_t   s_last_frame_us;      /* last valid cell-info frame */
 static int64_t   s_last_dev_us;        /* last valid device-info frame */
 static uint32_t  s_frames;
@@ -92,6 +108,8 @@ static ble_bms_scan_cb_t s_scan_cb;
 static int  bms_gap_event(struct ble_gap_event *event, void *arg);
 static void arm_connect(void);
 static void request_frame(uint8_t cmd);
+static void discover_cccd(uint16_t conn);
+static void restart_connection(void);
 
 /* ---- little-endian helpers ---- */
 
@@ -114,6 +132,14 @@ static uint32_t rd_u32(const uint8_t *p, int off)
 static int32_t rd_i32(const uint8_t *p, int off)
 {
     return (int32_t)rd_u32(p, off);
+}
+
+static float rd_f32(const uint8_t *p, int off)
+{
+    uint32_t u = rd_u32(p, off);
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
 }
 
 static float plaus(float v, float lo, float hi)
@@ -163,10 +189,79 @@ static bool layout_matches(const uint8_t *d, int cells, int mask_off,
 
 /* ---- frame parsing ---- */
 
+/* JK04 (older JK-B2A16S v3 and similar) packs 24 IEEE-754 float cell
+ * voltages at offset 6 instead of uint16 millivolts, and carries no SOC/Ah/
+ * current/temperature block. Without this path every JK04 frame failed the
+ * JK02 layout validation and was dropped, so an old pack produced exactly the
+ * "Connected, no data" symptom. tools/jkbms/jkbms.py has decoded this variant
+ * for a while (parse_cell_info(), variant JK04). */
+static bool jk04_frame(const uint8_t *d)
+{
+    uint16_t mv = rd_u16(d, 6);
+    if (mv >= 1000 && mv <= 5000) return false;   /* a JK02 millivolt cell */
+    float v = rd_f32(d, 6);
+    return v >= 1.0f && v <= 5.0f;
+}
+
+static void parse_cell_info_jk04(const uint8_t *d)
+{
+    float cells_v[BLE_BMS_MAX_CELLS];
+    for (int i = 0; i < BLE_BMS_MAX_CELLS; i++) cells_v[i] = NAN;
+
+    float vmin = 100.0f, vmax = -100.0f, voltage = 0.0f;
+    int imin = 0, imax = 0, n = 0;
+    for (int i = 0; i < 24; i++) {
+        float v = rd_f32(d, 6 + i * 4);
+        if (!(v > 0.5f && v < 5.0f)) continue;
+        cells_v[i] = v;
+        voltage += v;
+        n++;
+        if (v < vmin) { vmin = v; imin = i + 1; }
+        if (v > vmax) { vmax = v; imax = i + 1; }
+    }
+    if (n == 0 || voltage < 1.0f) return;
+
+    portENTER_CRITICAL(&s_mux);
+    s_soc        = NAN;          /* not exposed by a JK04 frame */
+    s_rem_ah     = NAN;
+    s_full_ah    = NAN;
+    s_voltage    = voltage;
+    s_current    = NAN;
+    s_temp1      = NAN;
+    s_temp2      = NAN;
+    s_temp_mos   = NAN;
+    s_cell_min   = vmin;
+    s_cell_max   = vmax;
+    s_cell_delta = vmax - vmin;
+    s_cell_min_i = imin;
+    s_cell_max_i = imax;
+    s_cell_count = n;
+    memcpy(s_cells, cells_v, sizeof(cells_v));
+    s_soh        = NAN;
+    s_balancing  = d[220] != 0;
+    s_frames++;
+    s_has_data   = true;
+    s_since_sub_frame = true;
+    s_connected  = true;
+    s_last_frame_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&s_mux);
+
+    if (!s_logged_status) {
+        s_logged_status = true;
+        ESP_LOGI(TAG, "first status: %.2f V, %d cells (JK04 float frame)",
+                 (double)voltage, n);
+    }
+}
+
 static void parse_cell_info(const uint8_t *d, int len)
 {
     if (len != FRAME_SIZE || d[0] != 0x55 || d[1] != 0xAA ||
         d[2] != 0xEB || d[3] != 0x90 || d[4] != TYPE_CELL_INFO) {
+        return;
+    }
+
+    if (jk04_frame(d)) {
+        parse_cell_info_jk04(d);
         return;
     }
 
@@ -238,6 +333,8 @@ static void parse_cell_info(const uint8_t *d, int len)
     s_heating    = d[183 + o] != 0;
     s_frames++;
     s_has_data   = true;
+    s_since_sub_frame = true;
+    s_connected  = true;
     s_last_frame_us = esp_timer_get_time();
     portEXIT_CRITICAL(&s_mux);
 
@@ -342,7 +439,7 @@ static void request_frame(uint8_t cmd)
 {
     uint16_t conn = s_conn_handle;
     uint16_t handle = s_write_val;
-    if (!s_connected || conn == BLE_HS_CONN_HANDLE_NONE || handle == 0) return;
+    if (!s_subscribed || conn == BLE_HS_CONN_HANDLE_NONE || handle == 0) return;
 
     uint8_t req[REQ_SIZE] = { 0 };
     req[0] = 0xAA;
@@ -372,7 +469,7 @@ static void poll_task(void *arg)
     int64_t last_device = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
-        if (!s_connected) continue;
+        if (!s_subscribed) continue;
         int64_t now = esp_timer_get_time();
         if (now - last_status >= (int64_t)STATUS_POLL_MS * 1000) {
             last_status = now;
@@ -382,28 +479,122 @@ static void poll_task(void *arg)
             last_device = now;
             request_frame(CMD_DEVICE_INFO);
         }
+
+        /* A wrong write handle or CCCD still subscribes cleanly and the BMS
+         * then answers nothing at all — the old code called that "Connected"
+         * for ever. Escalate instead: one descriptor re-discovery, then a
+         * reconnect that restarts discovery from scratch. */
+        portENTER_CRITICAL(&s_mux);
+        bool live = s_since_sub_frame;
+        int64_t sub_us = s_subscribed_us;
+        portEXIT_CRITICAL(&s_mux);
+        if (live) {
+            s_recover_stage = 0;
+            continue;
+        }
+        int64_t quiet_ms = (now - sub_us) / 1000;
+        if (s_recover_stage == 0 && quiet_ms >= SUBSCRIBE_GRACE_MS) {
+            s_recover_stage = 1;
+            ESP_LOGW(TAG, "subscribed but silent for %d ms — re-discovering CCCD",
+                     (int)quiet_ms);
+            discover_cccd(s_conn_handle);
+        } else if (s_recover_stage == 1 &&
+                   quiet_ms >= SUBSCRIBE_GRACE_MS + RECOVER_RETRY_MS) {
+            s_recover_stage = 2;
+            ESP_LOGW(TAG, "still no status frame after %d ms — reconnecting",
+                     (int)quiet_ms);
+            restart_connection();
+        }
     }
 }
 
 /* ---- GATT discovery ---- */
+
+static void discover_cccd(uint16_t conn);
+
+/* CCCD value: 0x0001 for notifications, 0x0002 for indications. Writing
+ * 0x0001 to an indicate-only characteristic is accepted by some stacks but
+ * produces no traffic. */
+static void cccd_value(uint8_t out[2])
+{
+    bool indicate = (s_notify_props & BLE_GATT_CHR_PROP_NOTIFY) == 0 &&
+                    (s_notify_props & BLE_GATT_CHR_PROP_INDICATE) != 0;
+    out[0] = indicate ? 0x02 : 0x01;
+    out[1] = 0x00;
+}
+
+static int subscribe_cccd(uint16_t conn, uint16_t handle, uint8_t src);
+static int on_dsc(uint16_t conn, const struct ble_gatt_error *err,
+                  uint16_t chr_val_handle, const struct ble_gatt_dsc *dsc,
+                  void *arg);
 
 static int on_subscribed(uint16_t conn, const struct ble_gatt_error *err,
                          struct ble_gatt_attr *attr, void *arg)
 {
     (void)attr; (void)arg;
     if (err->status != 0) {
-        ESP_LOGW(TAG, "CCCD write failed status=%d", err->status);
+        ESP_LOGW(TAG, "CCCD write at 0x%04X failed status=%d",
+                 (unsigned)s_cccd_handle, err->status);
+        if (s_cccd_src == CCCD_SRC_GUESS && !s_dsc_done) {
+            /* notify_val + 1 is not a CCCD on this module: walk the
+             * descriptors and subscribe to the real one. */
+            discover_cccd(conn);
+        }
         return 0;
     }
     portENTER_CRITICAL(&s_mux);
-    s_connected = true;
+    s_subscribed = true;
+    s_connected = false;        /* only an arriving status frame sets this */
+    s_since_sub_frame = false;
+    s_subscribed_us = esp_timer_get_time();
     s_rx_len = 0;
     portEXIT_CRITICAL(&s_mux);
-    ESP_LOGI(TAG, "subscribed to JK-BMS notifications (conn=%u)",
-             (unsigned)conn);
+    s_recover_stage = 0;
+    ESP_LOGI(TAG, "subscribed to JK-BMS notifications (conn=%u cccd=0x%04X %s)",
+             (unsigned)conn, (unsigned)s_cccd_handle,
+             s_cccd_src == CCCD_SRC_DSC ? "discovered" : "notify+1");
     request_frame(CMD_DEVICE_INFO);
     request_frame(CMD_CELL_INFO);
     return 0;
+}
+
+static int subscribe_cccd(uint16_t conn, uint16_t handle, uint8_t src)
+{
+    uint8_t en[2];
+    cccd_value(en);
+    s_cccd_handle = handle;
+    s_cccd_src = src;
+    int rc = ble_gattc_write_flat(conn, handle, en, sizeof(en),
+                                  on_subscribed, NULL);
+    ESP_LOGI(TAG, "CCCD subscribe handle=0x%04X value=0x%04X rc=%d (%s)",
+             (unsigned)handle, (unsigned)(en[0] | (en[1] << 8)), rc,
+             src == CCCD_SRC_DSC ? "discovered" : "notify+1");
+    if (rc != 0) {
+        s_cccd_handle = 0;
+        s_cccd_src = CCCD_SRC_NONE;
+    }
+    return rc;
+}
+
+/* Descriptor walk: the reliable way to find a CCCD. This BMS does not always
+ * answer an ATT Find Information request (see tools/jkbms/README.md), so the
+ * walk is the *fallback*: it runs when the notify_val+1 guess is rejected, and
+ * the poll-task watchdog reconnects if a walk ever hangs. */
+static void discover_cccd(uint16_t conn)
+{
+    if (s_notify_val == 0 || s_svc_end == 0) {
+        ESP_LOGW(TAG, "JK-BMS notify characteristic not found");
+        return;
+    }
+    s_cccd_handle = 0;
+    s_cccd_src = CCCD_SRC_NONE;
+    s_dsc_done = true;
+    int rc = ble_gattc_disc_all_dscs(conn, s_notify_val, s_svc_end, on_dsc, NULL);
+    ESP_LOGI(TAG, "descriptor discovery for CCCD: rc=%d (0x%04X..0x%04X)",
+             rc, (unsigned)s_notify_val, (unsigned)s_svc_end);
+    if (rc != 0 && s_notify_val + 1 <= s_svc_end) {
+        subscribe_cccd(conn, (uint16_t)(s_notify_val + 1), CCCD_SRC_GUESS);
+    }
 }
 
 static int on_dsc(uint16_t conn, const struct ble_gatt_error *err,
@@ -412,45 +603,55 @@ static int on_dsc(uint16_t conn, const struct ble_gatt_error *err,
 {
     (void)chr_val_handle; (void)arg;
     if (err->status == 0 && dsc) {
-        ESP_LOGI(TAG, "descriptor handle 0x%04X", (unsigned)dsc->handle);
+        ESP_LOGI(TAG, "descriptor handle 0x%04X uuid=0x%04X",
+                 (unsigned)dsc->handle,
+                 dsc->uuid.u.type == BLE_UUID_TYPE_16
+                     ? (unsigned)ble_uuid_u16(&dsc->uuid.u) : 0);
+        if (s_cccd_handle == 0 && ble_uuid_cmp(&dsc->uuid.u, CCCD_UUID) == 0) {
+            subscribe_cccd(conn, dsc->handle, CCCD_SRC_DSC);
+        }
     } else if (err->status == BLE_HS_EDONE) {
         ESP_LOGI(TAG, "descriptor discovery done, cccd=0x%04X",
                  (unsigned)s_cccd_handle);
-    }
-    if (err->status == 0 && dsc && s_cccd_handle == 0 &&
-        ble_uuid_cmp(&dsc->uuid.u, CCCD_UUID) == 0) {
-        s_cccd_handle = dsc->handle;
-        static const uint8_t en[2] = { 0x01, 0x00 };
-        int rc = ble_gattc_write_flat(conn, s_cccd_handle, en, sizeof(en),
-                                      on_subscribed, NULL);
-        if (rc != 0) ESP_LOGW(TAG, "write CCCD rc=%d", rc);
+        if (s_cccd_handle == 0 && s_notify_val != 0 &&
+            s_notify_val + 1 <= s_svc_end) {
+            ESP_LOGW(TAG, "no CCCD listed for 0xFFE1 — falling back to notify+1");
+            subscribe_cccd(conn, (uint16_t)(s_notify_val + 1), CCCD_SRC_GUESS);
+        }
     }
     return 0;
 }
 
-static void start_descriptor_discovery(uint16_t conn)
+static void start_subscribe(uint16_t conn)
 {
     if (s_notify_val == 0) {
         ESP_LOGW(TAG, "JK-BMS notify characteristic not found");
         return;
     }
-    /* JK-BMS FFE1 is a single notify/write characteristic; its CCCD is the
-     * attribute right after the value handle.  Writing it directly avoids a
-     * Find Information walk that this BMS's ATT server never answers (the
-     * discovery callback never fired on hardware, so the link stayed
-     * unsubscribed and no status frames were ever requested). */
-    s_cccd_handle = s_notify_val + 1;
-    static const uint8_t en[2] = { 0x01, 0x00 };
-    int rc = ble_gattc_write_flat(conn, s_cccd_handle, en, sizeof(en),
-                                  on_subscribed, NULL);
-    ESP_LOGI(TAG, "CCCD subscribe handle=0x%04X rc=%d",
-             (unsigned)s_cccd_handle, rc);
-    if (rc != 0) {
-        s_cccd_handle = 0;
-        rc = ble_gattc_disc_all_dscs(conn, s_notify_val, s_svc_end, on_dsc, NULL);
-        ESP_LOGI(TAG, "descriptor discovery fallback rc=%d notify=0x%04X end=0x%04X",
-                 rc, (unsigned)s_notify_val, (unsigned)s_svc_end);
+    /* Fast path: a characteristic's CCCD is the first descriptor of its value
+     * attribute, so notify_val + 1 is right on every known module (old
+     * C8:47:8C:… 0xFFE1 value 0x12 -> CCCD 0x13, new 20:21:11:… 0xFFE1 value
+     * 0x05 -> CCCD 0x06). It also avoids a Find Information walk that this
+     * BMS's ATT server ignores; the walk is kept as the fallback. */
+    if (s_notify_val + 1 <= s_svc_end &&
+        subscribe_cccd(conn, (uint16_t)(s_notify_val + 1),
+                       CCCD_SRC_GUESS) == 0) {
+        return;
     }
+    discover_cccd(conn);
+}
+
+static bool chr_is_jk(const struct ble_gatt_chr *chr)
+{
+    return chr->uuid.u.type == BLE_UUID_TYPE_16 &&
+           ble_uuid_u16(&chr->uuid.u) == BMS_CHR_UUID16;
+}
+
+static unsigned chr_uuid16(const struct ble_gatt_chr *chr)
+{
+    return chr->uuid.u.type == BLE_UUID_TYPE_16
+               ? (unsigned)ble_uuid_u16(&chr->uuid.u)
+               : 0;
 }
 
 static int on_chr(uint16_t conn, const struct ble_gatt_error *err,
@@ -458,9 +659,22 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err,
 {
     (void)arg;
     if (err->status == 0 && chr) {
+        ESP_LOGI(TAG, "chr handle 0x%04X uuid=0x%04X props=0x%02X",
+                 (unsigned)chr->val_handle, chr_uuid16(chr),
+                 (unsigned)chr->properties);
+        /* Only 0xFFE1 speaks the frame protocol. Some modules (C8:47:8C:…
+         * BD6A20S15P) also expose a write-only 0xFFE2 inside the same 0xFFE0
+         * service, listed *before* 0xFFE1; "first writable characteristic"
+         * therefore picked 0xFFE2 and every request vanished while the UI
+         * happily said Connected. */
+        if (!chr_is_jk(chr)) {
+            ESP_LOGI(TAG, "  skip: not 0x%04X", BMS_CHR_UUID16);
+            return 0;
+        }
         if ((chr->properties & (BLE_GATT_CHR_PROP_NOTIFY |
                                 BLE_GATT_CHR_PROP_INDICATE)) && s_notify_val == 0) {
             s_notify_val = chr->val_handle;
+            s_notify_props = chr->properties;
             ESP_LOGI(TAG, "notify handle 0x%04X (props 0x%02X)",
                      (unsigned)s_notify_val, (unsigned)chr->properties);
         }
@@ -477,8 +691,10 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err,
             /* Single bidirectional characteristic. */
             s_write_val = s_notify_val;
             s_write_no_rsp = false;
+            ESP_LOGI(TAG, "write handle 0x%04X (shared with notify)",
+                     (unsigned)s_write_val);
         }
-        start_descriptor_discovery(conn);
+        start_subscribe(conn);
     }
     return 0;
 }
@@ -505,7 +721,12 @@ static void start_discovery(uint16_t conn)
     s_notify_val = 0;
     s_write_val = 0;
     s_write_no_rsp = false;
+    s_notify_props = 0;
     s_cccd_handle = 0;
+    s_cccd_src = CCCD_SRC_NONE;
+    s_dsc_done = false;
+    s_recover_stage = 0;
+    s_since_sub_frame = false;
     ESP_LOGI(TAG, "discovering JK-BMS service on conn=%u", (unsigned)conn);
     ble_gattc_disc_svc_by_uuid(conn, BMS_SVC_UUID, on_svc, NULL);
 }
@@ -591,6 +812,7 @@ static int bms_gap_event(struct ble_gap_event *event, void *arg)
                      event->connect.status);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             portENTER_CRITICAL(&s_mux);
+            s_subscribed = false;
             s_connected = false;
             portEXIT_CRITICAL(&s_mux);
             arm_connect();
@@ -602,7 +824,14 @@ static int bms_gap_event(struct ble_gap_event *event, void *arg)
                  event->disconnect.reason);
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_svc_end = s_notify_val = s_write_val = s_cccd_handle = 0;
+        s_notify_props = 0;
+        s_cccd_src = CCCD_SRC_NONE;
+        s_dsc_done = false;
+        s_recover_stage = 0;
+        s_since_sub_frame = false;
+        s_write_no_rsp = false;
         portENTER_CRITICAL(&s_mux);
+        s_subscribed = false;
         s_connected = false;
         portEXIT_CRITICAL(&s_mux);
         arm_connect();
@@ -662,6 +891,11 @@ void ble_bms_client_init(void)
 {
     s_inited = true;
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    /* "unknown", not zero: until the first frame the screen must show "--"
+     * rather than a credible-looking 0 % / 0.00 V. */
+    s_soc = s_rem_ah = s_full_ah = NAN;
+    s_voltage = s_current = NAN;
+    for (int i = 0; i < BLE_BMS_MAX_CELLS; i++) s_cells[i] = NAN;
     s_temp1 = s_temp2 = s_temp_mos = NAN;
     s_soh = NAN;
     s_cell_min = s_cell_max = s_cell_delta = NAN;
@@ -754,7 +988,13 @@ void ble_bms_forget(void)
     }
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     s_svc_end = s_notify_val = s_write_val = s_cccd_handle = 0;
+    s_notify_props = 0;
+    s_cccd_src = CCCD_SRC_NONE;
+    s_dsc_done = false;
+    s_recover_stage = 0;
+    s_since_sub_frame = false;
     portENTER_CRITICAL(&s_mux);
+    s_subscribed = false;
     s_connected = false;
     portEXIT_CRITICAL(&s_mux);
 }
@@ -770,6 +1010,7 @@ void ble_bms_get(ble_bms_state_t *out)
     portENTER_CRITICAL(&s_mux);
     out->bound         = s_bound;
     out->connected     = s_connected;
+    out->subscribed    = s_subscribed;
     out->scanning      = s_scanning;
     out->has_data      = s_has_data;
     out->soc           = s_soc;

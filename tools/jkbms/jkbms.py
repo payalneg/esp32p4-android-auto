@@ -47,11 +47,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import struct
+import sys
 import time
 from typing import Callable, Iterable, Optional
 
 JK_SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb"
 JK_CHAR_UUID = "0000ffe1-0000-1000-8000-00805f9b34fb"
+JK_SERVICE_UUID16 = 0xFFE0
+JK_CHAR_UUID16 = 0xFFE1
 
 FRAME_HEADER = b"\x55\xaa\xeb\x90"
 REQUEST_HEADER = b"\xaa\x55\x90\xeb"
@@ -487,6 +490,94 @@ def looks_like_jk(name: Optional[str], service_uuids: Iterable[str] = ()) -> boo
     return False
 
 
+# ---------------------------------------------------------------------------
+# characteristic selection
+# ---------------------------------------------------------------------------
+
+
+def uuid16(uuid: str) -> Optional[int]:
+    """16-bit value of a BLE UUID, in either the short or the 128-bit form."""
+    u = (uuid or "").strip().lower()
+    if u.startswith("0x"):
+        u = u[2:]
+    if len(u) == 4:
+        try:
+            return int(u, 16)
+        except ValueError:
+            return None
+    if len(u) == 36 and u.endswith("-0000-1000-8000-00805f9b34fb"):
+        try:
+            return int(u[4:8], 16)
+        except ValueError:
+            return None
+    return None
+
+
+def _props(ch) -> set[str]:
+    return {p.lower() for p in (ch.properties or ())}
+
+
+def can_notify(ch) -> bool:
+    return bool({"notify", "indicate"} & _props(ch))
+
+
+def can_write(ch) -> bool:
+    return bool({"write", "write-without-response"} & _props(ch))
+
+
+def is_jk_char(ch) -> bool:
+    return uuid16(getattr(ch, "uuid", "")) == JK_CHAR_UUID16
+
+
+def pick_characteristics(characteristics, log: Optional[Callable[[str], None]] = None):
+    """Pick the (notify, write) characteristics of the JK frame protocol.
+
+    Only 0xFFE1 carries the 20-byte requests and the 300-byte replies. Some
+    modules (the older "C8:47:8C:…" BLE module, e.g. JK-BD6A20S15P) also
+    expose a write-only 0xFFE2 inside the same 0xFFE0 service, and the GATT
+    table lists it *before* 0xFFE1 — the previous "first writable
+    characteristic" rule then wrote every request into 0xFFE2. The link stayed
+    up and notifications were subscribed on 0xFFE1, so the client reported
+    "connected" while the BMS answered nothing.
+
+    Known layouts::
+
+        old module  0xFFE1 value 0x12  write|write-no-rsp|notify
+        new module  0xFFE1 value 0x03  write|write-no-rsp   (requests)
+                    0xFFE1 value 0x05  read|notify          (replies)
+
+    Falls back to property probing only when the service really has no
+    0xFFE1 at all, so a future variant cannot be locked out.
+    """
+    chs = [ch for ch in characteristics if ch is not None]
+    jk = [ch for ch in chs if is_jk_char(ch)]
+    if jk:
+        pool = jk
+    else:
+        pool = chs
+        if log:
+            log(
+                "warning: service 0xFFE0 has no 0x%04X characteristic; "
+                "falling back to notify/write property probing"
+                % JK_CHAR_UUID16
+            )
+
+    notify = [ch for ch in pool if can_notify(ch)]
+    write = [ch for ch in pool if can_write(ch)]
+    if not notify or not write:
+        raise RuntimeError(
+            "JK BMS characteristic 0xFFE1 lacks notify/write properties"
+        )
+
+    # A single bidirectional characteristic (the common case) is used for both
+    # directions; otherwise the notify instance reads and the write instance
+    # sends.
+    shared = [ch for ch in notify if can_write(ch)]
+    notify_char = shared[0] if shared else notify[0]
+    write_char = notify_char if can_write(notify_char) else write[0]
+    return notify_char, write_char
+
+
 async def scan(timeout: float = 8.0, show_all: bool = False) -> list[ScanHit]:
     """Scan for JK-BMS advertisers (or every named device with show_all)."""
     from bleak import BleakScanner
@@ -552,26 +643,28 @@ class JkBmsClient:
                         "(is this a JK-BMS, and is another app connected?)"
                     )
 
-                notify_candidates = []
-                write_candidates = []
-                for ch in service.characteristics:
-                    props = {p.lower() for p in ch.properties}
-                    if "notify" in props or "indicate" in props:
-                        notify_candidates.append(ch)
-                    if "write" in props or "write-without-response" in props:
-                        write_candidates.append(ch)
-                if not notify_candidates or not write_candidates:
-                    raise RuntimeError(
-                        "JK BMS characteristic 0xFFE1 lacks notify/write properties"
-                    )
-
-                # FFF1 appears twice on some units (one write-only, one
-                # notify-only); pick the first of each kind.
-                self._notify_char = notify_candidates[0]
-                self._write_char = write_candidates[0]
+                # Only 0xFFE1 speaks the frame protocol: some modules expose a
+                # write-only 0xFFE2 inside the same 0xFFE0 service, listed
+                # before 0xFFE1, and "first writable" picked that one — the
+                # requests went nowhere while the link looked connected.
+                self._notify_char, self._write_char = pick_characteristics(
+                    service.characteristics
+                )
                 self._write_needs_response = (
                     "write" in {p.lower() for p in self._write_char.properties}
                 )
+                if self._write_char is not self._notify_char:
+                    print(
+                        "using 0xFFE1 %s (handle %s) for replies and "
+                        "0xFFE1 %s (handle %s) for requests"
+                        % (
+                            self._notify_char.uuid,
+                            getattr(self._notify_char, "handle", "?"),
+                            self._write_char.uuid,
+                            getattr(self._write_char, "handle", "?"),
+                        ),
+                        file=sys.stderr,
+                    )
 
                 self._assembler.reset()
                 await client.start_notify(self._notify_char, self._on_notify)

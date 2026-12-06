@@ -24,7 +24,8 @@ extern "C" {
 
 typedef struct {
     bool     bound;
-    bool     connected;
+    bool     connected;        /* subscribed + at least one status frame */
+    bool     subscribed;       /* link up + CCCD written, still silent */
     bool     scanning;
     bool     fresh;            /* valid status frame within the last 10 s */
     bool     has_data;

@@ -53,6 +53,67 @@ CELL_INFO_32S_16S = bytes.fromhex(
 
 
 
+class CharacteristicPickTests(unittest.TestCase):
+    """0xFFE1 must be selected by UUID, not as "first writable"."""
+
+    class Ch:
+        def __init__(self, uuid, props, handle):
+            self.uuid = uuid
+            self.properties = props
+            self.handle = handle
+
+    def old_module(self):
+        # C8:47:8C:… 0xFFE2 write-only at 0x10, then 0xFFE1 at 0x12.
+        return [
+            self.Ch(jkbms.JK_CHAR_UUID.replace("ffe1", "ffe2"),
+                    ["write-without-response"], 0x10),
+            self.Ch(jkbms.JK_CHAR_UUID,
+                    ["notify", "write", "write-without-response"], 0x12),
+        ]
+
+    def new_module(self):
+        # 20:21:11:… write-only 0xFFE1 at 0x03, notify 0xFFE1 at 0x05.
+        return [
+            self.Ch(jkbms.JK_CHAR_UUID,
+                    ["write", "write-without-response"], 0x03),
+            self.Ch(jkbms.JK_CHAR_UUID, ["read", "notify"], 0x05),
+        ]
+
+    def test_old_module_skips_ffe2(self):
+        notify, write = jkbms.pick_characteristics(self.old_module())
+        self.assertEqual(notify.handle, 0x12)
+        self.assertEqual(write.handle, 0x12)
+        self.assertEqual(jkbms.uuid16(write.uuid), 0xFFE1)
+
+    def test_new_module_uses_separate_write_char(self):
+        notify, write = jkbms.pick_characteristics(self.new_module())
+        self.assertEqual(notify.handle, 0x05)
+        self.assertEqual(write.handle, 0x03)
+        self.assertEqual(jkbms.uuid16(write.uuid), 0xFFE1)
+
+    def test_falls_back_when_service_has_no_ffe1(self):
+        chs = [
+            self.Ch("0000fff3-0000-1000-8000-00805f9b34fb",
+                    ["write-without-response"], 0x20),
+            self.Ch("0000fff4-0000-1000-8000-00805f9b34fb",
+                    ["notify"], 0x22),
+        ]
+        notify, write = jkbms.pick_characteristics(chs)
+        self.assertEqual(notify.handle, 0x22)
+        self.assertEqual(write.handle, 0x20)
+
+    def test_missing_notify_raises(self):
+        chs = [self.Ch(jkbms.JK_CHAR_UUID, ["write"], 0x03)]
+        with self.assertRaises(RuntimeError):
+            jkbms.pick_characteristics(chs)
+
+    def test_uuid16(self):
+        self.assertEqual(jkbms.uuid16(jkbms.JK_CHAR_UUID), 0xFFE1)
+        self.assertEqual(jkbms.uuid16("ffe1"), 0xFFE1)
+        self.assertEqual(jkbms.uuid16("0xFFE1"), 0xFFE1)
+        self.assertIsNone(jkbms.uuid16("6e400001-b5a3-f393-e0a9-e50e24dcca9e"))
+
+
 class DecodeTests(unittest.TestCase):
     def test_24s_cell_info(self):
         st = jkbms.parse_cell_info(CELL_INFO_24S)

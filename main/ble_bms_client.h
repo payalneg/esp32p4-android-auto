@@ -3,8 +3,9 @@
 /* BLE central / GATT-client for a JK-BMS (Jikong) battery.
  *
  * Service 0xFFE0, characteristic 0xFFE1 (some units expose separate write-only
- * and notify-only instances of the same UUID). After subscribing we request
- * status frames with the fixed 20-byte command
+ * and notify-only instances of the same UUID; some also put a write-only
+ * 0xFFE2 in the same service, which must be ignored — see on_chr()). After
+ * subscribing we request status frames with the fixed 20-byte command
  *
  *     AA 55 90 EB 96 ... crc      cell info / SOC / Ah / voltage / current
  *     AA 55 90 EB 97 ... crc      device info / model
@@ -33,7 +34,8 @@ extern "C" {
 /* Live pack state (safe from any task; backed by a spinlock). */
 typedef struct {
     bool     bound;
-    bool     connected;        /* link up + subscribed */
+    bool     connected;        /* subscribed and at least one status frame seen */
+    bool     subscribed;       /* link up + CCCD written, data not (yet) flowing */
     bool     scanning;
     bool     fresh;            /* a valid cell-info frame within the last 10 s */
     bool     has_data;         /* at least one valid frame since boot */

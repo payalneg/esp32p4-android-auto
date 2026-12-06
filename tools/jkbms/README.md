@@ -41,6 +41,10 @@ python read_bms.py --address AA:BB:CC:DD:EE:FF --watch 1 --cells
 # model / firmware / serial
 python read_bms.py --address AA:BB:CC:DD:EE:FF --device-info
 
+# GATT tree + which characteristic actually answers (start here when the
+# head unit says "Connected" and nothing else happens)
+python jk_gatt_dump.py --address AA:BB:CC:DD:EE:FF
+
 # machine-readable
 python read_bms.py --address AA:BB:CC:DD:EE:FF --json
 ```
@@ -78,7 +82,58 @@ On the head-unit side, the BMS does not answer the ATT *Find Information*
 walk for the 0xFFE1 descriptor range, so `ble_bms_client.c` writes the CCCD
 directly at `notify_handle + 1` (0x000F on this pack) instead of doing
 descriptor discovery. That makes notifications start and the dashboard shows
-the pack's SOC/Ah/range once the battery source is set to BMS.
+the pack's SOC/Ah/range once the battery source is set to BMS. The descriptor
+walk is kept as a fallback (it runs when that write is rejected), and a
+watchdog reconnects if a subscribed link stays silent for 4.5 s.
+
+## Two BLE modules, one 0xFFE1
+
+The GATT table is **not** the same on every JK-BMS. From `jk_bms_ble.cpp` in
+syssi/esphome-jk-bms, and reproduced on hardware:
+
+```
+Old BLE module (C8:47:8C:xx:xx:xx, e.g. JK-BD6A20S15P):
+  Service 0xFFE0, handles 0x0E..0x13
+    chr 0xFFE2  value=0x10  props=0x04  write-no-response       <- decoy
+    chr 0xFFE1  value=0x12  props=0x1C  write|write-no-rsp|notify
+    CCCD 0x2902 handle=0x13
+
+New BLE module (20:21:11:xx:xx:xx):
+  Service 0xFFE0
+    chr 0xFFE1  value=0x03  props=0x0C  write|write-no-rsp   (requests)
+    chr 0xFFE1  value=0x05  props=0x12  read|notify          (replies)
+    CCCD 0x2902 handle=0x06
+```
+
+The old module lists 0xFFE2 *before* 0xFFE1, so "use the first writable
+characteristic of the service" picks 0xFFE2: requests disappear, notifications
+on 0xFFE1 never fire, and the client looks connected while nothing arrives.
+Both `jkbms.py` (`pick_characteristics()`) and the firmware now filter by the
+0xFFE1 UUID first, falling back to property probing only when no 0xFFE1 exists.
+
+Use `jk_gatt_dump.py` to see which characteristic actually answers:
+
+```bash
+python jk_gatt_dump.py --address AA:BB:CC:DD:EE:FF
+```
+
+It prints the GATT tree with handles/properties and sends 0x96 to the old
+"first writable" target (A) and to 0xFFE1 (B), counting valid frames for each:
+
+```
+A) firmware choice: write 0x96 to 0xFFE2 0x0010 ... valid frames: 0
+B) 0xFFE1 target:   write 0x96 to 0xFFE1 0x0012 ... valid frames: 1
+CONFIRMED: 0xFFE1 answers, the firmware's first-writable characteristic does not.
+```
+
+A completed subscription is not proof of a working link: the screen says
+"Connected" only after a valid 300-byte frame has arrived, and the firmware
+logs `subscribed but silent for N ms — re-discovering CCCD` (and then
+reconnects) when it does not.
+
+The firmware also decodes the older **JK04** frame layout (24 IEEE-754 float
+cell voltages, no SOC/Ah block), so an old pack shows cell voltages instead of
+nothing.
 
 The scripts must be run from this directory (they import `jkbms.py`).
 
@@ -116,7 +171,8 @@ the same.
 ## Protocol summary
 
 Service `0000ffe0-…`, characteristic `0000ffe1-…` (one write-only and one
-notify-only instance on some units; the client picks both).
+notify-only instance on some units; the client picks the 0xFFE1 instances and
+ignores any higher 0xFFEx characteristic in the same service).
 
 Request (20 bytes):
 

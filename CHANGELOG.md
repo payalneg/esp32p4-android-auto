@@ -9,6 +9,43 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
+## Unreleased
+
+### JK-BMS: "Connected" with no data on the old BLE module
+
+Some JK-BMS units (the older `C8:47:8C:…` module, e.g. JK-BD6A20S15P) expose a
+write-only **0xFFE2** inside service 0xFFE0, listed *before* 0xFFE1. The client
+picked "the first writable characteristic of the service", so every 20-byte
+request went into 0xFFE2 while the CCCD of 0xFFE1 was subscribed correctly:
+the screen said **Connected** and no frame ever arrived. On the author's pack
+(JK-BD6A24S6PD V20) 0xFFE2 is absent, which is why it only reproduced on some
+units.
+
+- `main/ble_bms_client.c` selects characteristics by the **0xFFE1 UUID** and
+  logs `handle / uuid / props` for each one it sees, so the decoy is skipped
+  (`skip: not 0xFFE1`) and visible in the log.
+- **"Connected" now means data flows.** A CCCD write only sets the new
+  `subscribed` flag; `connected` (and the screen) require a valid status frame.
+  The UI shows *Linked, no data* / *Stalled* instead of a lying *Connected*.
+- **Watchdog.** A subscribed link that stays silent for 4.5 s logs a WARN and
+  re-runs descriptor discovery; 5 s later it drops the link and reconnects.
+  A rejected `notify+1` CCCD write goes straight to the descriptor walk, and
+  the `+1` guess remains the fast path because this BMS ignores ATT Find
+  Information (documented in `tools/jkbms/README.md`).
+- CCCD now honours **INDICATE** (`0x0002` instead of `0x0001`).
+- **JK04 frames are decoded** (24 IEEE-754 float cells, no SOC/Ah block) — an
+  old pack used to drop every frame and show nothing at all.
+- SOC / Ah / voltage / current start as **NAN**, so the screen shows `--`
+  before the first frame instead of a plausible-looking `0 % / 0.00 V`.
+- `tools/jkbms/`:
+  - `jkbms.py` picks characteristics with the new `pick_characteristics()`
+    (UUID first, property probing only as a fallback) — the PC probe had the
+    same "first writable" bug and stayed silent on affected packs.
+  - new `jk_gatt_dump.py` dumps the GATT tree and proves which characteristic
+    answers: it writes 0x96 to the old "first writable" target and to 0xFFE1,
+    then counts valid frames for each.
+  - unit tests for the selection rules (`python -m unittest`).
+
 ## 1.3.57 — 2026-12-02 (Android app 0.3.70+134)
 
 ### Guition JC4880P443C: separate build for ESP32-P4 rev3.x / v3.2

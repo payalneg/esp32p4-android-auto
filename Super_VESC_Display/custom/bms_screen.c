@@ -28,7 +28,7 @@
 #else
 /* Plain desktop simulator: no BLE backend. */
 typedef struct {
-    bool bound, connected, scanning, fresh, has_data;
+    bool bound, connected, subscribed, scanning, fresh, has_data;
     float soc, remaining_ah, full_ah, voltage, current, power;
     float temp1, temp2, temp_mos;
     float cell_min, cell_max, cell_delta;
@@ -46,6 +46,7 @@ static void bms_battery_get(bms_telem_t *t)
     memset(t, 0, sizeof(*t));
     t->bound = true;
     t->connected = true;
+    t->subscribed = true;
     t->fresh = true;
     t->soc = 84;
     t->remaining_ah = 68.49f;
@@ -308,10 +309,12 @@ static void update_cb(lv_timer_t *t)
 
     const char *st;
     uint32_t scol;
-    if (tm.connected)      { st = "Connected";       scol = COL_ACCENT; }
-    else if (tm.scanning)  { st = "Searching...";    scol = COL_AMBER; }
-    else if (tm.bound)     { st = "Reconnecting..."; scol = COL_AMBER; }
-    else                   { st = "Not paired";      scol = COL_DIM; }
+    if (tm.connected && tm.fresh) { st = "Connected";       scol = COL_ACCENT; }
+    else if (tm.connected)        { st = "Stalled";         scol = COL_AMBER; }
+    else if (tm.subscribed)       { st = "Linked, no data"; scol = COL_AMBER; }
+    else if (tm.scanning)         { st = "Searching...";    scol = COL_AMBER; }
+    else if (tm.bound)            { st = "Reconnecting..."; scol = COL_AMBER; }
+    else                          { st = "Not paired";      scol = COL_DIM; }
     set_text(s_status, st);
     lv_obj_set_style_text_color(s_status, lv_color_hex(scol), 0);
 

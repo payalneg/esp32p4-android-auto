@@ -164,6 +164,7 @@ void bms_battery_get(bms_telem_t *out)
 
     out->bound           = st.bound;
     out->connected       = st.connected;
+    out->subscribed      = st.subscribed;
     out->scanning        = st.scanning;
     out->fresh           = st.fresh;
     out->has_data        = st.has_data;
