@@ -1,9 +1,42 @@
-# Firmware 1.3.57 / Android app 0.3.70
+# Firmware 1.3.58 / Android app 0.3.71
 
-ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 134, compile SDK 36.
+ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 135, compile SDK 36.
 The APK carries all four P4 OTA images: `waveshare`, `waveshare-rev3`,
 `jc4880` and `jc4880-rev3`. S3 remains paused and is not included in this
 release or the app bundle.
+
+## Changes in 1.3.58
+
+### JK-BMS: "Connected" with no data on the old BLE module
+
+Some JK-BMS units (the older `C8:47:8C:…` module, e.g. JK-BD6A20S15P) expose a
+write-only **0xFFE2** inside service 0xFFE0, listed *before* 0xFFE1. The client
+picked "the first writable characteristic of the service", so every 20-byte
+request went into 0xFFE2 while the CCCD of 0xFFE1 was subscribed correctly:
+the screen said **Connected** and no frame ever arrived. On the pack used for
+development (JK-BD6A24S6PD V20) 0xFFE2 is absent, which is why the bug only
+showed up on some units.
+
+- Characteristics are selected by the **0xFFE1 UUID**; the decoy is logged and
+  skipped (`skip: not 0xFFE1`), and every characteristic found is printed with
+  its handle, uuid and properties.
+- **"Connected" now means data flows.** A CCCD write only sets a new
+  `subscribed` flag; `connected` (and the screen) require a valid status frame.
+  The battery screen shows *Linked, no data* / *Stalled* instead of a lying
+  *Connected*.
+- **Watchdog.** A subscribed link that stays silent for 4.5 s logs a warning and
+  re-runs descriptor discovery; 5 s later it drops the link and reconnects.
+  A rejected `notify+1` CCCD write goes straight to the descriptor walk; the
+  `+1` guess remains the fast path because this BMS ignores ATT Find
+  Information.
+- The CCCD honours **INDICATE** (`0x0002` instead of `0x0001`).
+- **JK04 frames are decoded** (24 IEEE-754 float cells, no SOC/Ah block), so an
+  old pack shows cell voltages instead of nothing.
+- SOC / Ah / voltage / current start as **NAN**, so the screen shows `--`
+  before the first frame rather than `0 % / 0.00 V`.
+- `tools/jkbms/`: `jkbms.py` filters characteristics by UUID too (the PC probe
+  had the same bug), `jk_gatt_dump.py` dumps the GATT tree and proves which
+  characteristic answers, and the selection rules have unit tests.
 
 ## Changes in 1.3.57
 
