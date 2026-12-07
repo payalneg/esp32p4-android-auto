@@ -1,9 +1,39 @@
-# Firmware 1.3.59 / Android app 0.3.72
+# Firmware 1.3.60 / Android app 0.3.73
 
-ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 137, compile SDK 36.
+ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 138, compile SDK 36.
 The APK carries all four P4 OTA images: `waveshare`, `waveshare-rev3`,
 `jc4880` and `jc4880-rev3`. S3 remains paused and is not included in this
 release or the app bundle.
+
+## Changes in 1.3.60
+
+### JK-BMS: a 289 mV imbalance was throwing away every frame
+
+A JK-BD6A20S15P (hw `20H`, sw `20.25`, 20S / 50 Ah) showed "Connected" and no
+values. The link and the requests were fine — the pack streams 300-byte
+cell-info frames immediately — but every frame was dropped by the layout
+detector:
+
+- The pack is a **20S pack in the 32-cell layout** with a real cell delta of
+  **289 mV**. `layout_matches()` rejected any delta above **250 mV**, so the
+  32S summary block was refused even though the enabled-cell bitmask (20 bits),
+  the average (3969 mV vs 3969.14 measured) and the delta all agreed.
+- Both layouts then "failed", and the fallback `d[60..61] > 1000` — the old
+  "cell 28 is a real voltage" probe — is **zero for any 20S pack in a 32S
+  frame**, so it chose 24S and decoded the frame with 24S offsets: 0.372 V,
+  0 Ah. The sanity check dropped it as `voltage out of range` and the UI
+  stayed on "Connected".
+- The host tool had the same two bugs (`detect_variant()` returned
+  `JK02_24S`, 0.37 V, 0 % SOC on the same capture).
+
+The delta bound is now **2000 mV** (the mask/mean/delta cross-checks already
+identify the layout), and the fallback compares each layout's **enabled-cell
+bitmask with the number of live cells** instead of probing cell 28.
+`tools/jkbms/jkbms.py` gets the same two changes plus regression tests, and
+`jk_gatt_dump.py --listen` now decodes the last cell-info frame.
+
+The same frame decodes as 32S: 79.37 V, 85 %, 42.70/50.00 Ah, 101 cycles,
+SOH 100 %, MOS 29.5 / T1 29.5 / T2 29.6 °C, cells 3.790..4.079 V.
 
 ## Changes in 1.3.59
 

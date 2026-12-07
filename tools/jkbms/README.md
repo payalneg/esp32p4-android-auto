@@ -73,6 +73,24 @@ the firmware now validate each layout's enabled-cell bitmask, average voltage
 and delta against the populated cells (24S at 54/58/60, 32S at 70/74/76) and
 pick the matching one. A captured 16S/32S frame is in `test_jkbms.py`.
 
+## A 20S pack in the 32S layout, 289 mV out of balance
+
+Another JK-BD6A20S15P (hw `20H`, sw `20.25`, 20S / 50 Ah) packs 20 cells into
+the 32-cell layout and reported a real **289 mV** delta. The detector used to
+reject any delta above **250 mV**, so the 32S summary block was refused; both
+layouts then "failed" and the fallback probed cell 28 (`d[60..61]`), which is
+zero for any pack below 32 cells, so 24S was chosen and the frame decoded with
+24S offsets (0.372 V, 0 Ah) and was dropped as implausible.
+
+- the delta bound is now 2000 mV — the mask/mean/delta cross-checks already
+  identify the layout, and a pack may legitimately be far out of balance;
+- the fallback compares each layout's enabled-cell bitmask with the number of
+  live cells instead of probing cell 28.
+
+`test_jkbms.py` has this frame as a regression test: it must decode as
+`JK02_32S` (79.37 V, 85 %, 42.70/50.00 Ah, 101 cycles, cells 3.790..4.079 V).
+The same numbers appear in the head-unit log once the frame is accepted.
+
 The pack also ignores a cell-info request sent immediately after connecting:
 it first dumps settings/device info. `jkbms.py` now sends 0x97, waits two
 seconds, then starts 0x96 polling; the firmware's 2 s poll loop recovers on
@@ -158,7 +176,7 @@ string does not tell you which one it is:
 
 `jk_gatt_dump.py --listen` shows the same thing from the PC without flashing —
 GATT tree, one 0x96, then raw notifications with their handles and whether they
-form valid frames:
+form valid frames, and finally the decoded state of the last cell-info frame:
 
 ```bash
 python jk_gatt_dump.py --address AA:BB:CC:DD:EE:FF --listen 8

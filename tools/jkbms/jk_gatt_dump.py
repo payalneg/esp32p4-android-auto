@@ -133,7 +133,7 @@ async def _listen(client, service, seconds: float, max_lines: int, poke=None) ->
         print("no notifiable characteristic in 0xFFE0", file=sys.stderr)
         return
 
-    stats = {id(ch): {"ch": ch, "count": 0, "bytes": 0, "frames": 0}
+    stats = {id(ch): {"ch": ch, "count": 0, "bytes": 0, "frames": 0, "last": None}
              for ch in targets}
     assemblers = {id(ch): jkbms.FrameAssembler() for ch in targets}
     lines = 0
@@ -148,6 +148,9 @@ async def _listen(client, service, seconds: float, max_lines: int, poke=None) ->
                 s["bytes"] += len(raw)
                 frames = assemblers[key].feed(raw)
                 s["frames"] += len(frames)
+                for f in frames:
+                    if f[4] == jkbms.TYPE_CELL_INFO:
+                        s["last"] = f
                 if lines < max_lines:
                     lines += 1
                     head = " ".join(f"{b:02X}" for b in raw[:24])
@@ -185,6 +188,18 @@ async def _listen(client, service, seconds: float, max_lines: int, poke=None) ->
     if not any(s["count"] for s in stats.values()):
         print("  no notification at all — the BMS is not answering this client "
               "(asleep? still connected to the phone app?)")
+
+    for s in stats.values():
+        frame = s.get("last")
+        if frame is None:
+            continue
+        try:
+            state = jkbms.parse_cell_info(frame)
+        except ValueError as exc:
+            print(f"\ndecoded from {_handle_str(s['ch'])}: rejected: {exc}")
+            continue
+        print(f"\ndecoded from {_handle_str(s['ch'])}:")
+        print(jkbms.format_state(state))
 
 
 async def run(args) -> int:
