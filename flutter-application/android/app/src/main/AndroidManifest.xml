@@ -4,22 +4,18 @@
         tools:targetApi="31"
         xmlns:tools="http://schemas.android.com/tools" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
-    <!-- Android 12+ lets the user grant "approximate" instead of precise;
-         without this the navigator gets no fix at all in that case. -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <!-- BLE scanning on Android 11 and older is gated on location access; the
+         SCAN permission above carries neverForLocation, so 12+ needs no
+         location at all. Lite has no navigator, so nothing else wants a fix. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="30"/>
     <!-- HTTP OTA upload to the head unit (release builds; Flutter only adds
          INTERNET to the debug/profile manifests by default) -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
-    <!-- The phone is the head unit's only source of position, and it rides in
-         a pocket: fixes have to keep coming with no screen on. A background
-         app gets location "a few times per hour" — which is why guidance used
-         to die the moment the app was put away — unless a foreground service
-         declares the location type, and then while-in-use permission is
-         enough and ACCESS_BACKGROUND_LOCATION is not needed. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
@@ -58,31 +54,12 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- "Navigate" in a browser, "open in maps" in a chat: Android's
-                 geo: URIs and Google's navigation scheme. Handled by the
-                 navigator (lib/nav/nav_link.dart). singleTask above, so a
-                 link finds the running app instead of opening a second copy
-                 inside the browser's task. -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="geo"/>
-                <data android:scheme="google.navigation"/>
-            </intent-filter>
-            <!-- "Share" from Google Maps, Yandex Maps, OSM or a chat: the text
-                 carries the place as a link, which the navigator reads. -->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <data android:mimeType="text/plain"/>
-            </intent-filter>
         </activity>
 
         <service
             android:name=".NotifListener"
             android:exported="true"
-            android:label="VESC Display Tool notifications"
+            android:label="VESC Display Lite notifications"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService"/>
@@ -100,7 +77,7 @@
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="connectedDevice|location"/>
+            android:foregroundServiceType="connectedDevice"/>
 
         <meta-data
             android:name="flutterEmbedding"

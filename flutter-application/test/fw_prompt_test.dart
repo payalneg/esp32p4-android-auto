@@ -2,8 +2,8 @@
 /// unit, and the version comparison that decides whether to raise it at all.
 library;
 
-import 'package:aa_bridge/ble/fw_prompt.dart';
-import 'package:aa_bridge/firmware/firmware_updater.dart';
+import 'package:vesc_display_lite/ble/fw_prompt.dart';
+import 'package:vesc_display_lite/firmware/firmware_updater.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

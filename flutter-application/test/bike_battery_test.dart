@@ -3,7 +3,7 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:aa_bridge/ble/bike_battery.dart';
+import 'package:vesc_display_lite/ble/bike_battery.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

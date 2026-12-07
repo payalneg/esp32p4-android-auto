@@ -10,7 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:aa_bridge/helper/helper_firmware.dart';
+import 'package:vesc_display_lite/helper/helper_firmware.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Minimal fake of the GitHub API + asset CDN.

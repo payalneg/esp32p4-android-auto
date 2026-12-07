@@ -3,9 +3,9 @@
 /// reflash the same bytes, or exceed its flash budget.
 library;
 
-import 'package:aa_bridge/agent/agent_budget.dart';
-import 'package:aa_bridge/agent/agent_tools.dart';
-import 'package:aa_bridge/agent/cancel_token.dart';
+import 'package:vesc_display_lite/agent/agent_budget.dart';
+import 'package:vesc_display_lite/agent/agent_tools.dart';
+import 'package:vesc_display_lite/agent/cancel_token.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_lisp_device.dart';

@@ -1,4 +1,4 @@
-import 'package:aa_bridge/ble/reconnect_backoff.dart';
+import 'package:vesc_display_lite/ble/reconnect_backoff.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

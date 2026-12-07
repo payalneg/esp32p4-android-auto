@@ -57,8 +57,8 @@ class ForegroundBridge {
     if (_inited) return;
     FlutterForegroundTask.init(
       androidNotificationOptions: AndroidNotificationOptions(
-        channelId: 'aabridge.link',
-        channelName: 'VESC Display Tool link',
+        channelId: 'vesc.display.lite.link',
+        channelName: 'VESC Display Lite link',
         channelDescription: 'Keeps the head-unit link alive',
         // LOW: a silent status pill, not a heads-up alert.
         channelImportance: NotificationChannelImportance.LOW,
@@ -73,16 +73,12 @@ class ForegroundBridge {
 
   Future<void> start({bool migrateIdlePower = false}) async {
     if (!Platform.isAndroid) return;
-    // The service declares the location type — that is what keeps the
-    // navigator's fixes coming with the app in a pocket — and Android 14
-    // throws SecurityException out of startForeground() when the permission
-    // is not held by then. That throw happens inside the service and takes
-    // the process with it, so it cannot be caught in Dart: a phone where
-    // location was refused gets no background service rather than a crash
-    // loop. (A grant revoked after the fact still bites on the next boot,
-    // where autoRunOnBoot starts the service with no Dart of ours involved.)
-    if (!await Permission.locationWhenInUse.isGranted) {
-      AppLog.w('svc', 'foreground service not started: no location permission');
+    // The service declares the connectedDevice type only, so Android 14 needs
+    // BLUETOOTH_CONNECT — main.dart grants it before calling here. Dart cannot
+    // catch a SecurityException thrown out of startForeground() (it kills the
+    // process), so refusing to start is the only safe move when it is missing.
+    if (!await Permission.bluetoothConnect.isGranted) {
+      AppLog.w('svc', 'foreground service not started: no bluetooth permission');
       return;
     }
     _ensureInit();
@@ -94,7 +90,7 @@ class ForegroundBridge {
     // connection + pump (see ble_host.dart).
     final started = await FlutterForegroundTask.startService(
       serviceId: 7242,
-      notificationTitle: 'VESC Display Tool — disconnected',
+      notificationTitle: 'VESC Display Lite — disconnected',
       notificationText: 'Waiting for head unit…',
       callback: startBleTask,
     );
@@ -121,8 +117,8 @@ class ForegroundBridge {
     await FlutterForegroundTask.updateService(
       notificationTitle:
           connected
-              ? 'VESC Display Tool — connected'
-              : 'VESC Display Tool — disconnected',
+              ? 'VESC Display Lite — connected'
+              : 'VESC Display Lite — disconnected',
       notificationText: subtitle.isNotEmpty
           ? subtitle
           : (connected ? 'Linked to head unit' : 'Waiting for head unit…'),

@@ -3,7 +3,7 @@
 /// into a message.
 library;
 
-import 'package:aa_bridge/log/app_log.dart';
+import 'package:vesc_display_lite/log/app_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

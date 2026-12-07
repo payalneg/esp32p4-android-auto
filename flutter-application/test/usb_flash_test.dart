@@ -1,10 +1,10 @@
 import 'dart:typed_data';
 
-import 'package:aa_bridge/firmware/esp_image.dart';
-import 'package:aa_bridge/firmware/esptool/esp_chip.dart';
-import 'package:aa_bridge/firmware/esptool/esp_loader.dart';
-import 'package:aa_bridge/firmware/esptool/slip.dart';
-import 'package:aa_bridge/firmware/firmware_updater.dart';
+import 'package:vesc_display_lite/firmware/esp_image.dart';
+import 'package:vesc_display_lite/firmware/esptool/esp_chip.dart';
+import 'package:vesc_display_lite/firmware/esptool/esp_loader.dart';
+import 'package:vesc_display_lite/firmware/esptool/slip.dart';
+import 'package:vesc_display_lite/firmware/firmware_updater.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Builds a synthetic ESP image header + (empty) segment area.

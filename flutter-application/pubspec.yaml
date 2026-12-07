@@ -1,5 +1,5 @@
-name: aa_bridge
-description: "Notification + media BLE bridge to ESP32-P4 head unit."
+name: vesc_display_lite
+description: "VESC Display Lite: setup and service app for the ESP32-P4 head unit."
 publish_to: 'none'
 version: 0.3.72+137
 
@@ -28,14 +28,8 @@ dependencies:
   # The DeepSeek API key belongs in the Android Keystore / iOS Keychain, not in
   # SharedPreferences (which lands in adb/cloud backups).
   flutter_secure_storage: ^9.2.2
-  # Offline navigator: raster OSM tiles + our own routing graph. The map
-  # widget only draws — tiles come from our cache-first TileProvider and
-  # routes from lib/nav (no online routing service).
-  flutter_map: ^8.3.2
-  latlong2: ^0.9.1
-  # 14.0.3 pulls package_info_plus ^10; the app is on ^8, so pin one patch back.
-  geolocator: ^14.0.2
-  flutter_tts: ^4.2.5
+  # Navigation lives in a separate app (VESC Display Navigator); this one only
+  # sets up and services the head unit, so no map/tile/TTS dependencies.
   # USB-host serial for flashing the head unit from the phone (lib/firmware/usb).
   # Vendored from pub 0.6.0 and patched to drive the CH343P bridge on the
   # Waveshare board (the published driver only knows CH340/CH341): see

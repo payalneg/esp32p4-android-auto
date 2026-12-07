@@ -22,7 +22,6 @@ import '../firmware/recovery.dart';
 import 'bike_battery.dart';
 import 'fw_prompt.dart';
 import 'messages.dart';
-import 'nav_stream.dart';
 import 'protocol.dart';
 import 'reconnect_backoff.dart';
 import 'uuids.dart';
@@ -60,12 +59,6 @@ class BleService {
   // Present together; drive the device file browser (see FileManager).
   BluetoothCharacteristic? _fileCtrl;
   BluetoothCharacteristic? _fileData;
-  // Optional — null when the firmware predates the navigator screen
-  // (...000b/...000c). Present together; carry the map picture the phone
-  // renders (see nav_stream.dart).
-  BluetoothCharacteristic? _navCtrl;
-  BluetoothCharacteristic? _navData;
-  NavStream? _nav;
   // Optional — null when the firmware predates the battery characteristic
   // (...000d). Read every 30 s so the app can show the pack charge at home.
   BluetoothCharacteristic? _batteryChar;
@@ -116,7 +109,6 @@ class BleService {
   /// reboots on every firmware flash and every power cycle of the bike, so
   /// "the OS will handle it" is not good enough.
   Timer? _linkWatchdog;
-  Timer? _helloRetry;
   final _idleBackoff = ReconnectBackoff();
 
   Stream<BleConnState> get state => _stateCtrl.stream;
@@ -324,8 +316,6 @@ class BleService {
     _otaData = null;
     _fileCtrl = null;
     _fileData = null;
-    _navCtrl = null;
-    _navData = null;
     _batteryChar = null;
     _fwPrompt = null;
     for (final c in svc.characteristics) {
@@ -337,8 +327,6 @@ class BleService {
       if (u == NotifBridgeUuids.charOtaData) _otaData = c;
       if (u == NotifBridgeUuids.charFileCtrl) _fileCtrl = c;
       if (u == NotifBridgeUuids.charFileData) _fileData = c;
-      if (u == NotifBridgeUuids.charNavCtrl) _navCtrl = c;
-      if (u == NotifBridgeUuids.charNavData) _navData = c;
       if (u == NotifBridgeUuids.charBattery) _batteryChar = c;
       if (u == NotifBridgeUuids.charFwPrompt) _fwPrompt = c;
     }
@@ -348,8 +336,6 @@ class BleService {
       try {
         final status = RecoveryStatus.parse(await recovery.read());
         if (status.recovery) {
-          _navCtrl = null;
-          _navData = null;
           _fileCtrl = null;
           _fileData = null;
         }
@@ -372,7 +358,6 @@ class BleService {
     await _outSub?.cancel();
     _outSub = _outbound!.onValueReceived.listen(_onOutbound);
     await _startFwPrompt();
-    await _startNavStream();
     _setState(BleConnState.connected);
     _startClock();
     _startBatteryPolling();
@@ -915,7 +900,6 @@ class BleService {
     _fwPrompt = null;
     _nusRx = null;
     _nusTx = null;
-    await _stopNavStream();
     _setState(BleConnState.idle);
   }
 
@@ -924,87 +908,6 @@ class BleService {
 
   /// Whether the connected head unit exposes the NUS bridge (LISP editor).
   bool get supportsLisp => _nusRx != null && _nusTx != null;
-
-  /// Whether the connected head unit can show the navigator picture we render
-  /// (...000b/...000c). Absent on older firmware; the app hides the feature.
-  bool get supportsNavStream => _nav != null;
-
-  /// The frame sender, or null when the head unit has no navigator screen.
-  NavStream? get navStream => _nav;
-
-  /// Bring the frame channel up on a fresh link: subscribe to its
-  /// notifications and ask for the head unit's screen state right away, so
-  /// the UI knows whether to start rendering before the first frame is due.
-  Future<void> _startNavStream() async {
-    await _stopNavStream();
-    final ctrl = _navCtrl;
-    final data = _navData;
-    if (ctrl == null || data == null) return;
-    try {
-      await ctrl.setNotifyValue(true);
-    } catch (_) {
-      // No notifications means no acknowledgements and no screen state, which
-      // the protocol is built on. Leave the feature off rather than
-      // half-wired; the next reconnect tries again.
-      await _stopNavStream();
-      return;
-    }
-    final nav = NavStream(_FbpNavChannel(ctrl, data, () => _device));
-    _nav = nav;
-    // Greet on every fresh link, and keep greeting while the answer says the
-    // navigator screen is not the live one. Being told "not live" once is not
-    // the end of the story: a second phone can take the head unit's bridge
-    // binding while we are quiet, and then the head unit's next state change
-    // never reaches us at all. Asking costs three bytes.
-    _armHelloRetry();
-    try {
-      await nav.hello();
-    } catch (_) {
-      // A refused greeting is not an old firmware. The head unit answers
-      // anyone who is not the bound writer with INSUFFICIENT_AUTHOR, so a
-      // second phone in the room — or one of our own stale links — makes the
-      // first hello fail. Tearing the channel down here is what put "Display
-      // firmware is too old" on the screen and left the navigator dead until
-      // the app was restarted. Keep it and keep greeting: the binding frees
-      // after five seconds of the owner's silence.
-      _armHelloRetry();
-    }
-  }
-
-  /// Greet the head unit again until it answers with its screen state, which
-  /// is what tells the app the channel really works. Back off from 5 s to 30 s
-  /// so a head unit sitting on the dashboard does not wake the BLE radio every
-  /// five seconds for the whole ride.
-  void _armHelloRetry() {
-    if (_helloRetry?.isActive ?? false) return;
-    _helloRetry?.cancel();
-    var attempt = 0;
-    void schedule() {
-      final delay = switch (attempt) {
-        0 => const Duration(seconds: 5),
-        1 => const Duration(seconds: 15),
-        _ => const Duration(seconds: 30),
-      };
-      _helloRetry = Timer(delay, () {
-        _helloRetry = null;
-        final nav = _nav;
-        if (nav == null || _state != BleConnState.connected) return;
-        if (nav.state.visible) return; // the panel is ours; it will tell us if it stops
-        attempt++;
-        unawaited(nav.hello().catchError((_) {}));
-        schedule();
-      });
-    }
-    schedule();
-  }
-
-  Future<void> _stopNavStream() async {
-    _helloRetry?.cancel();
-    _helloRetry = null;
-    final nav = _nav;
-    _nav = null;
-    if (nav != null) await nav.dispose();
-  }
 
   /// File-manager characteristics + link facts for FileManager. Null/false
   /// when not connected or unsupported.
@@ -1106,8 +1009,6 @@ class BleService {
     if (s != BleConnState.connected) {
       _clockTimer?.cancel();
       _clockTimer = null;
-      _helloRetry?.cancel();
-      _helloRetry = null;
     }
     _state = s;
     _stateCtrl.add(s);
@@ -1126,28 +1027,4 @@ class BleService {
     };
     _fg.setStatus(connected: connected, subtitle: subtitle).catchError((_) {});
   }
-}
-
-
-/// [NavChannel] over the real flutter_blue_plus characteristics.
-class _FbpNavChannel implements NavChannel {
-  _FbpNavChannel(this._ctrl, this._data, this._device);
-
-  final BluetoothCharacteristic _ctrl;
-  final BluetoothCharacteristic _data;
-  final BluetoothDevice? Function() _device;
-
-  @override
-  Future<void> writeCtrl(Uint8List value) =>
-      _ctrl.write(value, withoutResponse: false);
-
-  @override
-  Future<void> writeData(Uint8List value, {required bool withoutResponse}) =>
-      _data.write(value, withoutResponse: withoutResponse);
-
-  @override
-  Stream<List<int>> get notifications => _ctrl.onValueReceived;
-
-  @override
-  int? get mtu => _device()?.mtuNow;
 }

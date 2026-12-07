@@ -93,6 +93,13 @@ class _AboutScreenState extends State<AboutScreen> {
               subtitle: const Text(_sourceUrl),
             ),
           ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.map_outlined),
+              title: const Text('VESC Display Navigator'),
+              subtitle: const Text('github.com/payalneg/cycleway'),
+            ),
+          ),
         ],
       ),
     );

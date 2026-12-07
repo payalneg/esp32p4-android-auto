@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>План: VESC Display Lite + Navigator</title>
+<style>
+  :root {
+    --bg: #10161b; --panel: #172029; --text: #dbe4ec; --dim: #8fa3b5;
+    --accent: #4da3ff; --line: #263444; --code: #0b1116;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  .layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); max-width: 1360px; margin: 0 auto; }
+  nav {
+    position: sticky; top: 0; align-self: start; max-height: 100vh; overflow: auto;
+    padding: 24px 16px 48px; border-right: 1px solid var(--line);
+  }
+  nav .brand { font-weight: 700; letter-spacing: .2px; margin-bottom: 4px; }
+  nav .sub { color: var(--dim); font-size: 12px; margin-bottom: 16px; }
+  nav a { display: block; color: var(--dim); text-decoration: none; padding: 3px 6px; border-radius: 6px; font-size: 13px; }
+  nav a:hover { color: var(--text); background: var(--panel); }
+  nav a.lvl2 { color: var(--text); margin-top: 10px; font-weight: 600; }
+  nav a.lvl3 { padding-left: 18px; }
+  main { padding: 32px 40px 96px; min-width: 0; }
+  h1 { font-size: 30px; line-height: 1.25; margin: 0 0 24px; }
+  h2 { font-size: 23px; margin: 44px 0 14px; padding-top: 20px; border-top: 1px solid var(--line); }
+  h3 { font-size: 18px; margin: 30px 0 10px; color: #bcd6ef; }
+  h4 { font-size: 15px; margin: 22px 0 8px; color: var(--accent); }
+  p { margin: 10px 0; }
+  a { color: var(--accent); }
+  code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px;
+         background: var(--code); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 10px;
+        padding: 14px 16px; overflow: auto; }
+  pre code { background: none; border: 0; padding: 0; font-size: 12.5px; line-height: 1.5; }
+  ul, ol { margin: 10px 0 10px 22px; padding: 0; }
+  li { margin: 6px 0; }
+  .tablewrap { overflow-x: auto; margin: 14px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel); color: #cfe2f5; }
+  tr:nth-child(even) td { background: rgba(255,255,255,.02); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 28px 0; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    nav { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { padding: 24px 18px 64px; }
+  }
+</style>
+<div class="layout">
+<nav>
+  <div class="brand">VESC Display</div>
+  <div class="sub">план разделения · Lite + Navigator</div>
+  <a class="lvl2" href="#h6">1. Решения, которые предлагаю по умолчанию</a>
+<a class="lvl2" href="#h10">2. Задача 1 — VESC Display Lite (этот репозиторий)</a>
+<a class="lvl3" href="#h11">2.1 Удаляемые файлы</a>
+<a class="lvl3" href="#h26">2.2 Правки существующих файлов (по файлам)</a>
+<a class="lvl3" href="#h72">2.3 Порядок работ (Lite)</a>
+<a class="lvl2" href="#h76">3. Задача 2 — VESC Display Navigator (<code>payalneg/cycleway</code>)</a>
+<a class="lvl3" href="#h77">3.1 Протокол ESP32-P4, который надо реализовать (по <code>main/ble_nav.h</code>)</a>
+<a class="lvl3" href="#h89">3.2 Архитектура в cycleway</a>
+<a class="lvl3" href="#h92">3.3 Новые файлы (Этап 1)</a>
+<a class="lvl3" href="#h96">3.4 Точки интеграции (конкретные)</a>
+<a class="lvl3" href="#h122">3.5 Этап 2 — уведомления, медиа, батарея</a>
+<a class="lvl3" href="#h124">3.6 Этап 3 — настройки устройства</a>
+<a class="lvl3" href="#h126">3.7 Сборка и проверки (Navigator)</a>
+<a class="lvl2" href="#h130">4. Порядок работ</a>
+<a class="lvl2" href="#h132">5. Открытые вопросы (у меня есть дефолт по каждому)</a>
+<a class="lvl2" href="#h135">6. Статус</a>
+</nav>
+<main>
+<h1 id="h0">План: VESC Display Lite + VESC Display Navigator</h1>
+<p>Составлен по фактическому коду, а не по общим представлениям:</p>
+<div class="tablewrap"><table><thead><tr><th>Что смотрел</th><th>Ревизия / факт</th></tr></thead><tbody><tr><td><code>flutter-application/</code> (этот репозиторий, ветка <code>perf/flutter-power-optimization</code>)</td><td>127 dart-файлов; навигатор — стартовый экран (<code>app.dart</code> → <code>NavigatorScreen</code>)</td></tr><tr><td>Прошивка P4</td><td><code>main/ble_nav.h</code> — полная спека NAV-протокола; <code>main/nav_route.h</code>, <code>main/notif_bridge.c</code> — UUID и лимиты</td></tr><tr><td><code>payalneg/cycleway</code></td><td><code>master</code> = <code>db6d0bf</code> (форк Organic Maps, Android app + <code>android/sdk</code> + C++ core)</td></tr><tr><td><code>payalneg/cycleway</code> ветка <code>feat/send-map-to-device</code></td><td>там <strong>другой</strong>, несовместимый протокол (сервис <code>0xB13E</code>, «map bundle» с JPEG-тайлами). За основу не берём, см. §3.1</td></tr></tbody></table></div>
+<p>Два важных уточнения к постановке:</p>
+<ol><li><strong>Это не protobuf.</strong> Протокол ESP32-P4 — свой бинарный: 8-байтовый chunk-заголовок + TLV внутри (<code>lib/ble/protocol.dart</code>, <code>lib/ble/messages.dart</code>); навигация — отдельный бинарный поток <code>NAV-CTRL</code>/<code>NAV-DATA</code> (<code>lib/ble/nav_stream.dart</code> + <code>main/ble_nav.h</code>). В Navigator его надо реализовать руками на Kotlin/Java, зависимость <code>protobuf</code> не нужна.</li><li><strong>Яркость/поворот дисплея по BLE не управляются.</strong> В прошивке нет характеристики настроек — яркость/ориентация живут в LVGL Settings на самом устройстве (<code>Super_VESC_Display/custom/custom.c</code>, <code>settings_get_screen_brightness</code>). В Этапе 3 Navigator честно делаем сопряжение/статус/ссылку на настройки устройства, а не «крутилку яркости». Полноценное управление = новая характеристика в прошивке (вне этого плана, отдельная задача).</li></ol>
+<hr/>
+<h2 id="h6">1. Решения, которые предлагаю по умолчанию</h2>
+<div class="tablewrap"><table><thead><tr><th>Вопрос</th><th>Решение</th><th>Почему</th></tr></thead><tbody><tr><td><code>applicationId</code> Lite</td><td><code>com.vescdisplay.lite</code></td><td>не конфликтует ни с Navigator, ни со старым <code>com.aabridge.aa_bridge</code>; можно ставить рядом</td></tr><tr><td>Kotlin namespace/package Lite</td><td>оставить <code>com.aabridge.aa_bridge</code></td><td><code>namespace</code> ≠ <code>applicationId</code>; не надо перекладывать 7 Kotlin-файлов и править <code>.MainActivity</code></td></tr><tr><td>Стартовый экран Lite</td><td><code>SettingsScreen</code> (хаб)</td><td>навигатор был только точкой входа в него</td></tr><tr><td>NAV-канал в Lite</td><td>удалить полностью (<code>nav_stream</code>, <code>IpcCmd.nav*</code>, <code>_FbpNavChannel</code>)</td><td>прошивка умеет NAV, но в Lite некому его кормить; код остаётся в истории git и в Navigator</td></tr><tr><td>База Navigator</td><td><code>cycleway@master</code></td><td>дефолтная ветка; <code>feat/send-map-to-device</code> — эксперимент с другим протоколом</td></tr><tr><td><code>applicationId</code> Navigator</td><td><code>com.vescdisplay.navigator</code></td><td>рядом с <code>app.organicmaps</code> и Lite</td></tr><tr><td>Namespace Navigator</td><td>оставить <code>app.organicmaps</code></td><td>иначе переезд ~250 Java-файлов, R-классов, JNI-имён (<code>Java_app_organicmaps_sdk_*</code>) и манифестов</td></tr><tr><td>Карта на дисплее</td><td>вектор (NVT1 на microSD), т.е. <code>VIEW</code>+<code>ROUTE</code>+<code>GUIDE</code>, без PNG-тайлов</td><td>в OM нет источника slippy-тайлов для <code>TILE_BEGIN</code>; тайловый путь в прошивке требует растр, которого у нас не будет</td></tr><tr><td>Чип батареи/телеметрии в Lite</td><td>перенести на <code>DisplaySettingsScreen</code> (AppBar)</td><td><code>BikeBatteryChip</code> сейчас живёт в навигаторе, но фича нужна Lite</td></tr><tr><td>Тяжёлые сервисные фичи</td><td>остаются только в Lite</td><td>как в постановке</td></tr></tbody></table></div>
+<p>Если по любому пункту хочешь иначе — скажи до старта, дальше я исхожу из этой таблицы.</p>
+<hr/>
+<h2 id="h10">2. Задача 1 — VESC Display Lite (этот репозиторий)</h2>
+<h3 id="h11">2.1 Удаляемые файлы</h3>
+<p><strong>Навигатор (Dart), 28 файлов <code>lib/nav/</code>:</strong></p>
+<pre><code>announcer.dart            geo.dart                geofabrik.dart
+graph_builder.dart        head_unit_feed.dart     krakow_tiles.dart
+krakow_tile_painter.dart  link_resolver.dart      location_service.dart
+maneuvers.dart            map_data.dart           nav_camera.dart
+nav_controller.dart       nav_link.dart           osm_ways.dart
+pbf.dart                  pbf_graph.dart          pbf_krakow.dart
+region_suggester.dart     rgf2.dart               ride_simulator.dart
+router.dart               route_guide.dart        search_index.dart
+tile_cache.dart           tile_math.dart          voice.dart
+way_classes.dart</code></pre>
+<p>(28 файлов; при удалении каталога целиком — просто <code>lib/nav/</code>)</p>
+<p><strong>Экраны и виджеты:</strong></p>
+<pre><code>lib/ui/navigator_screen.dart        (84 KB, 2017 строк — основной экран)
+lib/ui/nav/cached_tile_provider.dart
+lib/ui/nav/maneuver_banner.dart
+lib/ui/nav/route_info_bar.dart
+lib/ui/map_data_screen.dart
+lib/ui/map_settings_screen.dart
+lib/ui/region_picker_screen.dart
+lib/settings/nav_settings.dart
+lib/bridge/screen_bridge.dart       (только navigator_screen его использует)</code></pre>
+<p><strong>NAV-транспорт (остаётся только в истории git / уезжает в Navigator):</strong></p>
+<pre><code>lib/ble/nav_stream.dart             — протокол NAV-CTRL/NAV-DATA
+lib/ble/nav_background.dart         — фоновое ведение с погашенным экраном
+lib/ble/nav_background_owner.dart
+lib/ble/nav_write_queue.dart
+lib/bridge/nav_intent_bridge.dart   — geo:/google.navigation:/share</code></pre>
+<p><strong>Тесты (уходят вместе с кодом):</strong></p>
+<pre><code>test/nav/**                         (28 файлов)
+test/ble/nav_stream_test.dart
+test/ble/nav_write_queue_test.dart
+test/ble/nav_background_owner_test.dart</code></pre>
+<p><strong>Инструменты:</strong></p>
+<pre><code>tool/nav_phone_drive.dart           — физический replay-стенд навигатора
+tool/nav_phone_fixture.dart
+tool/PHONE_DRIVE.md</code></pre>
+<p><code>tool/nav_phone_drive.dart</code> использует <code>launchAaBridgeApp(appOverride:)</code> и <code>NavigatorScreen</code>, поэтому <code>appOverride</code> из <code>main.dart</code> тоже уходит.</p>
+<p><strong>Документация:</strong> <code>docs/navigation-phone-test-report.md</code>, <code>docs/navigation-stop-go-test-report.md</code> — помечаются «историческое, относится к удалённому навигатору» (не удаляю: это протокольные отчёты, полезны Navigator). <code>docs/navigation-display.md</code>, <code>docs/nav-vector-tiles.md</code> — остаются, это документация прошивки.</p>
+<p><code>docs/deepseek_task_vesc_display_split.md</code> — постановка, остаётся.</p>
+<h3 id="h26">2.2 Правки существующих файлов (по файлам)</h3>
+<h4 id="h27"><code>pubspec.yaml</code></h4>
+<ul><li>убрать <code>flutter_map</code>, <code>latlong2</code>, <code>geolocator</code>, <code>flutter_tts</code>;</li><li><code>name: aa_bridge</code> → <code>name: vesc_display_lite</code> (импортов <code>package:aa_bridge/...</code> в остающемся коде нет, кроме двух тестов — см. ниже);</li><li><code>description</code> → «VESC Display Lite — setup and service app for the ESP32-P4 head unit»;</li><li>убрать комментарии про навигатор (строки 31–38);</li><li><code>version</code> не трогаем (её бампает <code>scripts/release.sh</code>).</li></ul>
+<p>Проверка после: <code>image</code> (JPEG/PNG для сплэша и иконок), <code>crypto</code>, <code>protobuf</code> (да, <code>protobuf</code> остаётся — он используется AI-агентом? проверить <code>lib/agent/</code>; если нет — убрать отдельным коммитом), <code>permission_handler</code> — остаётся (BLE/уведомления).</p>
+<h4 id="h30"><code>lib/main.dart</code></h4>
+<ul><li>удалить импорты <code>nav/map_data.dart</code>, <code>settings/nav_settings.dart</code>;</li><li>удалить <code>NavSettings.instance.load()</code> и <code>MapData.instance.init()</code>;</li><li>удалить блок <code>Permission.locationWhenInUse</code> (строки 44–51): в Lite геолокация не нужна (BLE-скан идёт с <code>neverForLocation</code>, а на Android ≤ 11 — <code>maxSdkVersion=30</code>, см. манифест);</li><li>убрать параметр <code>appOverride</code> и <code>AaBridgeApp</code> переименовать в <code>VescDisplayLiteApp</code> (имя <code>AaBridgeApp</code> встречается только в <code>main.dart</code>/<code>app.dart</code>);</li><li>остальное (foreground service, AgentSettings, LocaleNotifier, RepaintBoundary) — без изменений.</li></ul>
+<h4 id="h32"><code>lib/app.dart</code></h4>
+<ul><li><code>home: const NavigatorScreen()</code> → <code>home: const SettingsScreen()</code>;</li><li>импорт <code>ui/settings_screen.dart</code>;</li><li><code>title: 'VESC Display Tool'</code> → <code>'VESC Display Lite'</code>;</li><li>класс <code>AaBridgeApp</code> → <code>VescDisplayLiteApp</code> (StatefulWidget + State).</li></ul>
+<h4 id="h34"><code>lib/coordinator.dart</code></h4>
+<p>Правок по коду нет — навигации он не импортирует. Обновить только комментарий про «nav arrows» (строки 34–36, 94–97), чтобы не искать несуществующий навигатор.</p>
+<h4 id="h36"><code>lib/ble/ipc.dart</code></h4>
+<ul><li>удалить <code>IpcCmd.navFrame/navHello/navStop/navTile/navView/navRoute/navGuide/navFound/navUiActive/navHandoff/navStreamEnabled</code> (строки 24–45);</li><li>удалить <code>IpcEvt.navState/navDest/navDropped/navZoom/navLook/navSearch/navEmptied</code> (строки 113–134);</li><li><code>IpcEvt.bikeBattery</code> остаётся.</li></ul>
+<h4 id="h38"><code>lib/ble/ble_service.dart</code> (класс <code>BleService</code>)</h4>
+<ul><li>импорт <code>nav_stream.dart</code> (строка 25) — убрать;</li><li>поля <code>_navCtrl/_navData/_nav</code> (63–68) — убрать;</li><li>сброс в <code>_onDisconnected</code> (327–328) и в <code>discoverServices</code> (340–341, 351–352) — убрать;</li><li><code>_startNavStream()</code> в <code>_completeHandshake</code> (375) и <code>_stopNavStream()</code> в <code>disconnect</code> (918) — убрать;</li><li>геттеры <code>supportsNavStream</code> / <code>navStream</code> (928–933), методы <code>_startNavStream</code> / <code>_stopNavStream</code> (938–1006) — убрать;</li><li>класс <code>_FbpNavChannel</code> (с 1132) — убрать.</li><li><strong>оставить</strong>: MTU 512, NotifBridge chars, MTU/часы/батарея/OTA/файлы/NUS/VESC — это ядро Lite.</li></ul>
+<h4 id="h40"><code>lib/ble/ble_proxy.dart</code> (класс <code>BleProxy</code>)</h4>
+<ul><li>импорт <code>../nav/geo.dart</code> (17) и <code>nav_stream.dart</code> (25) — убрать;</li><li>контроллеры <code>_navStateCtrl</code>, <code>_navDestCtrl</code>, <code>_navDroppedCtrl</code>, <code>_navZoomCtrl</code>, <code>_navLookCtrl</code>, <code>_navSearchCtrl</code>, <code>_navEmptyCtrl</code> (91–98), поле <code>_supportsNav</code>, <code>_navState</code> (104–105) — убрать;</li><li>геттеры <code>supportsNavStream</code>/<code>navState</code>/<code>navStates</code>/<code>navDestinations</code>/<code>navDropped</code>/<code>navZoom</code>/<code>navLook</code>/<code>navSearches</code>/<code>navEmptied</code> (139–164) — убрать;</li><li>ветки <code>IpcEvt.nav*</code> в <code>_onEvent</code> (284–310), <code>_applyNavState</code> (332–339) и обработку <code>supportsNav</code> в <code>_applyState</code> (380–395) — убрать;</li><li>секцию методов <code>sendNavFrame/sendNavTile/sendNavRoute/sendNavFound/sendNavGuide/sendNavView/navHello/navStop/setNavUiActive/setNavStreamEnabled/sendNavHandoff</code> (513–645) — убрать;</li><li><strong>оставить</strong> <code>sendRaw</code>, <code>syncStatus</code>, <code>forget</code>, <code>scan</code>, <code>connect</code>, OTA/файлы/LISP/helper/VESC; <code>_request</code>/<code>_fireAndForget</code> остаются (ими пользуются другие).</li></ul>
+<h4 id="h42"><code>lib/ble/ble_host.dart</code> (класс <code>BleTaskHandler</code>)</h4>
+<ul><li>импорты <code>../nav/geo.dart</code>, <code>nav_background.dart</code>, <code>nav_background_owner.dart</code>, <code>nav_stream.dart</code> (31, 39–41) — убрать;</li><li>поля <code>_navSub</code>, <code>_navDestSub</code>, <code>_navDroppedSub</code>, <code>_navZoomSub</code>, <code>_navLookSub</code>, <code>_navSearchSub</code>, <code>_navEmptySub</code>, <code>_navIdleTimer</code>, <code>_navFast</code>, <code>_navOwner</code> (65–78) — убрать;</li><li><code>onDestroy</code> (136–144) — соответствующие <code>cancel()</code> убрать;</li><li><code>_pushState</code> (166–169): убрать <code>supportsNav</code>, <code>navMode</code>, <code>navVisible</code>, <code>localVector</code> из payload (это читает только навигатор);</li><li><code>_rewireNav</code> (178–…), <code>_navFrameSent</code> (299–307) — удалить, вызов <code>_rewireNav(s)</code> в слушателе состояния (321) — убрать;</li><li><code>_dispatch</code> кейсы <code>IpcCmd.navFrame/navTile/navView/navRoute/navFound/navGuide/navHello/navUiActive/navStreamEnabled/navHandoff/navStop</code> (577–691) — удалить целиком;</li><li><strong>оставить</strong>: файлы, LISP, NUS, helper, OTA (Wi-Fi/USB/BLE), батарея, <code>bleRestart</code>, статус-нотификация.</li></ul>
+<h4 id="h44"><code>lib/ble/uuids.dart</code></h4>
+<ul><li><code>charNavCtrl</code>/<code>charNavData</code> (48–52) — оставить с комментарием «канал навигатора: использует только VESC Display Navigator; в Lite отсутствует». Константы никому не мешают и документируют прошивку. (Альтернатива — удалить; я оставляю.)</li></ul>
+<h4 id="h46"><code>lib/bridge/foreground_bridge.dart</code></h4>
+<ul><li>убрать гейт по <code>Permission.locationWhenInUse</code> (77–87): FGS больше не объявляет <code>location</code>, поэтому Android 14 не требует геопермишн для старта;</li><li>гейт по <code>Permission.bluetoothConnect</code> уже есть в <code>main.dart</code> — этого достаточно;</li><li>тексты нотификации: <code>'VESC Display Tool — connected/disconnected'</code> → <code>'VESC Display Lite — …'</code>, канал <code>aabridge.link</code> → <code>vesc.display.lite.link</code> (старый канал останется в системе у пользователей, это нормально);</li><li><code>serviceId: 7242</code> не менять (иначе после обновления может остаться два сервиса).</li></ul>
+<h4 id="h48"><code>lib/ui/settings_screen.dart</code></h4>
+<ul><li>убрать импорты <code>nav/map_data.dart</code>, <code>map_data_screen.dart</code>, <code>map_settings_screen.dart</code>;</li><li>убрать карточку <code>nav.settings.title</code> (101–112), карточку <code>settings.mapdata.*</code> (113–127) и метод <code>_mapDataSubtitle</code> (170–187);</li><li>обновить doc-comment (строки 1–14: «The navigator was the first screen…»);</li><li>добавить <code>BikeBatteryChip</code> в <code>AppBar.actions</code> (сохранение фичи батареи на видном месте);</li><li>остальное (Display / Helper / LISP / язык / лог / About) без изменений.</li></ul>
+<h4 id="h50"><code>lib/ui/about_screen.dart</code></h4>
+<ul><li><code>t(context,'app.title')</code> уже даст новое имя после правки i18n; <code>_sourceUrl</code> оставить;</li><li>добавить строку «VESC Display Navigator — отдельное приложение» с ссылкой на <code>payalneg/cycleway</code> (одна <code>ListTile</code>), чтобы было понятно, куда уехала навигация.</li></ul>
+<h4 id="h52"><code>lib/ui/display_settings_screen.dart</code></h4>
+<ul><li>по желанию: <code>BikeBatteryChip</code> в AppBar (если не ставим в <code>settings_screen</code>);</li><li>больше правок нет — навигацию он не использует.</li></ul>
+<h4 id="h54"><code>lib/i18n/strings.dart</code></h4>
+<ul><li><code>'app.title'</code> → <code>VESC Display Lite</code> (в <code>_en</code> и <code>_ru</code>);</li><li>удалить ключи <code>nav.*</code> (222 ключа) и <code>settings.mapdata.*</code>, которые больше не используются. Делаю скриптом по списку ключей, <strong>после</strong> удаления кода: собрать <code>grep -o "'nav\.[a-z0-9_.]*'" lib</code> по оставшимся файлам, удалить только неиспользуемые. Оставшиеся (например <code>nav.settings.title</code>, если где-то ещё жив) не ломают сборку.</li></ul>
+<h4 id="h56">Android: <code>android/app/src/main/AndroidManifest.xml</code></h4>
+<ul><li><code>ACCESS_FINE_LOCATION</code> и <code>ACCESS_COARSE_LOCATION</code> → <code>android:maxSdkVersion="30"</code> (BLE-скан на Android ≤ 11 без геопермишна невозможен; на 12+ работает <code>neverForLocation</code>);</li><li>удалить <code>FOREGROUND_SERVICE_LOCATION</code>;</li><li><code>android:foregroundServiceType="connectedDevice|location"</code> → <code>connectedDevice</code>;</li><li><code>android:label</code> у <code>.NotifListener</code> → <code>VESC Display Lite notifications</code>;</li><li>удалить оба nav-<code>intent-filter</code> на <code>MainActivity</code>: <code>VIEW</code> (<code>geo</code>, <code>google.navigation</code>) и <code>SEND text/plain</code> (строки 61–79) вместе с комментариями;</li><li>остальное (USB host, POST_NOTIFICATIONS, battery, MEDIA_CONTENT_CONTROL, QUERY_ALL_PACKAGES) — без изменений.</li></ul>
+<h4 id="h58">Android: <code>android/app/build.gradle.kts</code></h4>
+<ul><li><code>applicationId</code>: убрать <code>navTestApplicationId</code> / <code>NAV_TEST_APPLICATION_ID</code> (это был стенд навигатора) → <code>"com.vescdisplay.lite"</code>;</li><li><code>manifestPlaceholders["appLabel"]</code> → <code>"VESC Display Lite"</code>;</li><li><code>minSdk</code>: комментарий про <code>flutter_tts</code> убрать; само значение 24 можно понизить до 21 (desugaring уже включён) — <strong>предлагаю не трогать в этом PR</strong>, чтобы не расширять матрицу тестов;</li><li><code>compileSdk</code>/<code>ndkVersion</code> — не трогать.</li></ul>
+<h4 id="h60">Android: <code>MainActivity.kt</code></h4>
+<ul><li>убрать <code>pendingNavUri</code>, <code>navChannel</code>, <code>navUriOf()</code>, <code>onNewIntent()</code> и блок <code>MethodChannel("aabridge/nav.intent")</code>;</li><li><code>configureFlutterEngine</code> оставляет только <code>AaBridgeChannels.register(..., includeEventChannels = false)</code>.</li></ul>
+<h4 id="h62">Android: <code>AaBridgeChannels.kt</code></h4>
+<ul><li>убрать <code>MethodChannel("aabridge/screen.cmd")</code> (<code>keepOn</code>), строки 78–99: канал использовал только удалённый <code>ScreenBridge</code>.</li></ul>
+<h4 id="h64">iOS: <code>ios/Runner/Info.plist</code></h4>
+<ul><li><code>CFBundleDisplayName</code> → <code>VESC Display Lite</code>;</li><li><code>CFBundleName</code> → <code>VESC Display Lite</code>;</li><li>проверить <code>NSLocationWhenInUseUsageDescription</code> — если есть, удалить (навигации нет).</li></ul>
+<h4 id="h66">Скрипты</h4>
+<ul><li><code>scripts/install_app.sh</code>: <code>PKG="com.aabridge.aa_bridge"</code> → <code>com.vescdisplay.lite</code>; имена <code>release/aa_bridge-*.apk</code> → <code>release/vesc-display-lite-*.apk</code>;</li><li><code>scripts/release.sh</code>: 4 упоминания <code>aa_bridge-</code> → <code>vesc-display-lite-</code>; <code>flutter build apk</code> оставить (Lite продолжает возить прошивки в APK).</li></ul>
+<h4 id="h68">Тесты</h4>
+<ul><li><code>test/log/app_log_test.dart</code>, <code>test/ble/reconnect_backoff_test.dart</code>: <code>package:aa_bridge/...</code> → <code>package:vesc_display_lite/...</code> (после переименования в pubspec);</li><li>остальные тесты (<code>agent_*</code>, <code>protocol_test</code>, <code>usb_flash_test</code>, <code>helper_*</code>, <code>bike_battery_test</code>, <code>firmware_profile_test</code>, <code>esptool_mock_test</code>, <code>recovery_test</code>, <code>lisp_*</code>, <code>verify_test</code>, <code>fw_prompt_test</code>) не трогаются.</li></ul>
+<h4 id="h70">README</h4>
+<ul><li><code>flutter-application/README.md</code>: заголовок → <code>VESC Display Lite</code>, из «What it does» убрать пункты про навигатор/карты, оставить bridge/battery/firmware/OTA/LISP/helper;</li><li>корневой <code>README.md</code> и <code>docs/*</code> — обновить ссылки на имя APK.</li></ul>
+<h3 id="h72">2.3 Порядок работ (Lite)</h3>
+<ol><li>Ветка <code>feat/lite-split</code> от текущей.</li><li>Удаление файлов и правки (<code>git rm</code>), затем <code>flutter pub get</code>.</li><li><code>flutter analyze</code> — должно быть 0 ошибок, 0 warning (info допустимы).</li><li><code>flutter test</code> — прогнать оставшиеся тесты.</li><li><code>flutter build apk --debug</code> (release собирает только <code>release.sh</code>, он же льёт прошивки).</li><li>Смоук на телефоне: установка рядом со старым <code>com.aabridge.aa_bridge</code>, запуск без геопермишна, BLE-скан/подключение, уведомление/медиа на дисплее, батарея в шапке настроек, OTA по Wi-Fi и USB, LISP-редактор, helper.</li><li>Обновить <code>docs/plan-vesc-display-split.md</code> (отметить сделанное) и README.</li></ol>
+<p>Оценка: 1 рабочий день + один заход на железо.</p>
+<hr/>
+<h2 id="h76">3. Задача 2 — VESC Display Navigator (<code>payalneg/cycleway</code>)</h2>
+<h3 id="h77">3.1 Протокол ESP32-P4, который надо реализовать (по <code>main/ble_nav.h</code>)</h3>
+<p><strong>GATT (NotifBridge, <code>7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0001</code>):</strong></p>
+<div class="tablewrap"><table><thead><tr><th>Char</th><th>UUID</th><th>Свойства</th><th>Назначение</th></tr></thead><tbody><tr><td>INBOUND</td><td><code>…0002</code></td><td>WRITE</td><td>chunked PDU (уведомления/медиа/иконки/альбом-арт)</td></tr><tr><td>OUTBOUND</td><td><code>…0003</code></td><td>NOTIFY</td><td>команды с дисплея (play/pause/next/prev/request icon/…)</td></tr><tr><td>STATUS</td><td><code>…0004</code></td><td>READ/NOTIFY</td><td>статус линка</td></tr><tr><td>TIME</td><td><code>…0005</code></td><td>WRITE_NO_RSP</td><td><code>[hour, minute]</code> каждые 15 с</td></tr><tr><td>BATTERY</td><td><code>…000d</code></td><td>READ</td><td>SOC/напряжение/остаток Ah</td></tr><tr><td>NAV-CTRL</td><td><code>…000b</code></td><td>WRITE+NOTIFY</td><td>команды навигации + STATE/ACK</td></tr><tr><td>NAV-DATA</td><td><code>…000c</code></td><td>WRITE_NO_RSP</td><td>тело ROUTE (точки)</td></tr></tbody></table></div>
+<p>Отдельный сервис NUS <code>6e400001-b5a3-f393-e0a9-e50e24dcca9e</code> — VESC-Tool мост (в Navigator нужен только если хотим живую телеметрию VESC; Этап 2b).</p>
+<p><strong>Как найти устройство:</strong> в advertising лежит NUS UUID (<code>main/ble_host.c</code>, <code>adv.uuids128 = NUS_SVC_UUID_ADV</code>), имя <code>SuperVESCDisplay</code> — в scan response. Значит <code>ScanFilter</code> по сервису NUS, сохранённый MAC — приоритетнее.</p>
+<p><strong>Фрейминг PDU:</strong> 8-байтовый заголовок LE <code>[type][flags][seq:u16][total_len:u32]</code>, <code>flags</code> bit0 START, bit1 END; payload ≤ 236 Б/чанк по умолчанию (после MTU 512 можно поднять до <code>max(236, mtu-3-8)</code>), сборка по <code>seq</code>. Внутри — TLV <code>[tag][len:u32][bytes]</code> (<code>NotifTag</code>, <code>MediaTag</code>, <code>IconTag</code> из <code>messages.dart</code>).</p>
+<p><strong>NAV команды (phone → P4), CTRL write:</strong></p>
+<div class="tablewrap"><table><thead><tr><th>Op</th><th>Имя</th><th>Layout</th></tr></thead><tbody><tr><td>0x01</td><td>FRAME_BEGIN</td><td><code>[op][w:u16][h:u16][len:u32][seq:u16]</code> (JPEG-путь, в Navigator не нужен)</td></tr><tr><td>0x04</td><td>HELLO</td><td><code>[op]</code> — попросить STATE</td></tr><tr><td>0x07</td><td>VIEW</td><td><code>[op][lat:i32 e7][lon:i32 e7][zoom:u8][heading:u16][speed:u16 см/с]</code></td></tr><tr><td>0x08</td><td>ROUTE_BEGIN</td><td><code>[op][points:u16][seq:u16]</code> (+ <code>[typed:u8=1]</code> если STATE bit2) → в DATA точки <code>[lat:i32][lon:i32][u8 тип]</code> (0 дорога, 1 велодорожка, 2 тротуар, 3 прочее); <code>points=0</code> очищает линию</td></tr><tr><td>0x09</td><td>ROUTE_END</td><td><code>[op][seq:u16]</code></td></tr><tr><td>0x0A</td><td>GUIDE</td><td><code>[op][turn:u8][dist_m:u16][remaining_m:u32][remaining_s:u16][flags:u8]</code> (bit0 off-route)</td></tr><tr><td>0x03</td><td>STOP</td><td><code>[op]</code></td></tr></tbody></table></div>
+<p><code>turn</code>: 0 прямо, 1 плавно влево, 2 плавно вправо, 3 влево, 4 вправо, 5 резко влево, 6 резко вправо, 7 разворот, 8 прибытие (<code>nav_route.h</code>).</p>
+<p><strong>NAV notify (P4 → phone), 6 байт <code>[status][a][b:u16][c:u16]</code>, кроме отмеченных:</strong></p>
+<div class="tablewrap"><table><thead><tr><th>St</th><th>Имя</th><th>Смысл</th></tr></thead><tbody><tr><td>0x10</td><td>STATE</td><td><code>a</code> bit0 nav-экран активен, bit1 вектор на SD, bit2 typed routes; <code>b</code>=1 «смотрят на него»; <code>c</code> = максимальный DATA-write</td></tr><tr><td>0x11/0x12</td><td>FRAME/TILE_ACK</td><td>не нужны в MVP</td></tr><tr><td>0x13</td><td>DEST</td><td>9 байт: <code>[st][lat:i32][lon:i32]</code> — тап по карте дисплея, надо строить маршрут</td></tr><tr><td>0x15</td><td>ZOOM</td><td><code>a</code> = выбранный на панели зум</td></tr><tr><td>0x18</td><td>LOOK</td><td>10 байт: <code>[st][away:u8][lat][lon]</code> — карту сдвинули</td></tr><tr><td>0x19</td><td>SOURCE</td><td>наличие NVT1, min/max zoom</td></tr></tbody></table></div>
+<p><strong>Пейсинг:</strong> одна ROUTE/GUIDE-операция в полёте, ждать <code>ROUTE_END</code>→ACK (или таймаут 3 с), VIEW — без ожидания, максимум 2 Гц (в покое 1/5 с). ROUTE — один раз на маршрут (или при rebuild), GUIDE — при изменении turn/dist/remaining.</p>
+<h3 id="h89">3.2 Архитектура в cycleway</h3>
+<pre><code>MwmActivity / NavigationService (уже есть, FGS location+mediaPlayback)
+        │  RoutingInfo (каждое обновление локации), старт/стоп навигации
+        ▼
+app.organicmaps.vesc.VescNavFeed  ──►  VescLink  ──►  GATT (NAV-CTRL/DATA, INBOUND/OUTBOUND)
+        ▲                                   ▲
+        │ polyline (JNI)                    │
+Framework.nativeGetRoutePolyline()          │
+                                            │
+VescNotificationListener (NotificationListenerService) ─┘
+VescMediaRelay (MediaSessionManager, 1 Гц)  ─────────────┘
+VescLinkService (FGS connectedDevice) ─────┘ owns VescLink + NavFeed + relays + battery poll</code></pre>
+<p>Почему так: в OM <strong>уже есть</strong> <code>NavigationService</code> (FGS <code>location|mediaPlayback</code>), который на каждом фиксе зовёт <code>Framework.nativeGetRouteFollowingInfo()</code> и работает с погашенным экраном (<code>MwmApplication.onBackground()</code> специально не гасит локацию при навигации). Значит для навигации не нужно ничего изобретать — нужно подписаться на тот же поток. А для уведомлений/медиа нужен свой FGS с типом <code>connectedDevice</code> (иначе Android 14 убьёт GATT при уходе в фон).</p>
+<h3 id="h92">3.3 Новые файлы (Этап 1)</h3>
+<p><code>android/app/src/main/java/app/organicmaps/vesc/</code>:</p>
+<div class="tablewrap"><table><thead><tr><th>Файл</th><th>Содержимое</th></tr></thead><tbody><tr><td><code>VescUuids.java</code></td><td>UUID NotifBridge + NAV + NUS (зеркало <code>flutter-application/lib/ble/uuids.dart</code>)</td></tr><tr><td><code>VescChunkCodec.java</code></td><td>chunk-заголовок 8 Б, сборка/разбор, <code>maxPayload(mtu)</code>; TLV writer/reader</td></tr><tr><td><code>VescMessages.java</code></td><td><code>notif(...)</code>, <code>media(...)</code>, <code>icon(...)</code>, разбор <code>OutboundOp</code></td></tr><tr><td><code>VescLink.java</code></td><td><code>BluetoothLeScanner</code> (фильтр NUS), <code>connectGatt</code>, <code>requestMtu(512)</code>, discover, notify subscribe, очередь записи (одна операция в полёте), backoff-реконнект, <code>LinkState</code> listener</td></tr><tr><td><code>VescLinkService.java</code></td><td>FGS <code>connectedDevice</code>, START_STICKY, нотификация-пилюля, владеет <code>VescLink</code>; стартует при первом <code>connect()</code>/из <code>SplashActivity</code>, если адрес сохранён</td></tr><tr><td><code>VescNavFeed.java</code></td><td><code>onRoutingInfo(RoutingInfo, Location)</code>, <code>onRouteBuilt()</code>, <code>onNavigationStopped()</code>, обработка <code>STATE/DEST/ZOOM/LOOK</code></td></tr><tr><td><code>VescSettings.java</code></td><td>SharedPreferences: <code>deviceAddress</code>, <code>deviceName</code>, <code>sendNav</code>, <code>forwardNotifications</code>, <code>appFilter</code> (Set&lt;String&gt;)</td></tr><tr><td><code>VescNotificationListener.java</code></td><td>порт <code>NotifListener.kt</code> (без Flutter EventChannel: сразу <code>VescLinkService.sendNotification</code>)</td></tr><tr><td><code>VescMediaRelay.java</code></td><td>порт <code>MediaListener.kt</code> (плейлист/альбом-арт/1 Гц тикер + <code>transportControls</code>)</td></tr><tr><td><code>VescStatusChip.java</code></td><td>маленький View (SOC/иконка линка) для <code>layout_nav_bottom.xml</code></td></tr></tbody></table></div>
+<p>Ресурсы: <code>res/layout/vesc_status_chip.xml</code>, <code>res/xml/vesc_prefs.xml</code>, <code>res/values/strings.xml</code> (+ru) — только новые ключи (<code>vesc_*</code>).</p>
+<h3 id="h96">3.4 Точки интеграции (конкретные)</h3>
+<h4 id="h97">3.4.1 Полилиния: <code>android/sdk/src/main/java/app/organicmaps/sdk/Framework.java</code></h4>
+<p>Новый native-метод рядом с <code>nativeGetRouteFollowingInfo()</code> (строка 187):</p>
+<pre><code class="lang-java">public static native double[] nativeGetRoutePolyline(); // [lat,lon,lat,lon,…] или null</code></pre>
+<h4 id="h100">3.4.2 Полилиния: <code>android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp</code></h4>
+<p>Реализация рядом с <code>nativeGetRouteFollowingInfo()</code> (строка 1224) + запись в таблицу <code>JNINativeMethod</code> (строка ~1845):</p>
+<pre><code class="lang-cpp">JNIEXPORT jdoubleArray Java_app_organicmaps_sdk_Framework_nativeGetRoutePolyline(JNIEnv * env, jclass)
+{
+  auto const &amp; rm = frm()-&gt;GetRoutingManager();
+  if (!rm.IsRoutingFollowing())
+    return nullptr;
+  auto const &amp; pts = rm.GetRoutePolyline().GetPolyline().GetPoints();
+  // mercator::ToLatLon(pt) -&gt; ms::LatLon; децимация до &lt;= 2000 точек (NAV_ROUTE_MAX_POINTS)
+}</code></pre>
+<p><code>RoutingManager::GetRoutePolyline()</code> уже есть (<code>libs/map/routing_manager.hpp:188</code>), <code>FollowedPolyline::GetPolyline()</code> — <code>libs/routing/base/followed_polyline.hpp</code>.</p>
+<h4 id="h104">3.4.3 Фоновый поток: <code>android/libs/routing/.../NavigationService.java</code></h4>
+<p>В <code>onLocationUpdated()</code> сразу после <code>RoutingInfo routingInfo = Framework.nativeGetRouteFollowingInfo();</code>:</p>
+<pre><code class="lang-java">VescNavFeed.get().onLocation(location, routingInfo);</code></pre>
+<p>Это единственная точка, которая гарантированно работает при погашенном экране (сервис живёт с <code>START_NOT_STICKY</code> + <code>location</code> FGS, пока идёт навигация).</p>
+<h4 id="h108">3.4.4 Старт/стоп: <code>android/app/src/main/java/app/organicmaps/MwmActivity.java</code></h4>
+<ul><li><code>onNavigationStarted()</code> (строка 1587): <code>VescNavFeed.get().onNavigationStarted();</code> и <code>VescLinkService.start(this)</code> (идемпотентно);</li><li><code>onNavigationCancelled()</code> (1570): <code>VescNavFeed.get().onNavigationStopped();</code></li><li><code>onCreate</code>/<code>onStart</code>: <code>VescStatusChip.bind(findViewById(R.id.vesc_chip))</code>.</li><li><code>onLocationUpdated()</code> (1818) не трогаем — сервис уже кормит, а UI обновляется своим путём.</li></ul>
+<h4 id="h110">3.4.5 Application: <code>android/app/src/main/java/app/organicmaps/MwmApplication.java</code></h4>
+<p>В <code>onCreate()</code>: <code>VescSettings.get().load()</code> и (если адрес сохранён) <code>VescLinkService.start(this)</code>; <code>initNavigationService()</code> не трогаем.</p>
+<h4 id="h112">3.4.6 Манифесты</h4>
+<p><code>android/app/src/main/AndroidManifest.xml</code>:</p>
+<ul><li><code>BLUETOOTH_SCAN</code> с <code>android:usesPermissionFlags="neverForLocation"</code>, <code>BLUETOOTH_CONNECT</code>, <code>FOREGROUND_SERVICE_CONNECTED_DEVICE</code> (<code>ACCESS_FINE_LOCATION</code> уже есть);</li><li><code>&lt;service android:name=".vesc.VescLinkService" android:foregroundServiceType="connectedDevice" android:exported="false" android:stopWithTask="false"/&gt;</code>;</li><li><code>VescNotificationListener</code> с <code>android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"</code>.</li></ul>
+<p><code>android/libs/routing/src/main/AndroidManifest.xml</code>: <code>foregroundServiceType="location|mediaPlayback|connectedDevice"</code> — только если BLE решено держать в <code>NavigationService</code> (альтернатива из §5).</p>
+<h4 id="h116">3.4.7 Настройки: <code>SettingsPrefsFragment.java</code> + <code>res/xml/prefs_main.xml</code></h4>
+<p>Пункт «VESC Display» → <code>VescSettingsFragment</code> (адрес, статус, сопряжение, фильтр приложений, тумблеры «навигация»/«уведомления»).</p>
+<h4 id="h118">3.4.8 Чип: <code>res/layout/layout_nav_bottom.xml</code> и <code>layout_nav_top.xml</code></h4>
+<p><code>VescStatusChip</code> (SOC + точка линка) рядом со <code>speed_view_container</code>; в <code>layout_nav_top.xml</code> — маленькая иконка «нет связи» в углу.</p>
+<h4 id="h120">3.4.9 Ребрендинг cycleway</h4>
+<ul><li><code>android/build.gradle</code> (строка 35): <code>appId = 'app.organicmaps'</code> → <code>'com.vescdisplay.navigator'</code>;</li><li><code>android/app/src/main/res/values/strings.xml</code>: <code>app_name</code> → <code>VESC Display Navigator</code> (остальные локали наследуют английский, иначе править 60 файлов);</li><li><code>android/libs/branding/src/main/res/**/ic_launcher*.png</code> + <code>ic_splash*</code> — новые иконки (можно отдельным PR);</li><li>каналы нотификаций <code>NAVIGATION</code> и <code>vesc.link</code> — имена с новым брендом;</li><li><code>buildConfigField 'String', 'SUPPORT_MAIL'</code> — на свой.</li></ul>
+<h3 id="h122">3.5 Этап 2 — уведомления, медиа, батарея</h3>
+<ul><li><strong><code>VescNotificationListener</code></strong> — 1:1 порт <code>NotifListener.kt</code>: только <code>LinkPower.connected</code>-гейт (в нашей версии — <code>VescLink.isConnected()</code>), фильтр <code>CATEGORY_TRANSPORT</code>/<code>EXTRA_MEDIA_SESSION</code>, иконка манифеста приложения + навигационная стрелка из <code>largeIcon</code> для <code>CATEGORY_NAVIGATION</code>, FNV-1a хеш PNG, кэш иконок и повторная отдача по <code>REQUEST_ICON</code>.</li><li><strong><code>VescMediaRelay</code></strong> — порт <code>MediaListener.kt</code>: <code>MediaSessionManager.getActiveSessions</code>, метаданные, <code>PlaybackState</code>, альбом-арт (сжатие до 256 px JPEG/PNG), 1 Гц тикер, кэш «не отправлять неизменившееся», команды play/pause/next/prev из <code>OutboundOp</code>.</li><li><strong>Фильтр приложений</strong> — <code>VescSettings.appFilter</code> + экран (список <code>PackageManager.queryIntentActivities(MAIN/LAUNCHER)</code>), по умолчанию пропускаем всё.</li><li><strong>Батарея/VESC</strong> — читать <code>…000d</code> раз в 10 с (как <code>_startBatteryPolling</code> в <code>ble_service.dart</code>), показывать <code>VescStatusChip</code>; опционально 2b: NUS <code>COMM_GET_VALUES</code> → скорость/Ah/темп, если нужен живой чип телеметрии, а не только SOC.</li></ul>
+<h3 id="h124">3.6 Этап 3 — настройки устройства</h3>
+<ul><li><code>VescSettingsFragment</code>: «Подключиться к дисплею» (скан по NUS + список, сохранение MAC), статус линка (RSSI, MTU, версия прошивки — читается из <code>…0006</code> при наличии), тумблеры «Передавать навигацию» / «Передавать уведомления», фильтр приложений, «Настройки яркости/поворота — на самом дисплее» (текстовая подсказка, кнопки нет).</li><li>LISP/AI/USB/файловый менеджер — <strong>не переносим</strong> (в Lite).</li></ul>
+<h3 id="h126">3.7 Сборка и проверки (Navigator)</h3>
+<pre><code class="lang-bash">cd android
+./gradlew assembleFdroidDebug -Parm64     # NDK 29+, CMake 3.22.1+
+./gradlew testFdroidDebugUnitTest         # JUnit
+ktlint --editorconfig=android/.editorconfig --format &lt;file.kt&gt;</code></pre>
+<p>Проверка на железе: телефон + P4, навигация в OM → на дисплее едут VIEW/GUIDE/ROUTE; экран телефона погашен, экран дисплея показывает манёвр; тап по карте дисплея (<code>DEST</code>) строит маршрут; уведомление Telegram появляется на дисплее; play/pause с дисплея управляет музыкой; SOC в чипе.</p>
+<hr/>
+<h2 id="h130">4. Порядок работ</h2>
+<ol><li><strong>Lite</strong> (этот репозиторий, ветка <code>feat/lite-split</code>) — §2.3; отдельный коммит на «удаление», отдельный на «ребрендинг/applicationId», чтобы ревью было читаемым.</li><li><strong>Navigator Этап 1</strong> (worktree <code>cycleway</code>, ветка <code>vesc-display-navigator</code>): кодек + GATT + service + nav feed + JNI; проверка на железе.</li><li><strong>Navigator Этап 2</strong>: уведомления/медиа/батарея.</li><li><strong>Navigator Этап 3</strong>: настройки/сопряжение/чип.</li><li>Обновить <code>README.md</code>, <code>docs/plan-vesc-display-split.md</code> (чек-боксы), <code>scripts/release.sh</code> (Lite остаётся «прошивочным» приложением).</li></ol>
+<h2 id="h132">5. Открытые вопросы (у меня есть дефолт по каждому)</h2>
+<ol><li><strong>BLE в Navigator — отдельный FGS или расширить <code>NavigationService</code>?</strong> Дефолт: отдельный <code>VescLinkService</code> (уведомления нужны и без навигации; типы FGS не смешиваются).</li><li><strong><code>DEST</code> с панели</strong> — сразу стартовать ведение или показать планирование? Дефолт: как в старом приложении — строим и стартуем (<code>prepare</code> + <code>start</code>), потому что на дисплее нет кнопки «Поехали».</li><li><strong>Иконки/брендинг Navigator</strong> — рисовать новые или пока оставить OM-иконку? Дефолт: имя меняем сразу, иконку — отдельным PR (нужен макет).</li><li><strong>Тайловый путь (<code>TILE_*</code>) в Navigator</strong> — нужен ли как fallback, если на дисплее нет NVT1? Дефолт: нет; вместо пустой карты дисплей покажет линию маршрута/манёвр, а в README — пункт «положите NVT1 на SD».</li></ol>
+<hr/>
+<h2 id="h135">6. Статус</h2>
+<p><strong>Задача 1 (Lite) — сделана</strong> в ветке <code>feat/lite-split</code>:</p>
+<ul><li>удалены <code>lib/nav/</code>, <code>lib/ui/nav/</code>, <code>navigator_screen.dart</code>, <code>map_data_screen.dart</code>, <code>map_settings_screen.dart</code>, <code>region_picker_screen.dart</code>, <code>settings/nav_settings.dart</code>, <code>bridge/screen_bridge.dart</code>, <code>bridge/nav_intent_bridge.dart</code>, NAV-транспорт (<code>nav_stream</code>, <code>nav_background*</code>, <code>nav_write_queue</code>), тесты <code>test/nav/</code>, стенд <code>tool/nav_phone_drive.dart</code>;</li><li>из <code>ble_service</code>/<code>ble_proxy</code>/<code>ble_host</code>/<code>ipc</code> вычищен NAV-канал (STATE/DEST/ROUTE/GUIDE/HELLO, <code>_FbpNavChannel</code>, <code>_helloRetry</code>), <code>_statusMap</code> больше не отдаёт nav-поля;</li><li>ребрендинг: <code>VESC Display Lite</code> (заголовок, FGS-пилюля, <code>app.title</code>, About, iOS plist), <code>applicationId = com.vescdisplay.lite</code>, канал нотификации <code>vesc.display.lite.link</code>, APK теперь <code>release/vesc-display-lite-*.apk</code>;</li><li><code>pubspec</code> → <code>name: vesc_display_lite</code>, убраны <code>flutter_map</code>, <code>latlong2</code>, <code>geolocator</code>, <code>flutter_tts</code> (33 пакета ушло из lock-файла); все импорты <code>package:aa_bridge/...</code> переписаны;</li><li>манифест: локация только <code>maxSdkVersion="30"</code> (BLE-скан), FGS тип <code>connectedDevice</code>, удалены <code>geo:</code>/<code>google.navigation:</code>/<code>SEND</code> intent-filter, <code>FOREGROUND_SERVICE_LOCATION</code>; из <code>MainActivity</code>/<code>AaBridgeChannels</code> убраны <code>aabridge/nav.intent</code> и <code>aabridge/screen.cmd</code>;</li><li>батарея (<code>BikeBatteryChip</code>) переехала в шапку <code>SettingsScreen</code>, навигатор упомянут в About отдельной строкой.</li></ul>
+<p>Проверки:</p>
+<div class="tablewrap"><table><thead><tr><th>Что</th><th>Результат</th></tr></thead><tbody><tr><td><code>flutter analyze</code> (3.29.3)</td><td>0 ошибок, 0 warning (10 info — старые, не наши файлы)</td></tr><tr><td><code>flutter test</code></td><td>289/289 (последовательно; при параллельном прогоне плавает старый тайминг-тест <code>lisp_syntax_test</code>, сам по себе проходит)</td></tr><tr><td><code>flutter build apk --release</code></td><td>37.3 МБ, <code>build/app/outputs/flutter-apk/app-release.apk</code></td></tr></tbody></table></div>
+<p><strong>Про тулчейн:</strong> локальный Flutter 3.50.1 проект не собирает — его Gradle-плагин требует Gradle 9.3.1 / AGP 9, а проект на AGP 8.7 + Gradle 8.10.2 (и <code>settings.gradle.kts</code> c KGP 2.2.20, который Gradle 9 не поддерживает). Сборка проверена на Flutter <strong>3.29.3</strong> (Dart 3.7.2) — ровно та версия, что записана в <code>flutter-application/README.md</code>. Для проверки SDK был выложен во временный worktree <code>C:\Users\payal\AppData\Local\Temp\opencode\flutter329</code> (из тега 3.29.3 в <code>C:\dev\flutter</code>); на сам проект это не влияет.</p>
+<p><strong>Задача 2 (Navigator)</strong> — не начата.</p>
+</main>
+</div>
+</html>

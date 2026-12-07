@@ -349,7 +349,7 @@ class AiClient {
     this.provider = kDefaultProvider,
     String? baseUrl,
     this.strict = true,
-    this.appTitle = 'VESC Display Tool',
+    this.appTitle = 'VESC Display Lite',
     this.connectTimeout = const Duration(seconds: 20),
     this.idleTimeout = const Duration(seconds: 120),
     @visibleForTesting HttpClient Function()? httpClientFactory,

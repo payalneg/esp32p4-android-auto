@@ -36,16 +36,14 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = providers.gradleProperty("navTestApplicationId")
-            .orElse(providers.environmentVariable("NAV_TEST_APPLICATION_ID"))
-            .getOrElse("com.aabridge.aa_bridge")
-        manifestPlaceholders["appLabel"] = if (applicationId?.endsWith(".navtest") == true)
-            "VESC Navigator Test" else "VESC Display Tool"
+        // Ships alongside VESC Display Navigator (com.vescdisplay.navigator),
+        // so the two can be installed on the same phone.
+        applicationId = "com.vescdisplay.lite"
+        manifestPlaceholders["appLabel"] = "VESC Display Lite"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        // 24, not Flutter's default 21: flutter_tts (spoken turn-by-turn in
-        // the navigator) declares minSdk 24. Android 7.0 is from 2016.
+        // 24, not Flutter's default 21: the vendored usb_serial plugin (USB
+        // flashing from the phone) declares minSdk 24. Android 7.0 is from 2016.
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

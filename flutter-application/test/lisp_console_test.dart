@@ -4,8 +4,8 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:aa_bridge/ble/vesc/lisp_console_ring.dart';
-import 'package:aa_bridge/ble/vesc/vesc_commands.dart';
+import 'package:vesc_display_lite/ble/vesc/lisp_console_ring.dart';
+import 'package:vesc_display_lite/ble/vesc/vesc_commands.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Uint8List printPayload(List<int> bodyBytes, {int cmd = VescCmd.lispPrint}) =>

@@ -8,7 +8,7 @@ library;
 
 import 'dart:convert';
 
-import 'package:aa_bridge/agent/embedded_key.dart';
+import 'package:vesc_display_lite/agent/embedded_key.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Same transform scripts/build_app.sh applies.

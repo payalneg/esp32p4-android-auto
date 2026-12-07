@@ -1,8 +1,11 @@
-# aa_bridge
+# VESC Display Lite
 
 Companion Android app for the [ESP32-P4 VESC / Android Auto head unit](../README.md).
 Talks to the head unit over Bluetooth Low Energy (the NotifBridge GATT
-service), independently of the Android Auto link.
+service), independently of the Android Auto link. Turn-by-turn navigation and
+the offline map live in the separate **VESC Display Navigator** app
+(`github.com/payalneg/cycleway`); this one only sets up and services the
+device.
 
 ## What it does
 
@@ -41,12 +44,6 @@ service), independently of the Android Auto link.
   image over the same BLE link and the dialog shows progress; Skip remembers
   that version per board and stops offering it.
 - **About** screen — app + bundled-firmware versions.
-
-In **Map data → Download a region**, select **Małopolskie** to build the
-styled offline map for Kraków. Download the region again if you have data
-from an older build. The phone renders the water outlines, buildings, bridges,
-cycleways and street labels from OpenStreetMap and sends the same 256 px PNG
-tiles to the head unit over BLE.
 
 ## Build & run
 

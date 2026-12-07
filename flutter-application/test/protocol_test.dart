@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:aa_bridge/ble/protocol.dart';
+import 'package:vesc_display_lite/ble/protocol.dart';
 
 void main() {
   group('Tlv string encoding', () {

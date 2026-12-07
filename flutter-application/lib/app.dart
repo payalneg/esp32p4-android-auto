@@ -5,16 +5,16 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'ble/ble_proxy.dart';
 import 'i18n/strings.dart';
-import 'ui/navigator_screen.dart';
+import 'ui/settings_screen.dart';
 
-class AaBridgeApp extends StatefulWidget {
-  const AaBridgeApp({super.key});
+class VescDisplayLiteApp extends StatefulWidget {
+  const VescDisplayLiteApp({super.key});
 
   @override
-  State<AaBridgeApp> createState() => _AaBridgeAppState();
+  State<VescDisplayLiteApp> createState() => _VescDisplayLiteAppState();
 }
 
-class _AaBridgeAppState extends State<AaBridgeApp> {
+class _VescDisplayLiteAppState extends State<VescDisplayLiteApp> {
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -39,7 +39,7 @@ class _AaBridgeAppState extends State<AaBridgeApp> {
   Widget build(BuildContext context) {
     final locale = LocaleScope.of(context).locale;
     return MaterialApp(
-      title: 'VESC Display Tool',
+      title: 'VESC Display Lite',
       debugShowCheckedModeBanner: false,
       locale: locale,
       supportedLocales: supportedLocales,
@@ -58,7 +58,7 @@ class _AaBridgeAppState extends State<AaBridgeApp> {
           brightness: Brightness.dark,
         ),
       ),
-      home: const NavigatorScreen(),
+      home: const SettingsScreen(),
     );
   }
 }

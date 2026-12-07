@@ -14,15 +14,12 @@ import 'dart:typed_data';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../nav/geo.dart';
-
 import '../firmware/ota_info.dart';
 import 'bike_battery.dart';
 import 'ble_service.dart' show BleConnState;
 import 'file_ops.dart';
 import 'ipc.dart';
 import 'lisp_models.dart';
-import 'nav_stream.dart';
 import 'messages.dart';
 import '../log/app_log.dart';
 
@@ -88,21 +85,11 @@ class BleProxy {
   final _vescTargetCtrl = StreamController<VescTargetInfo>.broadcast();
   final _bikeBatteryCtrl = StreamController<BikeBattery>.broadcast();
   BikeBattery? _bikeBattery;
-  final _navStateCtrl = StreamController<NavDisplayState>.broadcast();
-  final _navDestCtrl = StreamController<LatLon>.broadcast();
-  final _navDroppedCtrl = StreamController<({int z, int x, int y})>.broadcast();
-  final _navZoomCtrl = StreamController<int>.broadcast();
-  final _navLookCtrl =
-      StreamController<({bool following, LatLon at})>.broadcast();
-  final _navSearchCtrl = StreamController<String>.broadcast();
-  final _navEmptyCtrl = StreamController<void>.broadcast();
   BleConnState _state = BleConnState.idle;
   String? _savedRemoteId;
   bool _supportsFm = false;
   bool _supportsOta = false;
   bool _supportsBleOta = false;
-  bool _supportsNav = false;
-  NavDisplayState _navState = NavDisplayState.unknown;
   int _mtu = 247;
   VescTargetInfo _vescTarget = const VescTargetInfo(
       kind: VescTargetKind.headUnit, state: VescLinkState.idle);
@@ -136,32 +123,6 @@ class BleProxy {
   bool get supportsOta => _supportsOta;
   bool get supportsBleOta => _supportsBleOta;
 
-  /// Whether the head unit can show the navigator picture we render.
-  bool get supportsNavStream => _supportsNav;
-
-  /// What the head unit last said about its navigator screen.
-  NavDisplayState get navState => _navState;
-  Stream<NavDisplayState> get navStates => _navStateCtrl.stream;
-
-  /// Destinations the rider picked on the head unit's own map.
-  Stream<LatLon> get navDestinations => _navDestCtrl.stream;
-
-  /// Tiles the head unit dropped to make room.
-  Stream<({int z, int x, int y})> get navDropped => _navDroppedCtrl.stream;
-
-  /// The zoom the rider chose on the head unit's own map.
-  Stream<int> get navZoom => _navZoomCtrl.stream;
-
-  /// Where the head unit is looking after the rider dragged its map.
-  /// `following` means back on the rider; `at` carries nothing then.
-  Stream<({bool following, LatLon at})> get navLook =>
-      _navLookCtrl.stream;
-
-  /// What the rider typed on the head unit's keyboard.
-  Stream<String> get navSearches => _navSearchCtrl.stream;
-
-  /// The head unit is holding no tiles at all.
-  Stream<void> get navEmptied => _navEmptyCtrl.stream;
   int get negotiatedMtu => _mtu;
 
   /// Wire up the port callback and prime the saved-device id from prefs. Call
@@ -281,35 +242,6 @@ class BleProxy {
       case IpcEvt.vescTarget:
         _applyVescTarget(m['target']);
         break;
-      case IpcEvt.navState:
-        _applyNavState(m);
-        break;
-      case IpcEvt.navDropped:
-        _navDroppedCtrl.add((
-          z: (m['z'] as num).toInt(),
-          x: (m['x'] as num).toInt(),
-          y: (m['y'] as num).toInt(),
-        ));
-        break;
-      case IpcEvt.navEmptied:
-        _navEmptyCtrl.add(null);
-        break;
-      case IpcEvt.navSearch:
-        _navSearchCtrl.add(m['q'] as String);
-        break;
-      case IpcEvt.navZoom:
-        _navZoomCtrl.add((m['zoom'] as num).toInt());
-        break;
-      case IpcEvt.navLook:
-        _navLookCtrl.add((
-          following: m['following'] as bool,
-          at: LatLon((m['lat'] as num).toDouble(), (m['lon'] as num).toDouble()),
-        ));
-        break;
-      case IpcEvt.navDest:
-        _navDestCtrl.add(LatLon(
-            (m['lat'] as num).toDouble(), (m['lon'] as num).toDouble()));
-        break;
       case IpcEvt.bikeBattery:
         final b = m['battery'];
         if (b is Map) {
@@ -327,16 +259,6 @@ class BleProxy {
         _helperCtrl.add(m);
         break;
     }
-  }
-
-  void _applyNavState(Map<String, dynamic> m) {
-    _navState = NavDisplayState(
-      navMode: m['navMode'] as bool? ?? false,
-      visible: m['visible'] as bool? ?? false,
-      maxChunk: (m['maxChunk'] as num?)?.toInt() ?? 0,
-      localVector: m['localVector'] as bool? ?? false,
-    );
-    _navStateCtrl.add(_navState);
   }
 
   void _applyVescTarget(Object? raw) {
@@ -377,23 +299,6 @@ class BleProxy {
     _supportsOta = m['supportsOta'] as bool? ?? false;
     _supportsBleOta = m['supportsBleOta'] as bool? ?? false;
     _mtu = (m['mtu'] as num?)?.toInt() ?? 247;
-    final wasNav = _supportsNav;
-    _supportsNav = m['supportsNav'] as bool? ?? false;
-    // A status snapshot carries the screen state too, so a UI that started
-    // after the head unit connected doesn't sit blind until the next change.
-    final navState = NavDisplayState(
-      navMode: m['navMode'] as bool? ?? false,
-      visible: m['navVisible'] as bool? ?? false,
-      maxChunk: _navState.maxChunk,
-      localVector: m['localVector'] as bool? ?? _navState.localVector,
-    );
-    if (wasNav != _supportsNav ||
-        navState.navMode != _navState.navMode ||
-        navState.visible != _navState.visible ||
-        navState.localVector != _navState.localVector) {
-      _navState = navState;
-      _navStateCtrl.add(_navState);
-    }
     _applyVescTarget(m['vescTarget']);
     final battery = m['bikeBattery'];
     if (battery is Map) {
@@ -509,158 +414,6 @@ class BleProxy {
 
   void _sendRaw(String kind, Uint8List body) => _fireAndForget(
       IpcCmd.send, {'kind': kind, 'b64': base64Encode(body)});
-
-  // ---- navigator picture ----
-
-  /// Send one rendered frame to the head unit and wait for its verdict. Never
-  /// throws: a dead link or a missing feature comes back as a non-ok ack, and
-  /// the streamer treats every failure the same way.
-  Future<NavFrameResult> sendNavFrame(int w, int h, Uint8List jpeg) async {
-    try {
-      final r = await _request(
-        IpcCmd.navFrame,
-        {'w': w, 'h': h, 'b64': base64Encode(jpeg)},
-        const Duration(seconds: 10),
-      );
-      return NavFrameResult((r['ack'] as num?)?.toInt() ?? NavAck.timeout,
-          (r['seq'] as num?)?.toInt() ?? 0, (r['ms'] as num?)?.toInt() ?? 0);
-    } catch (_) {
-      return const NavFrameResult(NavAck.timeout, 0, 0);
-    }
-  }
-
-  /// Hand the head unit one map tile. Never throws; a dead link comes back as
-  /// a non-ok ack and the feed retries later.
-  Future<NavFrameResult> sendNavTile(
-      int z, int x, int y, int fmt, Uint8List bytes) async {
-    try {
-      final r = await _request(
-        IpcCmd.navTile,
-        {'z': z, 'x': x, 'y': y, 'fmt': fmt, 'b64': base64Encode(bytes)},
-        const Duration(seconds: 15),
-      );
-      return NavFrameResult((r['ack'] as num?)?.toInt() ?? NavAck.timeout, 0,
-          (r['ms'] as num?)?.toInt() ?? 0);
-    } catch (_) {
-      return const NavFrameResult(NavAck.timeout, 0, 0);
-    }
-  }
-
-  /// Hand the head unit the route line to draw. Never throws.
-  Future<NavFrameResult> sendNavRoute(
-      List<({double lat, double lon})> pts, {
-    List<int>? segmentTypes,
-  }) async {
-    try {
-      final flat = <double>[
-        for (final p in pts) ...<double>[p.lat, p.lon],
-      ];
-      final r = await _request(IpcCmd.navRoute,
-          {'pts': flat, 'segmentTypes': segmentTypes}, const Duration(seconds: 15));
-      return NavFrameResult(
-          (r['ack'] as num?)?.toInt() ?? NavAck.timeout, 0, 0);
-    } catch (_) {
-      return const NavFrameResult(NavAck.timeout, 0, 0);
-    }
-  }
-
-  /// Answer what the rider typed on the panel. Never throws.
-  Future<NavFrameResult> sendNavFound(
-      List<({double lat, double lon, String name})> hits) async {
-    try {
-      final r = await _request(
-        IpcCmd.navFound,
-        {
-          'hits': <Map<String, Object?>>[
-            for (final h in hits)
-              <String, Object?>{'lat': h.lat, 'lon': h.lon, 'name': h.name},
-          ],
-        },
-        const Duration(seconds: 15),
-      );
-      return NavFrameResult(
-          (r['ack'] as num?)?.toInt() ?? NavAck.timeout, 0, 0);
-    } catch (_) {
-      return const NavFrameResult(NavAck.timeout, 0, 0);
-    }
-  }
-
-  /// Where the next turn is and what is left of the ride.
-  void sendNavGuide({
-    required int turn,
-    required int distM,
-    required int remainingM,
-    required int remainingS,
-    required bool offRoute,
-  }) =>
-      _fireAndForget(IpcCmd.navGuide, {
-        'turn': turn,
-        'dist': distM,
-        'remM': remainingM,
-        'remS': remainingS,
-        'off': offRoute,
-      });
-
-  /// Tell the head unit where the rider is. This is what moves its map.
-  void sendNavView(double lat, double lon, int zoom, int headingDeg,
-          {double speedMs = 0}) =>
-      _fireAndForget(IpcCmd.navView, {
-        'lat': lat,
-        'lon': lon,
-        'zoom': zoom,
-        'heading': headingDeg,
-        'speed': speedMs,
-      });
-
-  /// Ask the head unit to describe its screen; the answer arrives on
-  /// [navStates].
-  void navHello() => _fireAndForget(IpcCmd.navHello, const {});
-
-  /// Tell the head unit we stopped rendering, so it can say so.
-  void navStop() => _fireAndForget(IpcCmd.navStop, const {});
-
-  /// Tell the service isolate whether the UI is awake and feeding the head
-  /// unit. When the UI goes to sleep the service takes over the nav feed.
-  void setNavUiActive(bool active) =>
-      _fireAndForget(IpcCmd.navUiActive, {'active': active});
-
-  /// Mirror the rider's "stream to display" switch into the service.
-  void setNavStreamEnabled(bool on) =>
-      _fireAndForget(IpcCmd.navStreamEnabled, {'on': on});
-
-  /// Hand the service the ride the UI was guiding so it can continue while the
-  /// UI sleeps. All fields optional; a null route clears the line.
-  void sendNavHandoff({
-    List<int>? segmentTypes,
-    List<({double lat, double lon})>? route,
-    ({int turn, int distM, int remainingM, int remainingS, bool offRoute})?
-        guide,
-    int? zoom,
-    ({bool following, double lat, double lon})? look,
-  }) =>
-      _fireAndForget(IpcCmd.navHandoff, {
-        'segmentTypes': segmentTypes,
-        'route': route == null
-            ? null
-            : <double>[for (final p in route) ...<double>[p.lat, p.lon]],
-        'guide': guide == null
-            ? null
-            : <String, Object?>{
-                'turn': guide.turn,
-                'dist': guide.distM,
-                'remM': guide.remainingM,
-                'remS': guide.remainingS,
-                'off': guide.offRoute,
-              },
-        'zoom': zoom,
-        'look': look == null
-            ? null
-            : <String, Object?>{
-                'following': look.following,
-                'lat': look.lat,
-                'lon': look.lon,
-              },
-      });
 
   // ---- file manager helpers (used by FileManagerProxy) ----
 

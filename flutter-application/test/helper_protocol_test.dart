@@ -7,7 +7,7 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:aa_bridge/helper/helper_protocol.dart';
+import 'package:vesc_display_lite/helper/helper_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

@@ -7,8 +7,8 @@ library;
 
 import 'dart:io';
 
-import 'package:aa_bridge/agent/agent_prompt.dart';
-import 'package:aa_bridge/agent/lisp_reference.dart';
+import 'package:vesc_display_lite/agent/agent_prompt.dart';
+import 'package:vesc_display_lite/agent/lisp_reference.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// The firmware's own definition of the panel wire format, when the tests run

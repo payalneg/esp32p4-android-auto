@@ -4,7 +4,7 @@
 /// These are the ways the hardware tells you it isn't.
 library;
 
-import 'package:aa_bridge/agent/verify.dart';
+import 'package:vesc_display_lite/agent/verify.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_lisp_device.dart';

@@ -7,8 +7,8 @@
 /// that climbs, and a console that may not exist at all on this link.
 library;
 
-import 'package:aa_bridge/agent/lisp_device.dart';
-import 'package:aa_bridge/ble/lisp_models.dart';
+import 'package:vesc_display_lite/agent/lisp_device.dart';
+import 'package:vesc_display_lite/ble/lisp_models.dart';
 
 class FakeLispDevice implements LispDevice {
   FakeLispDevice({

@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:aa_bridge/firmware/recovery.dart';
+import 'package:vesc_display_lite/firmware/recovery.dart';
 
 Map<String, dynamic> status({bool recovery = true}) => {
   'v': 1,

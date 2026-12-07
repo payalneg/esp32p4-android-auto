@@ -8,7 +8,7 @@ library;
 
 import 'dart:io';
 
-import 'package:aa_bridge/agent/lisp_lint.dart';
+import 'package:vesc_display_lite/agent/lisp_lint.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 String get _mainLisp {

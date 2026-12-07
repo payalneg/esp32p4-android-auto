@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Install the AA Bridge companion app onto a USB-connected Android phone.
+# Install the VESC Display Lite companion app onto a USB-connected Android phone.
 #
-# Picks the newest release/aa_bridge-*.apk (or an explicit version / path) and
+# Picks the newest release/vesc-display-lite-*.apk (or an explicit version / path) and
 # `adb install -r` so the existing install and its data (BLE pairing) survive.
 # adb requires the same signing key and a same-or-higher versionCode, so build
 # the APK with scripts/release.sh — NOT a bare `flutter build`, which is
 # debug-signed and would be rejected as a signature mismatch.
 #
 # Usage:
-#   scripts/install_app.sh                  # newest release/aa_bridge-*.apk
-#   scripts/install_app.sh 0.2.15           # release/aa_bridge-0.2.15.apk
+#   scripts/install_app.sh                  # newest release/vesc-display-lite-*.apk
+#   scripts/install_app.sh 0.2.15           # release/vesc-display-lite-0.2.15.apk
 #   scripts/install_app.sh path/to/app.apk  # explicit file
 #   ANDROID_SERIAL=<serial> scripts/install_app.sh   # choose phone when >1
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REL="$ROOT/release"
-PKG="com.aabridge.aa_bridge"
+PKG="com.vescdisplay.lite"
 
 # Locate adb: PATH first, then the usual macOS SDK / Homebrew spots.
 ADB="$(command -v adb || true)"
@@ -33,11 +33,11 @@ arg="${1:-}"
 if [[ -n "$arg" && -f "$arg" ]]; then
     APK="$arg"                          # explicit path
 elif [[ -n "$arg" ]]; then
-    APK="$REL/aa_bridge-$arg.apk"       # version number
+    APK="$REL/vesc-display-lite-$arg.apk"       # version number
 else
     # Newest by semantic version (sort -V on the X.Y.Z in the filename).
-    APK="$(ls -1 "$REL"/aa_bridge-*.apk 2>/dev/null | sort -V | tail -1 || true)"
-    [[ -n "$APK" ]] || { echo "install_app: no release/aa_bridge-*.apk — run scripts/release.sh first" >&2; exit 1; }
+    APK="$(ls -1 "$REL"/vesc-display-lite-*.apk 2>/dev/null | sort -V | tail -1 || true)"
+    [[ -n "$APK" ]] || { echo "install_app: no release/vesc-display-lite-*.apk — run scripts/release.sh first" >&2; exit 1; }
 fi
 [[ -f "$APK" ]] || { echo "install_app: $APK not found" >&2; exit 1; }
 

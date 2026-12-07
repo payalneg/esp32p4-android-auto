@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import 'package:aa_bridge/firmware/firmware_updater.dart';
-import 'package:aa_bridge/firmware/ota_info.dart';
+import 'package:vesc_display_lite/firmware/firmware_updater.dart';
+import 'package:vesc_display_lite/firmware/ota_info.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

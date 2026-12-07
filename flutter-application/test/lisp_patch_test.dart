@@ -5,7 +5,7 @@ library;
 
 import 'dart:io';
 
-import 'package:aa_bridge/agent/lisp_patch.dart';
+import 'package:vesc_display_lite/agent/lisp_patch.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 String block(String search, String replace) => '<<<<<<< SEARCH\n'

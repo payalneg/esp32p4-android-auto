@@ -28,7 +28,6 @@ import '../firmware/firmware_updater.dart';
 import '../helper/helper_protocol.dart';
 import '../helper/helper_service.dart';
 import '../i18n/strings.dart' show tl;
-import '../nav/geo.dart';
 import 'bike_battery.dart';
 import 'ble_service.dart';
 import 'file_manager.dart';
@@ -36,9 +35,6 @@ import 'file_ops.dart';
 import 'fw_prompt.dart';
 import 'ipc.dart';
 import 'lisp_models.dart';
-import 'nav_background.dart';
-import 'nav_background_owner.dart';
-import 'nav_stream.dart';
 import 'uuids.dart';
 import 'vesc/vesc_link.dart';
 import 'vesc/vesc_target.dart';
@@ -62,20 +58,8 @@ class BleTaskHandler extends TaskHandler {
   final _consoleBatch = <LispConsoleLine>[];
   Timer? _consoleTimer;
   bool _consolePushOn = false;
-  StreamSubscription<NavDisplayState>? _navSub;
-  StreamSubscription<({double lat, double lon})>? _navDestSub;
-  StreamSubscription<({int z, int x, int y})>? _navDroppedSub;
-  StreamSubscription<int>? _navZoomSub;
-  StreamSubscription<({bool following, double lat, double lon})>?
-      _navLookSub;
-  StreamSubscription<String>? _navSearchSub;
-  StreamSubscription<void>? _navEmptySub;
   StreamSubscription<BikeBattery>? _batterySub;
   StreamSubscription<FwPromptChoice>? _fwChoiceSub;
-  Timer? _navIdleTimer;
-  bool _navFast = false;
-  final _navOwner = NavBackgroundOwner<NavBackground>(NavBackground.new);
-  NavBackground? get _navBg => _navOwner.current;
 
   /// Pending "new firmware" offer the head unit is currently showing, and the
   /// generation that scheduled it. A disconnect invalidates both, so a delayed
@@ -133,15 +117,6 @@ class BleTaskHandler extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp) async {
     _statsTimer?.cancel();
     _consoleTimer?.cancel();
-    _navIdleTimer?.cancel();
-    await _navOwner.dispose();
-    await _navSub?.cancel();
-    await _navDestSub?.cancel();
-    await _navDroppedSub?.cancel();
-    await _navZoomSub?.cancel();
-    await _navLookSub?.cancel();
-    await _navSearchSub?.cancel();
-    await _navEmptySub?.cancel();
     await _stateSub?.cancel();
     await _targetSub?.cancel();
     await _batterySub?.cancel();
@@ -163,10 +138,6 @@ class BleTaskHandler extends TaskHandler {
         'supportsOta': _ble.supportsOta,
         'supportsBleOta': _ble.supportsBleOta,
         'mtu': _ble.negotiatedMtu,
-        'supportsNav': _ble.supportsNavStream,
-        'navMode': _ble.navStream?.state.navMode ?? false,
-        'navVisible': _ble.navStream?.state.visible ?? false,
-        'localVector': _ble.navStream?.state.localVector ?? false,
         // Cached at startup and refreshed every 30 s while the head unit is up.
         'bikeBattery': _ble.battery?.toMap(),
         // Whether the head unit exposes the NUS bridge is part of the VESC
@@ -174,140 +145,6 @@ class BleTaskHandler extends TaskHandler {
         // LISP editor, which may instead be riding a direct adapter.
         'vescTarget': VescTarget.instance.info.toMap(),
       };
-
-  /// Follow the head unit's navigator screen across reconnects: the frame
-  /// channel is rebuilt on every handshake, so the subscription has to be too.
-  void _rewireNav(BleConnState s) {
-    final nav = s == BleConnState.connected ? _ble.navStream : null;
-    // Repeated connected pushes must not leave an orphan GPS producer alive.
-    if (!_navOwner.bind(nav)) return;
-    unawaited(_navSub?.cancel());
-    _navSub = null;
-    unawaited(_navDestSub?.cancel());
-    _navDestSub = null;
-    unawaited(_navDroppedSub?.cancel());
-    _navDroppedSub = null;
-    unawaited(_navZoomSub?.cancel());
-    _navZoomSub = null;
-    unawaited(_navLookSub?.cancel());
-    _navLookSub = null;
-    unawaited(_navSearchSub?.cancel());
-    _navSearchSub = null;
-    unawaited(_navEmptySub?.cancel());
-    _navEmptySub = null;
-    if (s != BleConnState.connected) {
-      _navIdleTimer?.cancel();
-      _navIdleTimer = null;
-      _navFast = false;
-      return;
-    }
-    if (nav == null) return;
-    // The awake half of the app owns the nav feed while the UI sleeps. It
-    // stands down whenever the UI says it is feeding (see navUiActive).
-    final bg = _navBg!;
-    bg.setVisible(nav.state.navMode && nav.state.visible);
-    _navSub = nav.states.listen((st) {
-      _navBg?.setVisible(st.navMode && st.visible);
-      FlutterForegroundTask.sendDataToMain({
-        't': IpcEvt.navState,
-        'navMode': st.navMode,
-        'visible': st.visible,
-        'maxChunk': st.maxChunk,
-        'localVector': st.localVector,
-      });
-    });
-    // Somewhere to go, picked by tapping the head unit's own map.
-    _navDestSub = nav.destinations.listen((d) {
-      FlutterForegroundTask.sendDataToMain({
-        't': IpcEvt.navDest,
-        'lat': d.lat,
-        'lon': d.lon,
-      });
-    });
-    // A tile the head unit had to evict. Without this the map went blank once
-    // a ride outgrew its 64 slots: the head unit dropped tiles, the feed never
-    // heard, and it never sends the same tile twice — an hour of riding with
-    // the position updating over ground that was no longer there.
-    _navEmptySub = nav.emptied.listen((_) {
-      FlutterForegroundTask.sendDataToMain({'t': IpcEvt.navEmptied});
-    });
-    _navSearchSub = nav.searches.listen((q) {
-      FlutterForegroundTask.sendDataToMain({'t': IpcEvt.navSearch, 'q': q});
-    });
-    _navZoomSub = nav.zooms.listen((z) {
-      FlutterForegroundTask.sendDataToMain({'t': IpcEvt.navZoom, 'zoom': z});
-    });
-    _navLookSub = nav.looks.listen((l) {
-      FlutterForegroundTask.sendDataToMain({
-        't': IpcEvt.navLook,
-        'following': l.following,
-        'lat': l.lat,
-        'lon': l.lon,
-      });
-    });
-    _navDroppedSub = nav.dropped.listen((t) {
-      FlutterForegroundTask.sendDataToMain({
-        't': IpcEvt.navDropped,
-        'z': t.z,
-        'x': t.x,
-        'y': t.y,
-      });
-    });
-  }
-
-  /// The UI went to sleep and handed us the ride it was guiding. Continue it
-  /// from the service isolate so the head unit keeps its line and turns.
-  void _applyHandoff(Map<String, dynamic> m) {
-    final bg = _navBg;
-    if (bg == null) return;
-    List<({double lat, double lon})>? route;
-    final flat = m['route'] as List?;
-    if (flat != null) {
-      final pts = flat.cast<num>();
-      route = <({double lat, double lon})>[
-        for (var i = 0; i + 1 < pts.length; i += 2)
-          (lat: pts[i].toDouble(), lon: pts[i + 1].toDouble()),
-      ];
-    }
-    ({int turn, int distM, int remainingM, int remainingS, bool offRoute})?
-        guide;
-    final g = m['guide'] as Map?;
-    if (g != null) {
-      guide = (
-        turn: (g['turn'] as num).toInt(),
-        distM: (g['dist'] as num).round(),
-        remainingM: (g['remM'] as num).round(),
-        remainingS: (g['remS'] as num).round(),
-        offRoute: g['off'] as bool? ?? false,
-      );
-    }
-    LatLon? look;
-    final l = m['look'] as Map?;
-    if (l != null && !(l['following'] as bool? ?? true)) {
-      look = LatLon((l['lat'] as num).toDouble(), (l['lon'] as num).toDouble());
-    }
-    bg.handoff(
-      segmentTypes: (m['segmentTypes'] as List?)?.cast<int>(),
-      route: route,
-      guide: guide,
-      zoom: (m['zoom'] as num?)?.toInt(),
-      lookAt: look,
-    );
-  }
-
-  /// Frames want the fast connection interval, but only while they are
-  /// actually moving — the rider may leave the navigator open and parked for
-  /// an hour. Ten seconds of quiet hands the radio back.
-  void _navFrameSent() {    if (!_navFast) {
-      _navFast = true;
-      unawaited(_ble.setLinkSpeed(fast: true));
-    }
-    _navIdleTimer?.cancel();
-    _navIdleTimer = Timer(const Duration(seconds: 10), () {
-      _navFast = false;
-      unawaited(_ble.setLinkSpeed(fast: false));
-    });
-  }
 
   void _pushState(BleConnState s) {
     // The link going up and down is the first thing anyone reads the log for.
@@ -318,7 +155,6 @@ class BleTaskHandler extends TaskHandler {
         VescTarget.instance.kind == VescTargetKind.headUnit) {
       _stopStatsPolling();
     }
-    _rewireNav(s);
     FlutterForegroundTask.sendDataToMain({'t': IpcEvt.state, ..._statusMap()});
     // The head unit going up/down also changes whether it's a usable target.
     _pushTarget(VescTarget.instance.info);
@@ -572,123 +408,6 @@ class BleTaskHandler extends TaskHandler {
         case IpcCmd.bleRestart:
           await _ble.restart();
           _reply(id, {});
-          break;
-
-        case IpcCmd.navFrame:
-          final nav = _ble.navStream;
-          if (nav == null) {
-            _reply(id, {'ack': NavAck.hidden, 'seq': 0, 'ms': 0});
-            break;
-          }
-          final r = await nav.sendFrame(
-            m['w'] as int,
-            m['h'] as int,
-            base64Decode(m['b64'] as String),
-          );
-          // The link only needs the fast interval while frames are moving;
-          // an idle sweep hands it back (see _navIdleTimer).
-          _navFrameSent();
-          _reply(id, {'ack': r.ack, 'seq': r.seq, 'ms': r.decodeMs});
-          break;
-
-        case IpcCmd.navTile:
-          final nav = _ble.navStream;
-          if (nav == null) {
-            _reply(id, {'ack': NavAck.hidden, 'ms': 0});
-            break;
-          }
-          final r = await nav.sendTile(
-            m['z'] as int,
-            m['x'] as int,
-            m['y'] as int,
-            m['fmt'] as int,
-            base64Decode(m['b64'] as String),
-          );
-          _navFrameSent();
-          _reply(id, {'ack': r.ack, 'ms': r.decodeMs});
-          break;
-
-        case IpcCmd.navView:
-          // Fire-and-forget: a dozen bytes, and the next one is a moment away.
-          await _ble.navStream?.sendView(
-            (m['lat'] as num).toDouble(),
-            (m['lon'] as num).toDouble(),
-            m['zoom'] as int,
-            m['heading'] as int,
-            speedMs: (m['speed'] as num?)?.toDouble() ?? 0,
-          );
-          break;
-
-        case IpcCmd.navRoute:
-          final nav = _ble.navStream;
-          if (nav == null) {
-            _reply(id, {'ack': NavAck.hidden});
-            break;
-          }
-          final flat = (m['pts'] as List).cast<num>();
-          final pts = <({double lat, double lon})>[
-            for (var i = 0; i + 1 < flat.length; i += 2)
-              (lat: flat[i].toDouble(), lon: flat[i + 1].toDouble()),
-          ];
-          final rr = await nav.sendRoute(pts,
-              segmentTypes: (m['segmentTypes'] as List?)?.cast<int>());
-          _navFrameSent();
-          _reply(id, {'ack': rr.ack});
-          break;
-
-        case IpcCmd.navFound:
-          final nav = _ble.navStream;
-          if (nav == null) {
-            _reply(id, {'ack': NavAck.hidden});
-            break;
-          }
-          final hits = <({double lat, double lon, String name})>[
-            for (final h in (m['hits'] as List<Object?>))
-              (
-                lat: ((h as Map)['lat'] as num).toDouble(),
-                lon: (h['lon'] as num).toDouble(),
-                name: h['name'] as String,
-              ),
-          ];
-          final fr = await nav.sendFound(hits);
-          _navFrameSent();
-          _reply(id, {'ack': fr.ack});
-          break;
-
-        case IpcCmd.navGuide:
-          await _ble.navStream?.sendGuide(
-            turn: m['turn'] as int,
-            distM: (m['dist'] as num).round(),
-            remainingM: (m['remM'] as num).round(),
-            remainingS: (m['remS'] as num).round(),
-            offRoute: m['off'] as bool? ?? false,
-          );
-          break;
-
-        case IpcCmd.navHello:
-          await _ble.navStream?.hello();
-          break;
-
-        case IpcCmd.navUiActive:
-          _navOwner.setUiActive(m['active'] as bool? ?? true);
-          break;
-
-        case IpcCmd.navStreamEnabled:
-          _navOwner.setStreamEnabled(m['on'] as bool? ?? true);
-          break;
-
-        case IpcCmd.navHandoff:
-          _applyHandoff(m);
-          break;
-
-        case IpcCmd.navStop:
-          _navIdleTimer?.cancel();
-          _navIdleTimer = null;
-          if (_navFast) {
-            _navFast = false;
-            await _ble.setLinkSpeed(fast: false);
-          }
-          await _ble.navStream?.stop();
           break;
 
         case IpcCmd.send:

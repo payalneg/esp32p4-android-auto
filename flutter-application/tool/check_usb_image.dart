@@ -11,7 +11,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:aa_bridge/firmware/esp_image.dart';
+import 'package:vesc_display_lite/firmware/esp_image.dart';
 
 const _boards = <String>['waveshare', 'waveshare-rev3', 'jc4880', 'jc4880-rev3'];
 const _assetDir = 'assets/firmware';

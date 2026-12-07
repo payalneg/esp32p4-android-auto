@@ -6,12 +6,12 @@
 /// budget).
 library;
 
-import 'package:aa_bridge/agent/agent_events.dart';
-import 'package:aa_bridge/agent/agent_session.dart';
-import 'package:aa_bridge/agent/ai_client.dart';
-import 'package:aa_bridge/agent/ai_models.dart';
-import 'package:aa_bridge/agent/cancel_token.dart';
-import 'package:aa_bridge/settings/agent_settings.dart';
+import 'package:vesc_display_lite/agent/agent_events.dart';
+import 'package:vesc_display_lite/agent/agent_session.dart';
+import 'package:vesc_display_lite/agent/ai_client.dart';
+import 'package:vesc_display_lite/agent/ai_models.dart';
+import 'package:vesc_display_lite/agent/cancel_token.dart';
+import 'package:vesc_display_lite/settings/agent_settings.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';

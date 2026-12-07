@@ -7,8 +7,8 @@
 /// endpoint path, the reasoning dialect and how usage/cost is reported.
 library;
 
-import 'package:aa_bridge/agent/ai_client.dart';
-import 'package:aa_bridge/agent/ai_models.dart';
+import 'package:vesc_display_lite/agent/ai_client.dart';
+import 'package:vesc_display_lite/agent/ai_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 List<ChatEvent> feedAll(SseDecoder d, String body) => [
