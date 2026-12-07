@@ -462,5 +462,29 @@ ktlint --editorconfig=android/.editorconfig --format <file.kt>
 
 **Про тулчейн:** локальный Flutter 3.50.1 проект не собирает — его Gradle-плагин требует Gradle 9.3.1 / AGP 9, а проект на AGP 8.7 + Gradle 8.10.2 (и `settings.gradle.kts` c KGP 2.2.20, который Gradle 9 не поддерживает). Сборка проверена на Flutter **3.29.3** (Dart 3.7.2) — ровно та версия, что записана в `flutter-application/README.md`. Для проверки SDK был выложен во временный worktree `C:\Users\payal\AppData\Local\Temp\opencode\flutter329` (из тега 3.29.3 в `C:\dev\flutter`); на сам проект это не влияет.
 
-**Задача 2 (Navigator)** — не начата.
+**Задача 2 (Navigator), Этап 1 — код готов** в ветке `vesc-display-navigator` клона `D:\work\cycleway` (из `master` @ `db6d0bf`):
+
+- новый пакет `android/app/src/main/java/app/organicmaps/vesc/`:
+  `VescUuids`, `VescProtocol`, `VescLink` (скан по NUS-UUID + имя `SuperVESCDisplay`, одна GATT-операция в полёте, MTU 512, поток ROUTE с ожиданием ACK, реконнект с backoff), `VescLinkService` (FGS `connectedDevice` + собственный `LocationListener`), `VescNavFeed` (ROUTE/VIEW/GUIDE, DEST → маршрут и автостарт), `VescSettings`, `VescPermissions`;
+- JNI `Framework.nativeGetRoutePolyline()` + `Framework.cpp` (децимация до 2000 точек) и запись в `JNINativeMethod`;
+- интеграция: `MwmActivity` (старт/стоп ведения, запуск сервиса в `onResume`, запрос BLUETOOTH-разрешений), манифест, whitelist разрешений в `app/build.gradle`;
+- ребрендинг: `applicationId = com.vescdisplay.navigator`, `app_name` = `VESC Display Navigator`;
+- тест `VescProtocolTest` на байтовый формат + `docs/VESC_DISPLAY.md`.
+
+Проверки (всё на `-Parm64 -Pnjobs=2`, NDK 28.2 — 29-й на машине не стоит, `sdkmanager` его не находит):
+
+| Что | Результат |
+|---|---|
+| `:app:ktlintCheck` | чисто |
+| `:app:testFdroidDebugUnitTest` | 23 теста, включая 8 новых `VescProtocolTest` — зелёные |
+| `:app:compileFdroidDebugJavaWithJavac` | ok |
+| `:sdk:externalNativeBuildDebug` | ok (C++ ядро + JNI `nativeGetRoutePolyline`) |
+| `:app:assembleFdroidDebug` | ok, APK 109.7 МБ |
+| `aapt2` по APK | `com.vescdisplay.navigator.debug`, `Debug VESC Display Navigator`, `BLUETOOTH_SCAN(neverForLocation)`/`BLUETOOTH_CONNECT`/`FOREGROUND_SERVICE_CONNECTED_DEVICE`, `VescLinkService` с `foregroundServiceType=connectedDevice` |
+
+Коммит в cycleway: `696abbd feat(vesc): stream navigation to the ESP32-P4 VESC Display` (ветка `vesc-display-navigator`, 19 файлов, +1772 строки).
+
+Две локальные Windows-ловушки, не относящиеся к фиче (описаны в `docs/VESC_DISPLAY.md`): `git clone` без прав симлинков оставляет 151 «симлинк» текстовым файлом (aapt2: *Content is not allowed in prolog*), а boost-заголовки надо собрать в `3party/boost/boost` копиями вместо `b2 headers`.
+
+Этапы 2 (уведомления/медиа/батарея) и 3 (экран сопряжения/настроек) — не начаты.
 
