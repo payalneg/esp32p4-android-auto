@@ -94,6 +94,9 @@ async def _probe(client, state, ch, label: str, seconds: float) -> int:
     if ch is None:
         print(f"{label}: no target characteristic")
         return 0
+    # The reference implementation and the phone app send a Write Command
+    # (no response); a Write Request is also accepted by most modules, but the
+    # old behaviour of the probe is kept here so both paths are visible.
     needs_response = any(p.lower() == "write" for p in (ch.properties or ()))
     state["frames"].clear()
     state["asm"].reset()
@@ -111,6 +114,77 @@ async def _probe(client, state, ch, label: str, seconds: float) -> int:
     print(f"{label}: write 0x96 to {_uuid_str(ch)} {_handle_str(ch)}"
           f" ({'with' if needs_response else 'no'} response) ... valid frames: {frames}")
     return frames
+
+
+async def _listen(client, service, seconds: float, max_lines: int, poke=None) -> None:
+    """Subscribe to every notifying characteristic and dump what really comes.
+
+    This is the part that answers "the firmware says connected and nothing
+    happens": either no notification arrives at all (wrong characteristic or
+    the BMS is asleep/refusing), or bytes arrive that are not 300-byte JK
+    frames (different protocol generation), or valid frames arrive but the
+    decoder rejects them (layout/version mismatch).
+
+    ``poke`` is the characteristic a single 0x96 is written to first, because
+    an idle BMS does not stream on its own.
+    """
+    targets = [ch for ch in service.characteristics if jkbms.can_notify(ch)]
+    if not targets:
+        print("no notifiable characteristic in 0xFFE0", file=sys.stderr)
+        return
+
+    stats = {id(ch): {"ch": ch, "count": 0, "bytes": 0, "frames": 0}
+             for ch in targets}
+    assemblers = {id(ch): jkbms.FrameAssembler() for ch in targets}
+    lines = 0
+
+    for ch in targets:
+        def make_cb(key):
+            def cb(_sender, data: bytearray) -> None:
+                nonlocal lines
+                s = stats[key]
+                raw = bytes(data)
+                s["count"] += 1
+                s["bytes"] += len(raw)
+                frames = assemblers[key].feed(raw)
+                s["frames"] += len(frames)
+                if lines < max_lines:
+                    lines += 1
+                    head = " ".join(f"{b:02X}" for b in raw[:24])
+                    extra = ""
+                    if frames:
+                        extra = "  <- " + ", ".join(
+                            f"frame type 0x{f[4]:02X}" for f in frames)
+                    print(f"[{_handle_str(s['ch'])}] {len(raw)} B: {head}{extra}")
+            return cb
+
+        try:
+            await client.start_notify(ch, make_cb(id(ch)))
+        except Exception as exc:  # noqa: BLE001
+            print(f"cannot subscribe {_handle_str(ch)}: {exc}", file=sys.stderr)
+
+    print(f"\nlistening {seconds:.0f} s on {len(targets)} characteristic(s) ...")
+    if poke is not None:
+        try:
+            await client.write_gatt_char(
+                poke,
+                jkbms.build_request(jkbms.CMD_CELL_INFO),
+                response=any(p.lower() == "write" for p in (poke.properties or ())),
+            )
+            print(f"sent one 0x96 to {_uuid_str(poke)} {_handle_str(poke)}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"0x96 to {_handle_str(poke)} failed: {exc}", file=sys.stderr)
+    await asyncio.sleep(seconds)
+
+    print("\nsummary:")
+    for s in stats.values():
+        ch = s["ch"]
+        print(f"  {_uuid_str(ch)} {_handle_str(ch)}: "
+              f"{s['count']} notification(s), {s['bytes']} bytes, "
+              f"{s['frames']} valid JK frame(s)")
+    if not any(s["count"] for s in stats.values()):
+        print("  no notification at all — the BMS is not answering this client "
+              "(asleep? still connected to the phone app?)")
 
 
 async def run(args) -> int:
@@ -140,6 +214,24 @@ async def run(args) -> int:
         except RuntimeError as exc:
             print(f"\nno usable 0xFFE1: {exc}", file=sys.stderr)
             return 3
+
+        if args.listen > 0:
+            await _listen(client, service, args.listen, args.max_lines,
+                          poke=None if args.no_write else jk_write)
+            if args.no_write:
+                return 0
+            # Hand the characteristics back before the probe path registers its
+            # own handler.
+            for ch in service.characteristics:
+                if jkbms.can_notify(ch):
+                    try:
+                        await client.stop_notify(ch)
+                    except Exception:  # noqa: BLE001
+                        pass
+            print()
+
+        if args.no_write:
+            return 0
 
         first_writable = next(
             (ch for ch in service.characteristics if jkbms.can_write(ch)), None
@@ -201,6 +293,13 @@ def main() -> int:
                    help="scan timeout in seconds (default 8)")
     p.add_argument("--seconds", type=float, default=3.0,
                    help="how long to wait for replies after each write (default 3)")
+    p.add_argument("--listen", type=float, default=0.0, metavar="SECONDS",
+                   help="subscribe to every notifying characteristic and dump "
+                        "raw notifications for this long before probing")
+    p.add_argument("--max-lines", type=int, default=40,
+                   help="with --listen, print at most N notifications (default 40)")
+    p.add_argument("--no-write", action="store_true",
+                   help="only dump the GATT tree (and --listen); send no requests")
     args = p.parse_args()
     try:
         return asyncio.run(run(args))

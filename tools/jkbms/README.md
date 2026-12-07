@@ -108,8 +108,10 @@ New BLE module (20:21:11:xx:xx:xx):
 The old module lists 0xFFE2 *before* 0xFFE1, so "use the first writable
 characteristic of the service" picks 0xFFE2: requests disappear, notifications
 on 0xFFE1 never fire, and the client looks connected while nothing arrives.
-Both `jkbms.py` (`pick_characteristics()`) and the firmware now filter by the
-0xFFE1 UUID first, falling back to property probing only when no 0xFFE1 exists.
+Both `jkbms.py` (`pick_characteristics()`) and the firmware now **prefer
+0xFFE1 but never insist**: if a module serves one direction from another
+characteristic in the same service, that channel is used instead of ending up
+with no channel at all.
 
 Use `jk_gatt_dump.py` to see which characteristic actually answers:
 
@@ -128,8 +130,45 @@ CONFIRMED: 0xFFE1 answers, the firmware's first-writable characteristic does not
 
 A completed subscription is not proof of a working link: the screen says
 "Connected" only after a valid 300-byte frame has arrived, and the firmware
-logs `subscribed but silent for N ms — re-discovering CCCD` (and then
-reconnects) when it does not.
+logs `subscribed but silent for N ms — re-discovering CCCD` (then re-runs the
+whole service discovery, then reconnects) when it does not.
+
+### Newer packs (software 11.x and up)
+
+The pack generation matters for the frame layout, and the **hardware** version
+string does not tell you which one it is:
+
+- Software **11.x and newer** uses the `JK02_32S` layout, older JK02 firmware
+  uses `JK02_24S` (syssi/esphome-jk-bms switches on the software version for
+  exactly this reason). The head unit validates each frame's own enabled-cell
+  bitmask/average/delta instead, so both layouts decode without a config, and
+  the log now prints the model **and** the software version:
+  `BMS model: JK-BD6A20S15P (sw 15.32)`.
+- Every command is acknowledged with a 20-byte
+  `AA 55 90 EB C8 <status> <command> ...` frame; status `0x01` means accepted.
+  A reply can be **320 bytes**: the 300-byte frame with that acknowledgement
+  appended, so the parser consumes 300 bytes and drops the tail. A rejection
+  now shows up in the log as `BMS rejected command 0x96 (ack status 0x02)`.
+- Requests are sent as a **Write Command (no response)** when the
+  characteristic allows it — that is what the phone app and esphome do, and it
+  cannot stall the ATT server of a module that never answers a Write Request.
+- Frames that arrive but cannot be decoded are no longer silent:
+  `cell-info frame dropped: <reason> (v1 / v2)` (rate-limited) plus the first
+  raw notification, `first notification: N bytes, starts 55 AA EB 90 ...`.
+
+`jk_gatt_dump.py --listen` shows the same thing from the PC without flashing —
+GATT tree, one 0x96, then raw notifications with their handles and whether they
+form valid frames:
+
+```bash
+python jk_gatt_dump.py --address AA:BB:CC:DD:EE:FF --listen 8
+python jk_gatt_dump.py --address AA:BB:CC:DD:EE:FF --no-write   # tree only
+```
+
+A silent pack answers nothing at all (asleep, or the phone app still holds the
+link); a different protocol generation answers with bytes that never form a
+300-byte frame; a layout mismatch answers with valid frames that the decoder
+rejects.
 
 The firmware also decodes the older **JK04** frame layout (24 IEEE-754 float
 cell voltages, no SOC/Ah block), so an old pack shows cell voltages instead of

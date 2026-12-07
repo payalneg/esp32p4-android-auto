@@ -550,32 +550,28 @@ def pick_characteristics(characteristics, log: Optional[Callable[[str], None]] =
     0xFFE1 at all, so a future variant cannot be locked out.
     """
     chs = [ch for ch in characteristics if ch is not None]
-    jk = [ch for ch in chs if is_jk_char(ch)]
-    if jk:
-        pool = jk
-    else:
-        pool = chs
-        if log:
-            log(
-                "warning: service 0xFFE0 has no 0x%04X characteristic; "
-                "falling back to notify/write property probing"
-                % JK_CHAR_UUID16
-            )
+    if not any(is_jk_char(ch) for ch in chs) and log:
+        log(
+            "warning: service 0xFFE0 has no 0x%04X characteristic; "
+            "falling back to notify/write property probing"
+            % JK_CHAR_UUID16
+        )
 
-    notify = [ch for ch in pool if can_notify(ch)]
-    write = [ch for ch in pool if can_write(ch)]
+    notify = [ch for ch in chs if can_notify(ch)]
+    write = [ch for ch in chs if can_write(ch)]
     if not notify or not write:
         raise RuntimeError(
             "JK BMS characteristic 0xFFE1 lacks notify/write properties"
         )
 
-    # A single bidirectional characteristic (the common case) is used for both
-    # directions; otherwise the notify instance reads and the write instance
-    # sends.
-    shared = [ch for ch in notify if can_write(ch)]
-    notify_char = shared[0] if shared else notify[0]
-    write_char = notify_char if can_write(notify_char) else write[0]
-    return notify_char, write_char
+    def prefer_jk(candidates):
+        """0xFFE1 first, but never insist: some modules move one direction to
+        another characteristic in the same service, and a working channel
+        beats a wrong UUID."""
+        jk = [ch for ch in candidates if is_jk_char(ch)]
+        return (jk or candidates)[0]
+
+    return prefer_jk(notify), prefer_jk(write)
 
 
 async def scan(timeout: float = 8.0, show_all: bool = False) -> list[ScanHit]:

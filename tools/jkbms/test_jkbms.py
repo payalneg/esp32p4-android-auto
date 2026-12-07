@@ -102,6 +102,19 @@ class CharacteristicPickTests(unittest.TestCase):
         self.assertEqual(notify.handle, 0x22)
         self.assertEqual(write.handle, 0x20)
 
+    def test_notify_on_another_uuid_is_still_used(self):
+        # Hypothetical third variant: requests on 0xFFE1, notifications on
+        # 0xFFE2. Filtering strictly by 0xFFE1 would leave no notify channel.
+        chs = [
+            self.Ch(jkbms.JK_CHAR_UUID, ["write", "write-without-response"], 0x03),
+            self.Ch(jkbms.JK_CHAR_UUID.replace("ffe1", "ffe2"), ["notify"], 0x05),
+        ]
+        notify, write = jkbms.pick_characteristics(chs)
+        self.assertEqual(notify.handle, 0x05)
+        self.assertEqual(jkbms.uuid16(notify.uuid), 0xFFE2)
+        self.assertEqual(write.handle, 0x03)
+        self.assertEqual(jkbms.uuid16(write.uuid), 0xFFE1)
+
     def test_missing_notify_raises(self):
         chs = [self.Ch(jkbms.JK_CHAR_UUID, ["write"], 0x03)]
         with self.assertRaises(RuntimeError):

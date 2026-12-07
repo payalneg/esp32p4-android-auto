@@ -109,6 +109,7 @@ static int  bms_gap_event(struct ble_gap_event *event, void *arg);
 static void arm_connect(void);
 static void request_frame(uint8_t cmd);
 static void discover_cccd(uint16_t conn);
+static void start_discovery(uint16_t conn);
 static void restart_connection(void);
 
 /* ---- little-endian helpers ---- */
@@ -185,6 +186,54 @@ static bool layout_matches(const uint8_t *d, int cells, int mask_off,
 
     *score = iabs(avg - mean);
     return true;
+}
+
+/* ---- diagnostics ---- */
+
+/* The one case that used to be completely silent: frames arrive but cannot be
+ * decoded (wrong layout, wrong offsets, garbage), so the screen sits on
+ * "Connected" and the log says nothing at all. Report the first few with the
+ * reason plus the values that usually name the culprit. */
+static int64_t  s_last_reject_us;
+static uint32_t s_rejects;
+
+static void reject_frame(const char *why, float a, float b)
+{
+    int64_t now = esp_timer_get_time();
+    if (s_rejects >= 20 || now - s_last_reject_us < 2000000) return;
+    s_last_reject_us = now;
+    s_rejects++;
+    ESP_LOGW(TAG, "cell-info frame dropped: %s (%.3f / %.3f)", why,
+             (double)a, (double)b);
+}
+
+static bool s_logged_raw;
+static bool s_warned_foreign_handle;
+
+static void log_first_payload(const char *what, const uint8_t *d, uint16_t len)
+{
+    if (s_logged_raw || len == 0) return;
+    s_logged_raw = true;
+    char hex[3 * 12 + 1];
+    int n = len < 12 ? len : 12;
+    for (int i = 0; i < n; i++) snprintf(hex + i * 3, 4, "%02X ", d[i]);
+    hex[n * 3] = '\0';
+    ESP_LOGI(TAG, "%s: %u bytes, starts %s", what, (unsigned)len, hex);
+}
+
+/* The BMS acknowledges every command with AA 55 90 EB C8 <status> <cmd> ...
+ * status 1 = accepted. Anything else means the request was refused, which
+ * looks exactly like "subscribed but no data" from the outside. */
+static void note_acknowledgements(const uint8_t *d, uint16_t len)
+{
+    for (uint16_t i = 0; i + 7 <= len; i++) {
+        if (d[i] == 0xAA && d[i + 1] == 0x55 && d[i + 2] == 0x90 &&
+            d[i + 3] == 0xEB && d[i + 4] == 0xC8 && d[i + 5] != 0x01) {
+            ESP_LOGW(TAG, "BMS rejected command 0x%02X (ack status 0x%02X)",
+                     d[i + 6], d[i + 5]);
+            return;
+        }
+    }
 }
 
 /* ---- frame parsing ---- */
@@ -293,7 +342,10 @@ static void parse_cell_info(const uint8_t *d, int len)
             if (v > vmax) { vmax = v; imax = i + 1; }
         }
     }
-    if (n == 0) return;
+    if (n == 0) {
+        reject_frame("no live cells", 0.0f, 0.0f);
+        return;
+    }
 
     float voltage = rd_u32(d, 118 + o) / 1000.0f;
     float current = rd_i32(d, 126 + o) / 1000.0f;
@@ -306,8 +358,14 @@ static void parse_cell_info(const uint8_t *d, int len)
     uint32_t cycles = rd_u32(d, 150 + o);
     float soh = d[158 + o];
 
-    if (voltage < 1.0f || voltage > 200.0f) return;
-    if (full <= 0.0f || full > 20000.0f) return;
+    if (voltage < 1.0f || voltage > 200.0f) {
+        reject_frame("voltage out of range", voltage, full);
+        return;
+    }
+    if (full <= 0.0f || full > 20000.0f) {
+        reject_frame("capacity out of range", voltage, full);
+        return;
+    }
 
     portENTER_CRITICAL(&s_mux);
     s_soc        = (soc <= 100.0f) ? soc : NAN;
@@ -361,6 +419,19 @@ static void parse_device_info(const uint8_t *d, int len)
         n++;
     }
     model[n] = '\0';
+
+    /* Hardware / software version: with JK02 the software version decides the
+     * frame layout (11.x and newer use the 32-cell layout; the hardware
+     * version is not reliable), so it is worth having in the log. */
+    char sw[10];
+    size_t sn = 0;
+    while (sn < sizeof(sw) - 1 && d[30 + sn] != 0) {
+        char c = (char)d[30 + sn];
+        sw[sn] = (c >= 32 && c < 127) ? c : '?';
+        sn++;
+    }
+    sw[sn] = '\0';
+
     static char logged_model[sizeof(s_model)];
     bool changed = strcmp(model, logged_model) != 0;
     portENTER_CRITICAL(&s_mux);
@@ -369,7 +440,7 @@ static void parse_device_info(const uint8_t *d, int len)
     portEXIT_CRITICAL(&s_mux);
     if (changed) {
         snprintf(logged_model, sizeof(logged_model), "%s", model);
-        ESP_LOGI(TAG, "BMS model: %s", model);
+        ESP_LOGI(TAG, "BMS model: %s (sw %s)", model, sw);
     }
 }
 
@@ -384,6 +455,7 @@ static bool frame_checksum_ok(const uint8_t *d)
 static void assemble_and_parse(const uint8_t *data, uint16_t len)
 {
     if (len == 0) return;
+    note_acknowledgements(data, len);
     if (s_rx_len + len > sizeof(s_rx)) {
         ESP_LOGW(TAG, "RX overflow — dropping buffer");
         s_rx_len = 0;
@@ -406,6 +478,7 @@ static void assemble_and_parse(const uint8_t *data, uint16_t len)
         if (s_rx_len < FRAME_SIZE) return;
 
         if (!frame_checksum_ok(s_rx)) {
+            reject_frame("checksum", (float)s_rx[4], 0.0f);
             /* Lost a chunk or caught a partial frame: resync on the next
              * header rather than emitting garbage. */
             size_t next = 1;
@@ -501,6 +574,14 @@ static void poll_task(void *arg)
         } else if (s_recover_stage == 1 &&
                    quiet_ms >= SUBSCRIBE_GRACE_MS + RECOVER_RETRY_MS) {
             s_recover_stage = 2;
+            ESP_LOGW(TAG, "still silent after %d ms — re-running service discovery",
+                     (int)quiet_ms);
+            if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+                start_discovery(s_conn_handle);
+            }
+        } else if (s_recover_stage == 2 &&
+                   quiet_ms >= SUBSCRIBE_GRACE_MS + 2 * RECOVER_RETRY_MS) {
+            s_recover_stage = 3;
             ESP_LOGW(TAG, "still no status frame after %d ms — reconnecting",
                      (int)quiet_ms);
             restart_connection();
@@ -641,11 +722,17 @@ static void start_subscribe(uint16_t conn)
     discover_cccd(conn);
 }
 
-static bool chr_is_jk(const struct ble_gatt_chr *chr)
-{
-    return chr->uuid.u.type == BLE_UUID_TYPE_16 &&
-           ble_uuid_u16(&chr->uuid.u) == BMS_CHR_UUID16;
-}
+/* Every characteristic of the 0xFFE0 service, remembered until the walk ends so
+ * the pair can be chosen with a preference order instead of "first seen". */
+#define MAX_CHR_CANDIDATES 10
+typedef struct {
+    uint16_t val;
+    uint16_t uuid16;
+    uint8_t  props;
+} chr_candidate_t;
+
+static chr_candidate_t s_chrs[MAX_CHR_CANDIDATES];
+static int s_n_chrs;
 
 static unsigned chr_uuid16(const struct ble_gatt_chr *chr)
 {
@@ -654,46 +741,76 @@ static unsigned chr_uuid16(const struct ble_gatt_chr *chr)
                : 0;
 }
 
+/* Pick the pair used for requests and notifications.
+ *
+ * 0xFFE1 is the frame port, but not every module puts both directions there:
+ *
+ *   old module  0xFFE2 write-only @0x10, 0xFFE1 write+notify @0x12
+ *   new module  0xFFE1 write @0x03,     0xFFE1 notify @0x05
+ *
+ * so the rule is "prefer 0xFFE1, but never insist": if a module serves the
+ * notifications (or the writes) from another characteristic in the same
+ * service, use that one instead of ending up with no channel at all. */
+static void select_characteristics(void)
+{
+    const chr_candidate_t *n = NULL, *w = NULL;
+    for (int i = 0; i < s_n_chrs; i++) {
+        const chr_candidate_t *c = &s_chrs[i];
+        if ((c->props & (BLE_GATT_CHR_PROP_NOTIFY | BLE_GATT_CHR_PROP_INDICATE)) &&
+            (!n || (c->uuid16 == BMS_CHR_UUID16 && n->uuid16 != BMS_CHR_UUID16))) {
+            n = c;
+        }
+        if ((c->props & (BLE_GATT_CHR_PROP_WRITE |
+                         BLE_GATT_CHR_PROP_WRITE_NO_RSP)) &&
+            (!w || (c->uuid16 == BMS_CHR_UUID16 && w->uuid16 != BMS_CHR_UUID16))) {
+            w = c;
+        }
+    }
+
+    s_notify_val = n ? n->val : 0;
+    s_notify_props = n ? n->props : 0;
+    s_write_val = w ? w->val : 0;
+    /* Requests go out as a Write Command when the characteristic allows it:
+     * that is what the phone app and esphome-jk-bms do, and it cannot stall the
+     * ATT server of a module that never answers a Write Request. */
+    s_write_no_rsp = w ? (w->props & BLE_GATT_CHR_PROP_WRITE_NO_RSP) != 0 : false;
+
+    if (s_write_val == 0 && s_notify_val != 0 &&
+        (s_notify_props & (BLE_GATT_CHR_PROP_WRITE |
+                           BLE_GATT_CHR_PROP_WRITE_NO_RSP))) {
+        /* Single bidirectional characteristic. */
+        s_write_val = s_notify_val;
+        s_write_no_rsp = (s_notify_props & BLE_GATT_CHR_PROP_WRITE_NO_RSP) != 0;
+    }
+
+    if (s_notify_val != 0) {
+        ESP_LOGI(TAG, "notify handle 0x%04X (uuid=0x%04X props=0x%02X)",
+                 (unsigned)s_notify_val, (unsigned)(n->uuid16),
+                 (unsigned)s_notify_props);
+    }
+    if (s_write_val != 0) {
+        ESP_LOGI(TAG, "write handle 0x%04X (uuid=0x%04X %s)",
+                 (unsigned)s_write_val, w ? (unsigned)w->uuid16 : 0,
+                 s_write_no_rsp ? "no response" : "with response");
+    }
+}
+
 static int on_chr(uint16_t conn, const struct ble_gatt_error *err,
                   const struct ble_gatt_chr *chr, void *arg)
 {
     (void)arg;
     if (err->status == 0 && chr) {
+        unsigned uuid = chr_uuid16(chr);
         ESP_LOGI(TAG, "chr handle 0x%04X uuid=0x%04X props=0x%02X",
-                 (unsigned)chr->val_handle, chr_uuid16(chr),
-                 (unsigned)chr->properties);
-        /* Only 0xFFE1 speaks the frame protocol. Some modules (C8:47:8C:…
-         * BD6A20S15P) also expose a write-only 0xFFE2 inside the same 0xFFE0
-         * service, listed *before* 0xFFE1; "first writable characteristic"
-         * therefore picked 0xFFE2 and every request vanished while the UI
-         * happily said Connected. */
-        if (!chr_is_jk(chr)) {
-            ESP_LOGI(TAG, "  skip: not 0x%04X", BMS_CHR_UUID16);
-            return 0;
-        }
-        if ((chr->properties & (BLE_GATT_CHR_PROP_NOTIFY |
-                                BLE_GATT_CHR_PROP_INDICATE)) && s_notify_val == 0) {
-            s_notify_val = chr->val_handle;
-            s_notify_props = chr->properties;
-            ESP_LOGI(TAG, "notify handle 0x%04X (props 0x%02X)",
-                     (unsigned)s_notify_val, (unsigned)chr->properties);
-        }
-        if ((chr->properties & (BLE_GATT_CHR_PROP_WRITE |
-                                BLE_GATT_CHR_PROP_WRITE_NO_RSP)) && s_write_val == 0) {
-            s_write_val = chr->val_handle;
-            s_write_no_rsp = (chr->properties & BLE_GATT_CHR_PROP_WRITE) == 0;
-            ESP_LOGI(TAG, "write handle 0x%04X (%s)",
-                     (unsigned)s_write_val,
-                     s_write_no_rsp ? "no response" : "with response");
+                 (unsigned)chr->val_handle, uuid, (unsigned)chr->properties);
+        if (s_n_chrs < MAX_CHR_CANDIDATES) {
+            s_chrs[s_n_chrs].val = chr->val_handle;
+            s_chrs[s_n_chrs].uuid16 = (uint16_t)uuid;
+            s_chrs[s_n_chrs].props = chr->properties;
+            s_n_chrs++;
         }
     } else if (err->status == BLE_HS_EDONE) {
-        if (s_write_val == 0 && s_notify_val != 0) {
-            /* Single bidirectional characteristic. */
-            s_write_val = s_notify_val;
-            s_write_no_rsp = false;
-            ESP_LOGI(TAG, "write handle 0x%04X (shared with notify)",
-                     (unsigned)s_write_val);
-        }
+        select_characteristics();
         start_subscribe(conn);
     }
     return 0;
@@ -722,11 +839,13 @@ static void start_discovery(uint16_t conn)
     s_write_val = 0;
     s_write_no_rsp = false;
     s_notify_props = 0;
+    s_n_chrs = 0;
     s_cccd_handle = 0;
     s_cccd_src = CCCD_SRC_NONE;
     s_dsc_done = false;
     s_recover_stage = 0;
     s_since_sub_frame = false;
+    s_warned_foreign_handle = false;
     ESP_LOGI(TAG, "discovering JK-BMS service on conn=%u", (unsigned)conn);
     ble_gattc_disc_svc_by_uuid(conn, BMS_SVC_UUID, on_svc, NULL);
 }
@@ -837,23 +956,30 @@ static int bms_gap_event(struct ble_gap_event *event, void *arg)
         arm_connect();
         return 0;
 
-    case BLE_GAP_EVENT_NOTIFY_RX:
-        if (s_notify_val != 0 &&
-            event->notify_rx.attr_handle == s_notify_val) {
-            uint8_t buf[128];
-            uint16_t total = OS_MBUF_PKTLEN(event->notify_rx.om);
-            uint16_t off = 0;
-            while (off < total) {
-                uint16_t n = total - off;
-                if (n > sizeof(buf)) n = sizeof(buf);
-                if (os_mbuf_copydata(event->notify_rx.om, off, n, buf) != 0) {
-                    break;
-                }
-                assemble_and_parse(buf, n);
-                off = (uint16_t)(off + n);
+    case BLE_GAP_EVENT_NOTIFY_RX: {
+        /* Decode whatever arrives, not only the subscribed handle: a module
+         * that notifies from another handle would otherwise look dead. */
+        uint16_t h = event->notify_rx.attr_handle;
+        if (h != s_notify_val && !s_warned_foreign_handle) {
+            s_warned_foreign_handle = true;
+            ESP_LOGW(TAG, "notification on 0x%04X (subscribed 0x%04X) — decoding it too",
+                     (unsigned)h, (unsigned)s_notify_val);
+        }
+        uint8_t buf[128];
+        uint16_t total = OS_MBUF_PKTLEN(event->notify_rx.om);
+        uint16_t off = 0;
+        while (off < total) {
+            uint16_t n = total - off;
+            if (n > sizeof(buf)) n = sizeof(buf);
+            if (os_mbuf_copydata(event->notify_rx.om, off, n, buf) != 0) {
+                break;
             }
+            if (off == 0) log_first_payload("first notification", buf, n);
+            assemble_and_parse(buf, n);
+            off = (uint16_t)(off + n);
         }
         return 0;
+    }
 
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "MTU %u on conn=%u",
