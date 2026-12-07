@@ -1,9 +1,54 @@
-# Firmware 1.3.58 / Android app 0.3.71
+# Firmware 1.3.59 / Android app 0.3.72
 
-ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 135, compile SDK 36.
+ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 137, compile SDK 36.
 The APK carries all four P4 OTA images: `waveshare`, `waveshare-rev3`,
 `jc4880` and `jc4880-rev3`. S3 remains paused and is not included in this
 release or the app bundle.
+
+## Changes in 1.3.59
+
+### JK-BMS: the "connected but no data" hunt, second pass
+
+1.3.58 selected the characteristics by UUID, which matches the two documented
+module layouts, but a JK-BD6A20S15P still reported no data. Comparing against
+the reference implementation (`syssi/esphome-jk-bms`, including its captures of
+the newer modules) showed what else was missing — and that a frame which
+arrives but cannot be decoded was completely invisible in our log.
+
+- **"Prefer 0xFFE1, never insist":** the notify channel may live on another
+  characteristic of service 0xFFE0; insisting on 0xFFE1 for both directions
+  could leave no channel at all. Requests still prefer the 0xFFE1 write
+  instance, so the 0xFFE2 decoy stays ignored.
+- **Write Command instead of Write Request**, like the phone app and esphome;
+  a module that never answers a Write Request can otherwise stall the ATT
+  server while the link still looks healthy.
+- **320-byte replies** (the 300-byte frame with the 20-byte
+  `AA 55 90 EB C8 <status> <cmd>` acknowledgement appended) are consumed and
+  the tail dropped explicitly.
+- **Visible rejections:** `BMS rejected command 0x96 (ack status 0x02)`.
+- **Visible drops:** `cell-info frame dropped: <reason>` (rate-limited) plus the
+  first raw notification in hex — the failure mode that used to look like a
+  dead link is now one line in the log.
+- **Generation in the log:** `BMS model: JK-BD6A20S15P (sw 15.32)`; JK02
+  software 11.x and newer uses the 32-cell layout regardless of the hardware
+  string.
+- **Notifications from any handle** are decoded, with a warning when it is not
+  the subscribed one.
+- **Escalating watchdog:** CCCD re-discovery -> full service re-discovery ->
+  reconnect, so a wrong write handle heals without a reboot.
+- `tools/jkbms/jk_gatt_dump.py`: `--listen SECONDS` dumps raw notifications per
+  characteristic (with frame validity) after one 0x96, `--no-write` dumps only
+  the GATT tree; `pick_characteristics()` follows the same preference rules.
+
+### Android app: idle power
+
+- Album art is not re-encoded and re-sent when the bitmap has not changed
+  (`albumArtUnchanged` over the EventChannel); the position ticker runs only
+  while playing.
+- A stationary navigation view is repeated as a 5 s keepalive instead of twice
+  a second; the BLE hello retry backs off 5 s -> 15 s -> 30 s.
+- GNSS is kept in the background only during active guidance; a head-unit
+  route request turns it on demand.
 
 ## Changes in 1.3.58
 

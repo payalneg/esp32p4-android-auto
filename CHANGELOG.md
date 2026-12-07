@@ -9,6 +9,47 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
+## 1.3.59 — 2026-12-07 (Android app 0.3.72+137)
+
+### JK-BMS: still "no data" on some packs — second pass, and the log now says why
+
+1.3.58 picked the characteristics by UUID, which is right for the two module
+layouts documented in `tools/jkbms/README.md`, but a report came back from a
+JK-BD6A20S15P that still showed no data. Tracing the reference implementation
+(`syssi/esphome-jk-bms`, including its captures of the newer modules) showed
+several differences worth adopting, and — more importantly — that a frame which
+arrives but cannot be decoded was completely invisible in our log.
+
+- **"Prefer 0xFFE1, never insist".** The notify channel may live on another
+  characteristic of the same service; insisting on 0xFFE1 for both directions
+  could leave no channel at all. Requests still prefer the 0xFFE1 write
+  instance, so the 0xFFE2 decoy stays ignored.
+- **Write Command instead of Write Request.** Requests now go out as a Write
+  Command when the characteristic allows it, like the phone app and esphome.
+  A module that never answers a Write Request can otherwise stall the ATT
+  server while the link still looks healthy.
+- **320-byte replies.** The BMS acknowledges every command with a 20-byte
+  `AA 55 90 EB C8 <status> <cmd>` frame and sometimes appends it to the reply,
+  so one notification is 300 + 20 bytes. The frame is consumed and the tail
+  dropped (this worked before, but is now explicit and logged).
+- **Visible rejections.** A non-OK acknowledgement now logs
+  `BMS rejected command 0x96 (ack status 0x02)` instead of vanishing.
+- **Visible drops.** `cell-info frame dropped: <reason> (v1 / v2)`
+  (rate-limited) and the first raw notification
+  (`first notification: N bytes, starts 55 AA EB 90 ...`) — the failure mode
+  that looked like a dead link is now one line in the log.
+- **Generation in the log.** `BMS model: JK-BD6A20S15P (sw 15.32)`; JK02
+  software 11.x and newer uses the 32-cell layout regardless of the hardware
+  string.
+- **Notifications from any handle** are decoded (with a warning), so a module
+  that notifies from a different handle is not silently ignored.
+- **Escalating watchdog:** CCCD re-discovery → full service re-discovery →
+  reconnect, so a wrong write handle heals without a reboot.
+- `tools/jkbms/jk_gatt_dump.py`: new `--listen SECONDS` dumps raw
+  notifications per characteristic (with frame validity) after one 0x96, and
+  `--no-write` dumps only the GATT tree. `pick_characteristics()` follows the
+  same preference rules, with a test for the "notify on another UUID" variant.
+
 ## 1.3.58 — 2026-12-06 (Android app 0.3.71+135)
 
 ### JK-BMS: "Connected" with no data on the old BLE module
