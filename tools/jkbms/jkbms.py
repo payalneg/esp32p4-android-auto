@@ -237,7 +237,10 @@ def _layout_score(
 
     avg = _u16(data, avg_off)
     delta = _u16(data, delta_off)
-    if not (1000 <= avg <= 5000) or delta > 250:
+    # A pack can be out of balance well past 250 mV: a JK-BD6A20S15P
+    # (fw 20.25) reported 289 mV and the old bound threw away every frame.
+    # The mask/average checks below already identify the layout.
+    if not (1000 <= avg <= 5000) or delta > 2000:
         return None
 
     cells = [_u16(data, 6 + 2 * i) for i in range(cell_slots)]
@@ -251,6 +254,22 @@ def _layout_score(
     if abs((max(live) - min(live)) - delta) > 20:
         return None
     return abs(avg - mean)
+
+
+def _layout_count_matches(data: bytes, cell_slots: int, mask_off: int) -> bool:
+    """Does this layout's enabled-cell bitmask agree with the populated slots?
+
+    Used when both summary blocks are unusable.  Ignoring the summary block is
+    the point: a 20S pack in the 32S frame has an empty 24S block, and its
+    real 32S mask (20 bits) still matches its 20 live cells.
+    """
+    count = _popcount32(_u32(data, mask_off))
+    if not (1 <= count <= cell_slots):
+        return False
+    live = sum(
+        1 for i in range(cell_slots) if 1000 <= _u16(data, 6 + 2 * i) <= 5000
+    )
+    return live == count
 
 
 def detect_variant(data: bytes, hint: str = "") -> str:
@@ -279,8 +298,14 @@ def detect_variant(data: bytes, hint: str = "") -> str:
     if score24 is not None:
         return "JK02_24S"
 
-    # Fallback for frames whose summary fields are inconsistent: 32S has a
-    # real voltage in cell 28's slot, 24S has the (small) delta there.
+    # Fallback for frames whose summary fields are inconsistent: choose the
+    # layout whose enabled-cell bitmask matches the number of live cells.
+    # The old "cell 28" probe (bytes 60..61) is zero for any 20S pack in a 32S
+    # frame, so it could never pick 32S there.
+    if _layout_count_matches(data, 32, 70) and not _layout_count_matches(data, 24, 54):
+        return "JK02_32S"
+    if _layout_count_matches(data, 24, 54) and not _layout_count_matches(data, 32, 70):
+        return "JK02_24S"
     if _u16(data, 60) > 1000:
         return "JK02_32S"
     return "JK02_24S"

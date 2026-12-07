@@ -127,6 +127,37 @@ class CharacteristicPickTests(unittest.TestCase):
         self.assertIsNone(jkbms.uuid16("6e400001-b5a3-f393-e0a9-e50e24dcca9e"))
 
 
+def _frame_20s_in_32s_layout() -> bytes:
+    """A 20S pack in the 32-cell layout, 289 mV out of balance.
+
+    Numbers from a JK-BD6A20S15P (hw 20H, sw 20.25, 20S/50 Ah) capture: the
+    24S summary block is all zero, the 32S block carries mask 0x000FFFFF,
+    avg 3969 mV and delta 289 mV, and the old 250 mV bound rejected it.
+    """
+    frame = bytearray(300)
+    frame[0:5] = bytes([0x55, 0xAA, 0xEB, 0x90, 0x02])
+    cells = [3790, 4079] + [3973] * 18
+    for i, mv in enumerate(cells):
+        frame[6 + 2 * i : 8 + 2 * i] = mv.to_bytes(2, "little")
+    frame[70:74] = (0x000FFFFF).to_bytes(4, "little")   # 20 enabled cells
+    frame[74:76] = (3969).to_bytes(2, "little")         # average
+    frame[76:78] = (289).to_bytes(2, "little")          # delta
+    frame[144:146] = (295).to_bytes(2, "little", signed=True)   # MOS temp
+    frame[150:154] = (79374).to_bytes(4, "little")      # pack voltage
+    frame[158:162] = (0).to_bytes(4, "little", signed=True)     # current
+    frame[162:164] = (295).to_bytes(2, "little", signed=True)   # T1
+    frame[164:166] = (296).to_bytes(2, "little", signed=True)   # T2
+    frame[173] = 85                                     # SOC
+    frame[174:178] = (42701).to_bytes(4, "little")      # remaining
+    frame[178:182] = (50000).to_bytes(4, "little")      # full
+    frame[182:186] = (101).to_bytes(4, "little")        # cycles
+    frame[190] = 100                                    # SOH
+    frame[198] = 1                                      # charge MOS
+    frame[199] = 1                                      # discharge MOS
+    frame[299] = jkbms.checksum(frame[:299])
+    return bytes(frame)
+
+
 class DecodeTests(unittest.TestCase):
     def test_24s_cell_info(self):
         st = jkbms.parse_cell_info(CELL_INFO_24S)
@@ -208,6 +239,42 @@ class DecodeTests(unittest.TestCase):
         self.assertAlmostEqual(st.cell_delta, 0.002)
         self.assertTrue(st.charging_mos)
         self.assertTrue(st.discharging_mos)
+
+    def test_20s_pack_in_32s_layout_with_289mv_delta(self):
+        """A badly balanced 20S pack must still be recognised as 32S.
+
+        The old delta bound (250 mV) rejected the 32S summary block, the old
+        fallback then read bytes 60..61 (zero here) and picked 24S, so voltage
+        decoded as 0.372 V and every frame was dropped by the firmware.
+        """
+        frame = _frame_20s_in_32s_layout()
+        self.assertTrue(jkbms.frame_is_valid(frame))
+        st = jkbms.parse_cell_info(frame)
+        self.assertEqual(st.variant, "JK02_32S")
+        self.assertAlmostEqual(st.voltage, 79.374)
+        self.assertAlmostEqual(st.current, 0.0)
+        self.assertAlmostEqual(st.soc, 85)
+        self.assertAlmostEqual(st.remaining_ah, 42.701)
+        self.assertAlmostEqual(st.full_ah, 50.0)
+        self.assertEqual(st.cycles, 101)
+        self.assertEqual(st.soh, 100)
+        self.assertAlmostEqual(st.temp1, 29.5)
+        self.assertAlmostEqual(st.temp2, 29.6)
+        self.assertAlmostEqual(st.temp_mos, 29.5)
+        self.assertEqual(len(st.cells), 32)
+        self.assertEqual(sum(1 for v in st.cells if v > 0), 20)
+        self.assertAlmostEqual(st.cell_min, 3.790)
+        self.assertAlmostEqual(st.cell_max, 4.079)
+        self.assertAlmostEqual(st.cell_delta, 0.289)
+        self.assertTrue(st.charging_mos)
+        self.assertTrue(st.discharging_mos)
+
+    def test_layout_fallback_uses_cell_count(self):
+        """When both summary blocks are unusable, the bitmask decides."""
+        frame = bytearray(_frame_20s_in_32s_layout())
+        frame[74:76] = (0).to_bytes(2, "little")   # avg -> 0 breaks the 32S score
+        frame[299] = jkbms.checksum(frame[:299])
+        self.assertEqual(jkbms.detect_variant(bytes(frame)), "JK02_32S")
 
     def test_device_info(self):
         info = jkbms.parse_device_info(DEVICE_INFO)

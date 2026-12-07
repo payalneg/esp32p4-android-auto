@@ -166,7 +166,11 @@ static bool layout_matches(const uint8_t *d, int cells, int mask_off,
 
     int avg = rd_u16(d, avg_off);
     int delta = rd_u16(d, delta_off);
-    if (avg < 1000 || avg > 5000 || delta > 250) return false;
+    /* A pack can be badly out of balance: 289 mV on a JK-BD6A20S15P (fw
+     * 20.25) was enough to fail the old 250 mV bound and throw away every
+     * frame.  The mask/mean/delta cross-checks below already pin the layout
+     * down, so only reject absurd values here. */
+    if (avg < 1000 || avg > 5000 || delta > 2000) return false;
 
     int live = 0, sum = 0, vmin = 10000, vmax = 0;
     for (int i = 0; i < cells; i++) {
@@ -186,6 +190,21 @@ static bool layout_matches(const uint8_t *d, int cells, int mask_off,
 
     *score = iabs(avg - mean);
     return true;
+}
+
+/* Does this layout's enabled-cell bitmask agree with the populated cell slots,
+ * ignoring the summary block?  This is the fallback when both summary blocks
+ * are unusable. */
+static bool layout_count_matches(const uint8_t *d, int cells, int mask_off)
+{
+    int count = __builtin_popcount(rd_u32(d, mask_off));
+    if (count < 1 || count > cells) return false;
+    int live = 0;
+    for (int i = 0; i < cells; i++) {
+        int v = rd_u16(d, 6 + i * 2);
+        if (v >= 1000 && v <= 5000) live++;
+    }
+    return live == count;
 }
 
 /* ---- diagnostics ---- */
@@ -323,8 +342,19 @@ static void parse_cell_info(const uint8_t *d, int len)
     } else if (m24) {
         is32 = false;
     } else {
-        /* Inconsistent summary fields: fall back to the old heuristic. */
-        is32 = rd_u16(d, 60) > 1000;
+        /* Both summary blocks failed: pick the layout whose enabled-cell
+         * bitmask matches the number of live cells.  The old cell-28 probe
+         * reads d[60..61], which is zero for *any* 20S pack in a 32S frame,
+         * so it could never choose 32S there. */
+        bool c24 = layout_count_matches(d, 24, 54);
+        bool c32 = layout_count_matches(d, 32, 70);
+        if (c32 && !c24) {
+            is32 = true;
+        } else if (c24 && !c32) {
+            is32 = false;
+        } else {
+            is32 = rd_u16(d, 60) > 1000;
+        }
     }
     int off = is32 ? 16 : 0;      /* byte offset from the 24S layout */
     int cells = is32 ? 32 : 24;
