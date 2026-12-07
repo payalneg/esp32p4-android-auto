@@ -58,7 +58,7 @@ class ForegroundBridge {
     FlutterForegroundTask.init(
       androidNotificationOptions: AndroidNotificationOptions(
         channelId: 'vesc.display.lite.link',
-        channelName: 'VESC Display Lite link',
+        channelName: 'VESC Display Settings link',
         channelDescription: 'Keeps the head-unit link alive',
         // LOW: a silent status pill, not a heads-up alert.
         channelImportance: NotificationChannelImportance.LOW,
@@ -90,7 +90,7 @@ class ForegroundBridge {
     // connection + pump (see ble_host.dart).
     final started = await FlutterForegroundTask.startService(
       serviceId: 7242,
-      notificationTitle: 'VESC Display Lite — disconnected',
+      notificationTitle: 'VESC Display Settings — disconnected',
       notificationText: 'Waiting for head unit…',
       callback: startBleTask,
     );
@@ -117,8 +117,8 @@ class ForegroundBridge {
     await FlutterForegroundTask.updateService(
       notificationTitle:
           connected
-              ? 'VESC Display Lite — connected'
-              : 'VESC Display Lite — disconnected',
+              ? 'VESC Display Settings — connected'
+              : 'VESC Display Settings — disconnected',
       notificationText: subtitle.isNotEmpty
           ? subtitle
           : (connected ? 'Linked to head unit' : 'Waiting for head unit…'),

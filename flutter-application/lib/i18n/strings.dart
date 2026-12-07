@@ -13,7 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _en = <String, String>{
-  'app.title': 'VESC Display Lite',
+  'app.title': 'VESC Display Settings',
 
   'home.status.connected': 'Connected',
   'home.status.disconnected': 'Not connected',
@@ -653,7 +653,7 @@ const _en = <String, String>{
 };
 
 const _ru = <String, String>{
-  'app.title': 'VESC Display Lite',
+  'app.title': 'VESC Display Settings',
 
   'home.status.connected': 'Подключено',
   'home.status.disconnected': 'Не подключено',

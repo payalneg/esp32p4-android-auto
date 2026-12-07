@@ -39,7 +39,7 @@ android {
         // Ships alongside VESC Display Navigator (com.vescdisplay.navigator),
         // so the two can be installed on the same phone.
         applicationId = "com.vescdisplay.lite"
-        manifestPlaceholders["appLabel"] = "VESC Display Lite"
+        manifestPlaceholders["appLabel"] = "VESC Display Settings"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         // 24, not Flutter's default 21: the vendored usb_serial plugin (USB
