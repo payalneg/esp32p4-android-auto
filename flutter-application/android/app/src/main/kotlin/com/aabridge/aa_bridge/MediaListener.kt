@@ -36,12 +36,18 @@ object MediaListener {
     // empty push when a real session ends, so the head unit clears
     // itself — that's why we don't drop empties unconditionally.
     private var lastWasEmpty = false
+    // Cache key for the last album-art bitmap sent over the EventChannel so
+    // the 1 Hz playback ticker never re-encodes or re-ships an unchanged cover.
+    private var lastArtKey: String? = null
+    private var lastArtSent = false
 
     fun streamHandler(ctx: Context): EventChannel.StreamHandler =
         object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 sink = events
                 lastWasEmpty = false
+                lastArtKey = null
+                lastArtSent = false
                 if (linkConnected) attach(ctx)
             }
             override fun onCancel(arguments: Any?) {
@@ -113,12 +119,15 @@ object MediaListener {
         }
         sessionsListener = listener
         msm.addOnActiveSessionsChangedListener(listener, cn)
-        startTicker()
+        lastArtKey = null
+        lastArtSent = false
         pushSnapshot()
     }
 
     private fun detach() {
         attached = false
+        lastArtKey = null
+        lastArtSent = false
         sessionsListener?.let { listener ->
             try {
                 sessionManager?.removeOnActiveSessionsChangedListener(listener)
@@ -136,12 +145,14 @@ object MediaListener {
         override fun onSessionDestroyed() = pushSnapshot()
     }
 
-    private fun startTicker() {
-        stopTicker()
+    private fun ensureTicker() {
+        if (ticker != null) return
         ticker = object : Runnable {
             override fun run() {
                 pushSnapshot()
-                main.postDelayed(this, 1000)
+                if (ticker != null) {
+                    main.postDelayed(this, 1000)
+                }
             }
         }.also { main.postDelayed(it, 1000) }
     }
@@ -155,6 +166,9 @@ object MediaListener {
         val s = sink ?: return
         val c = activeController()
         if (c == null) {
+            stopTicker()
+            lastArtKey = null
+            lastArtSent = false
             // Push exactly one empty snapshot per "no session" transition.
             // Subsequent ticker runs while nothing's playing stay silent
             // so they don't clobber data fed in via the test panel /
@@ -175,12 +189,30 @@ object MediaListener {
         val pos = ps?.position ?: 0L
         val playing = ps?.state == PlaybackState.STATE_PLAYING
         val srcPkg = c.packageName
-        // Album art only when the source changed or art changed, to keep
-        // the snapshot ticker cheap.
-        val art = bitmapToPng(
-            md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-        )
+
+        // Only run the 1 Hz position ticker while actually playing. When paused
+        // or stopped, MediaController.Callback notifies us immediately on any
+        // state, seek, or track change.
+        if (playing) {
+            ensureTicker()
+        } else {
+            stopTicker()
+        }
+
+        // Album art only when the bitmap actually changed, to keep the
+        // snapshot ticker cheap (avoiding 1 Hz JPEG compression + EventChannel
+        // transfer + Dart hashing).
+        val bmp = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        val artKey = bmp?.let { "${it.generationId}:${it.width}x${it.height}" }
+        val artUnchanged = lastArtSent && artKey == lastArtKey && srcPkg == lastSourcePackage
+        val art: ByteArray? = if (artUnchanged) {
+            null
+        } else {
+            lastArtKey = artKey
+            lastArtSent = true
+            bitmapToPng(bmp)
+        }
         lastSourcePackage = srcPkg
         s.success(mapOf(
             "title" to title,
@@ -191,6 +223,7 @@ object MediaListener {
             "isPlaying" to playing,
             "sourceApp" to srcPkg,
             "albumArt" to art,
+            "albumArtUnchanged" to artUnchanged,
         ))
     }
 

@@ -429,7 +429,7 @@ class _NavigatorScreenState extends State<NavigatorScreen>
           SnackBar(content: Text(t(context, 'nav.data.missing'))));
       return;
     }
-    if (await _ensureGps()) await _awaitFix(const Duration(seconds: 3));
+    if (await _ensureGps(force: true)) await _awaitFix(const Duration(seconds: 3));
     if (!mounted) return;
     await _controller.routeTo(at);
     if (_controller.hasRoute) await _startNavigation();
@@ -722,7 +722,7 @@ class _NavigatorScreenState extends State<NavigatorScreen>
     if (link.intent != LinkIntent.show) {
       // A route needs a start. Bring the position up first — the cached fix
       // lands within the frame — instead of asking the rider to tap one.
-      if (await _ensureGps()) await _awaitFix(const Duration(seconds: 3));
+      if (await _ensureGps(force: true)) await _awaitFix(const Duration(seconds: 3));
       if (!mounted) return;
     }
     switch (link.intent) {
@@ -1583,17 +1583,14 @@ class _NavigatorScreenState extends State<NavigatorScreen>
   /// holding the GNSS receiver at its best accuracy for as long as the screen
   /// stayed on the stack — hours after the ride, and from the moment the app
   /// was opened whether or not anything was connected.
-  /// A connected head unit counts whatever it happens to be showing this
-  /// second. It has no position of its own, the rider can send it to the map
-  /// or start a route from its own screen at any moment, and the phone in the
-  /// pocket is the only thing that can answer — so asking whether its map is
-  /// visible right now is asking the wrong question. That narrower test is
-  /// what stopped the guidance: the receiver was let go while the head unit
-  /// sat on the dashboard, and a route started from there then never got a
-  /// fix.
-  bool get _fixesNeededInBackground =>
-      _controller.navigating ||
-      BleProxy.instance.currentState == BleConnState.connected;
+  /// Whether the UI isolate should keep the GNSS receiver running while
+  /// hidden: only during active turn-by-turn guidance. When not navigating,
+  /// [NavBackground] in the service isolate owns GPS whenever the head unit's
+  /// map is actually visible, and a head-unit route request starts GPS on
+  /// demand via `_ensureGps(force: true)`. Keeping GNSS on at
+  /// `LocationAccuracy.best` for the entire BLE connection while the head unit
+  /// sits on the dashboard burns battery for nothing.
+  bool get _fixesNeededInBackground => _controller.navigating;
 
   bool _appHidden = false;
 
@@ -1676,7 +1673,7 @@ class _NavigatorScreenState extends State<NavigatorScreen>
 
   /// Starts the GPS feed if it is not running. False — with the remedy on a
   /// snackbar — when it cannot.
-  Future<bool> _ensureGps() async {
+  Future<bool> _ensureGps({bool force = false}) async {
     if (_controller.gpsActive) return true;
     final status = await _location.ensurePermission();
     if (!mounted) return false;
@@ -1699,7 +1696,7 @@ class _NavigatorScreenState extends State<NavigatorScreen>
     // request for the next connection/foreground, but do not start GNSS in
     // the background when there is neither a ride nor a head unit.
     _gpsWanted = true;
-    if (_appHidden && !_fixesNeededInBackground) return false;
+    if (_appHidden && !force && !_fixesNeededInBackground) return false;
     _controller.attachFixes(_location.fixes());
     // Only say "waiting" if there is actually a wait: a cached position
     // normally lands within the frame.

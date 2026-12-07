@@ -360,8 +360,10 @@ void main() {
       expect(link.views.length, 1);
       expect(link.tiles.length, 2);
 
-      // Once the period has passed, the position goes out again.
+      // Once the period has passed and the rider moved, the position goes out
+      // again; while stationary, keepalives wait for kViewKeepalivePeriod.
       clock = clock.add(kViewPeriod);
+      feed.setPosition(LatLon(_krakow.lat + 0.0001, _krakow.lon));
       await seed(TileId(fine.z, fine.x + 1, fine.y));
       await feed.tick();
       expect(link.views.length, 2);

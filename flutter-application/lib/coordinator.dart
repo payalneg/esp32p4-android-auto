@@ -37,6 +37,7 @@ class Coordinator {
   final Map<int, Uint8List> _notifIconByHash = {};
   static const int _notifIconCap = 24;
   int _lastAlbumArtHash = 0;
+  Uint8List? _lastAlbumArtBytes;
   MediaSnapshot? _lastMedia;
 
   StreamSubscription? _stateSub;
@@ -158,13 +159,19 @@ class Coordinator {
     _mediaSending = true;
     try {
       int artHash = 0;
-      if (m.albumArtPng != null && m.albumArtPng!.isNotEmpty) {
+      if (m.albumArtUnchanged) {
+        artHash = _lastAlbumArtHash;
+      } else if (m.albumArtPng != null && m.albumArtPng!.isNotEmpty) {
+        _lastAlbumArtBytes = m.albumArtPng;
         artHash = fnv1a32(m.albumArtPng!);
         if (artHash != _lastAlbumArtHash && !_pushedHashes.contains(artHash)) {
           await _ble.sendAlbumArt(IconMsg(hash: artHash, png: m.albumArtPng!));
           _pushedHashes.add(artHash);
         }
         _lastAlbumArtHash = artHash;
+      } else {
+        _lastAlbumArtHash = 0;
+        _lastAlbumArtBytes = null;
       }
       await _ble.sendMedia(MediaMsg(
         title: m.title,
@@ -237,7 +244,7 @@ class Coordinator {
     // the tick that follows reconcile.
     _pushedHashes.remove(hash);
     _lastAlbumArtHash = 0;
-    final art = _lastMedia?.albumArtPng;
+    final art = _lastAlbumArtBytes ?? _lastMedia?.albumArtPng;
     if (art == null || art.isEmpty) return;
     final h = fnv1a32(art);
     await _ble.sendAlbumArt(IconMsg(hash: h, png: art));

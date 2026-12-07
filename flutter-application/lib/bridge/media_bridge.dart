@@ -11,6 +11,7 @@ class MediaSnapshot {
   final bool isPlaying;
   final String sourceApp;
   final Uint8List? albumArtPng;
+  final bool albumArtUnchanged;
 
   MediaSnapshot({
     required this.title,
@@ -21,6 +22,7 @@ class MediaSnapshot {
     required this.isPlaying,
     required this.sourceApp,
     required this.albumArtPng,
+    this.albumArtUnchanged = false,
   });
 
   factory MediaSnapshot.fromMap(Map m) => MediaSnapshot(
@@ -32,6 +34,7 @@ class MediaSnapshot {
         isPlaying: m['isPlaying'] as bool? ?? false,
         sourceApp: m['sourceApp'] as String? ?? '',
         albumArtPng: m['albumArt'] as Uint8List?,
+        albumArtUnchanged: m['albumArtUnchanged'] as bool? ?? false,
       );
 }
 

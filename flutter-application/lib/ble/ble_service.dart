@@ -971,25 +971,31 @@ class BleService {
     }
   }
 
-  /// Greet the head unit again every few seconds until it answers with its
-  /// screen state, which is what tells the app the channel really works.
+  /// Greet the head unit again until it answers with its screen state, which
+  /// is what tells the app the channel really works. Back off from 5 s to 30 s
+  /// so a head unit sitting on the dashboard does not wake the BLE radio every
+  /// five seconds for the whole ride.
   void _armHelloRetry() {
     if (_helloRetry?.isActive ?? false) return;
     _helloRetry?.cancel();
-    _helloRetry = Timer.periodic(const Duration(seconds: 5), (t) {
-      final nav = _nav;
-      if (nav == null || _state != BleConnState.connected) {
-        t.cancel();
+    var attempt = 0;
+    void schedule() {
+      final delay = switch (attempt) {
+        0 => const Duration(seconds: 5),
+        1 => const Duration(seconds: 15),
+        _ => const Duration(seconds: 30),
+      };
+      _helloRetry = Timer(delay, () {
         _helloRetry = null;
-        return;
-      }
-      if (nav.state.visible) {
-        t.cancel();          // the panel is ours; it will tell us if it stops
-        _helloRetry = null;
-        return;
-      }
-      unawaited(nav.hello().catchError((_) {}));
-    });
+        final nav = _nav;
+        if (nav == null || _state != BleConnState.connected) return;
+        if (nav.state.visible) return; // the panel is ours; it will tell us if it stops
+        attempt++;
+        unawaited(nav.hello().catchError((_) {}));
+        schedule();
+      });
+    }
+    schedule();
   }
 
   Future<void> _stopNavStream() async {

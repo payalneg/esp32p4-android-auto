@@ -23,10 +23,15 @@ import 'tile_math.dart';
 const int kHeadUnitW = 800;
 const int kHeadUnitH = 480;
 
-/// How often the rider's position goes out. The head unit redraws on each one,
-/// so this is the map's frame rate; twice a second looks alive without costing
-/// anything worth measuring (13 bytes a time).
+/// How often the rider's position goes out while moving. The head unit redraws
+/// on each one, so this is the map's frame rate; twice a second looks alive
+/// without costing anything worth measuring (13 bytes a time).
 const Duration kViewPeriod = Duration(milliseconds: 500);
+
+/// When the rider is stationary (position, zoom, heading and speed unchanged),
+/// send a keepalive view much less often to avoid waking the BLE radio twice a
+/// second while parked.
+const Duration kViewKeepalivePeriod = Duration(seconds: 5);
 
 /// Check the view deadline independently of tile downloads and ACK waits.
 const Duration kViewPollPeriod = Duration(milliseconds: 100);
@@ -379,6 +384,7 @@ class HeadUnitFeed {
     _viewTimer = null;
     await _viewInFlight;
     _lastViewAt = null;
+    _lastSentView = null;
     _speedMs = 0;
     _publish();
   }
@@ -430,10 +436,25 @@ class HeadUnitFeed {
     return _idle ? kIdlePeriod : _untilNextView();
   }
 
+  ({double lat, double lon, int zoom, int heading, double speedMs})? _lastSentView;
+
+  ({double lat, double lon, int zoom, int heading, double speedMs}) _currentViewSnapshot() {
+    final at = _where!;
+    return (
+      lat: at.lat,
+      lon: at.lon,
+      zoom: _zoom,
+      heading: (_headingDeg ?? 0).round() % 360,
+      speedMs: _speedMs,
+    );
+  }
+
   Duration _untilNextView() {
     final last = _lastViewAt;
     if (last == null) return Duration.zero;
-    final due = kViewPeriod - _now().difference(last);
+    final unchanged = _where != null && _lastSentView == _currentViewSnapshot();
+    final period = unchanged ? kViewKeepalivePeriod : kViewPeriod;
+    final due = period - _now().difference(last);
     return due > Duration.zero ? due : Duration.zero;
   }
 
@@ -451,18 +472,19 @@ class HeadUnitFeed {
   }
 
   Future<void> _sendCurrentView() async {
-    final at = _where!;
+    final snap = _currentViewSnapshot();
     final started = _now();
     try {
       await _link.sendView(
-        at.lat,
-        at.lon,
-        _zoom,
-        (_headingDeg ?? 0).round() % 360,
-        speedMs: _speedMs,
+        snap.lat,
+        snap.lon,
+        snap.zoom,
+        snap.heading,
+        speedMs: snap.speedMs,
       );
       // Start-to-start cadence: BLE write time is part of the interval.
       _lastViewAt = started;
+      _lastSentView = snap;
       _viewsSent++;
       _publish();
     } catch (error) {
