@@ -86,7 +86,7 @@ extern "C" {
 #define NAV_VECTOR_MAX_RINGS  4
 #define NAV_VECTOR_MAX_POINTS 256
 #define NAV_VECTOR_MAX_STRINGS 255
-#define NAV_VECTOR_LABELS_MAX 4
+#define NAV_VECTOR_LABELS_MAX 10
 #define NAV_VECTOR_LABEL_NAME 24
 
 /* Local coordinates are allowed well outside the tile, because a feature that
@@ -97,6 +97,7 @@ extern "C" {
 typedef struct {
     uint8_t kind;                    /* NAV_V_LABEL_* */
     uint8_t rank;                    /* 0 = most important */
+    uint8_t angle_flag;              /* 0 = upright; 1..180 = (flag-1) deg CW from East */
     uint16_t x, y;                   /* tile-local pixels, 0..255 */
     char name[NAV_VECTOR_LABEL_NAME];
 } nav_vector_label_t;

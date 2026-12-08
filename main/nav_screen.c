@@ -47,9 +47,10 @@ static lv_obj_t *s_label_layer;
 static lv_obj_t *s_label_obj[NAV_MAP_LABELS_MAX];
 static int16_t   s_label_w[NAV_MAP_LABELS_MAX];
 static int16_t   s_label_h[NAV_MAP_LABELS_MAX];
-/* Last placed position, so the 40 Hz tick only moves what actually moved. */
+/* Last placed position & angle, so the 40 Hz tick only moves what moved. */
 static int16_t   s_label_px[NAV_MAP_LABELS_MAX];
 static int16_t   s_label_py[NAV_MAP_LABELS_MAX];
+static int16_t   s_label_angle[NAV_MAP_LABELS_MAX];
 static lv_obj_t *s_status_box;
 static lv_obj_t *s_status_lbl;
 static lv_obj_t *s_speed_lbl;
@@ -66,7 +67,9 @@ static lv_obj_t *s_turn_unit;
 static lv_obj_t *s_remain_lbl;
 static nav_screen_dest_cb_t s_dest_cb;
 static nav_screen_zoom_cb_t s_zoom_cb;
+static nav_screen_pan_cb_t  s_pan_cb;
 static nav_screen_look_cb_t s_look_cb;
+static int16_t s_drag_dx, s_drag_dy;
 /* Which layout the letters are in; the button beside the field says the
  * other one, because that is what pressing it gets you. */
 static bool s_kb_cyrillic;
@@ -477,7 +480,7 @@ static void zoom_step(int delta)
     int z = (v.valid ? v.zoom : NAV_ZOOM_MAX - 1) + delta;
     if (z < NAV_ZOOM_MIN) z = NAV_ZOOM_MIN;
     if (z > NAV_ZOOM_MAX) z = NAV_ZOOM_MAX;
-    if (s_zoom_cb) s_zoom_cb((uint8_t)z);   /* the phone fetches the level */
+    if (s_zoom_cb) s_zoom_cb((uint8_t)z, (int8_t)delta);
 }
 
 static void zoom_in_cb(lv_event_t *e)  { (void)e; zoom_step(+1); }
@@ -573,12 +576,24 @@ static void map_drag_cb(lv_event_t *e)
     lv_indev_get_vect(indev, &v);
     if (v.x == 0 && v.y == 0) return;
     nav_map_pan(v.x, v.y);
+    s_drag_dx = (int16_t)(s_drag_dx + v.x);
+    s_drag_dy = (int16_t)(s_drag_dy + v.y);
+    if (s_pan_cb && (abs(s_drag_dx) + abs(s_drag_dy) >= 24)) {
+        s_pan_cb(s_drag_dx, s_drag_dy);
+        s_drag_dx = 0;
+        s_drag_dy = 0;
+    }
     if (s_recentre_btn) set_hidden(s_recentre_btn, false);
 }
 
 static void map_released_cb(lv_event_t *e)
 {
     (void)e;
+    if (s_pan_cb && (s_drag_dx != 0 || s_drag_dy != 0)) {
+        s_pan_cb(s_drag_dx, s_drag_dy);
+        s_drag_dx = 0;
+        s_drag_dy = 0;
+    }
     if (!nav_map_is_panned() || !s_look_cb) return;
     int32_t lat_e7 = 0, lon_e7 = 0;
     nav_map_get_centre(&lat_e7, &lon_e7);
@@ -696,51 +711,10 @@ static void show_committed_frame(void)
  * position per label per tick — the text changes only when the ground does. */
 static void refresh_labels(void)
 {
+    /* Labels are now rendered directly onto the map framebuffer with rotated
+     * white-halo glyphs in nav_map_render(), so keep the LVGL overlay hidden. */
     if (!s_label_layer) return;
-    nav_map_label_t labels[NAV_MAP_LABELS_MAX];
-    const int n = nav_map_copy_labels(labels, NAV_MAP_LABELS_MAX);
-    for (int i = 0; i < NAV_MAP_LABELS_MAX; i++) {
-        lv_obj_t *o = s_label_obj[i];
-        if (!o) continue;
-        if (i >= n) {
-            set_hidden(o, true);
-            continue;
-        }
-        const char *text = lv_label_get_text(o);
-        if (!text || strcmp(text, labels[i].name) != 0) {
-            lv_label_set_text(o, labels[i].name);
-            uint32_t colour = 0xFFFFFF;
-            switch (labels[i].kind) {
-                case NAV_V_LABEL_WATER:    colour = 0xBFE6F4; break;
-                case NAV_V_LABEL_PARK:     colour = 0xD8F0C8; break;
-                case NAV_V_LABEL_LANDMARK: colour = 0xFFD79A; break;
-                case NAV_V_LABEL_STREET:   colour = 0xE8EEF4; break;
-                default:                   colour = 0xFFFFFF; break;
-            }
-            lv_obj_set_style_text_color(o, lv_color_hex(colour), 0);
-            /* Content-sized text: measure once per change, then position
-             * with the cached size. Measuring every 50 ms tick for sixteen
-             * labels is work the panel does not need to repeat. */
-            lv_obj_update_layout(o);
-            s_label_w[i] = (int16_t)lv_obj_get_width(o);
-            s_label_h[i] = (int16_t)lv_obj_get_height(o);
-        }
-        int w = s_label_w[i], h = s_label_h[i];
-        if (w <= 0 || h <= 0) {
-            w = (int)lv_obj_get_width(o);
-            h = (int)lv_obj_get_height(o);
-        }
-        /* The tick runs at 40 Hz; a label that stays put must not invalidate.
-         * lv_obj_set_pos() marks the object dirty even for the same value. */
-        const int16_t px = (int16_t)(labels[i].x - w / 2);
-        const int16_t py = (int16_t)(labels[i].y - h / 2);
-        if (s_label_px[i] != px || s_label_py[i] != py) {
-            s_label_px[i] = px;
-            s_label_py[i] = py;
-            lv_obj_set_pos(o, px, py);
-        }
-        set_hidden(o, false);
-    }
+    set_hidden(s_label_layer, true);
 }
 
 static void tick_cb(lv_timer_t *t)
@@ -876,18 +850,20 @@ esp_err_t nav_screen_init(void)
     for (int i = 0; i < NAV_MAP_LABELS_MAX; i++) {
         lv_obj_t *o = lv_label_create(s_label_layer);
         lv_obj_set_style_text_font(o, &aabridge_font_24, 0);
-        lv_obj_set_style_text_color(o, lv_color_white(), 0);
-        lv_obj_set_style_bg_color(o, lv_color_hex(HUD_PLATE), 0);
-        lv_obj_set_style_bg_opa(o, LV_OPA_70, 0);
+        lv_obj_set_style_text_color(o, lv_color_hex(0x33373D), 0);
+        lv_obj_set_style_bg_color(o, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_bg_opa(o, LV_OPA_60, 0);
+        lv_obj_set_style_border_width(o, 0, 0);
         lv_obj_set_style_radius(o, 5, 0);
-        lv_obj_set_style_pad_hor(o, 6, 0);
-        lv_obj_set_style_pad_ver(o, 1, 0);
+        lv_obj_set_style_pad_hor(o, 4, 0);
+        lv_obj_set_style_pad_ver(o, 0, 0);
         lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
         lv_label_set_text(o, "");
         set_hidden(o, true);
         s_label_obj[i] = o;
         s_label_w[i] = s_label_h[i] = 0;
         s_label_px[i] = s_label_py[i] = INT16_MIN;
+        s_label_angle[i] = 0;
     }
 
     /* One short line between the speed and battery plates. */
@@ -1171,6 +1147,7 @@ bool nav_screen_active(void) { return atomic_load(&s_active); }
 
 void nav_screen_set_dest_cb(nav_screen_dest_cb_t cb) { s_dest_cb = cb; }
 void nav_screen_set_zoom_cb(nav_screen_zoom_cb_t cb) { s_zoom_cb = cb; }
+void nav_screen_set_pan_cb(nav_screen_pan_cb_t cb) { s_pan_cb = cb; }
 void nav_screen_set_heading_cb(nav_screen_heading_cb_t cb) { s_heading_cb = cb; }
 void nav_screen_set_look_cb(nav_screen_look_cb_t cb) { s_look_cb = cb; }
 void nav_screen_set_search_cb(nav_screen_search_cb_t cb) { s_search_cb = cb; }

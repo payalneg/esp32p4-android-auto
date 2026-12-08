@@ -18,6 +18,14 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "driver/jpeg_decode.h"
+#include "driver/ppa.h"
+#include "esp_h264_dec.h"
+#include "esp_h264_dec_param.h"
+#include "esp_h264_dec_sw.h"
+#include "esp_h264_types.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -51,6 +59,11 @@ static const char *TAG = "ble_nav";
 #define NAV_OP_GUIDE       0x0A
 #define NAV_OP_FOUND_BEGIN 0x0B
 #define NAV_OP_FOUND_END   0x0C
+#define NAV_OP_PATCH_BEGIN 0x0D
+#define NAV_OP_PATCH_END   0x0E
+#define NAV_OP_H264_BEGIN  0x0F
+#define NAV_OP_H264_END    0x10
+#define NAV_OP_CAMERA      0x11
 
 #define NAV_ST_STATE   0x10
 #define NAV_ST_ACK     0x11
@@ -62,6 +75,8 @@ static const char *TAG = "ble_nav";
 #define NAV_ST_SOURCE   0x19
 #define NAV_ST_SEARCH   0x16
 #define NAV_ST_EMPTY    0x17
+#define NAV_ST_HEADING  0x1A
+#define NAV_ST_PAN      0x1B
 
 #define NAV_BEGIN_LEN  (1 + 2 + 2 + 4 + 2)
 #define NAV_END_LEN    (1 + 2)
@@ -71,6 +86,10 @@ static const char *TAG = "ble_nav";
 #define NAV_ROUTE_BEGIN_LEN (1 + 2 + 2)
 #define NAV_FOUND_BEGIN_LEN (1 + 1 + 2 + 2)
 #define NAV_GUIDE_LEN       (1 + 1 + 2 + 4 + 2 + 1)
+#define NAV_PATCH_BEGIN_LEN (1 + 2 + 2 + 2 + 2 + 4 + 2)
+
+#define NAV_CANVAS_W 400
+#define NAV_CANVAS_H 240
 
 /* How often the map is redrawn between the phone's position updates. The
  * phone speaks twice a second, which as a step is plainly visible; the head
@@ -98,11 +117,11 @@ typedef enum { ST_IDLE, ST_RECEIVING, ST_DECODING } nav_state_t;
 
 /* What the open transfer is carrying. One at a time: the app waits for the
  * acknowledgement before it starts the next. */
-typedef enum { RX_TILE, RX_ROUTE, RX_FOUND } rx_kind_t;
+typedef enum { RX_FRAME, RX_PATCH, RX_H264, RX_TILE, RX_ROUTE, RX_FOUND } rx_kind_t;
 
-typedef enum { EV_TILE, EV_VIEW, EV_STATE, EV_STOP, EV_REJECT,
+typedef enum { EV_FRAME, EV_PATCH, EV_H264, EV_TILE, EV_VIEW, EV_CAMERA, EV_STATE, EV_STOP, EV_REJECT,
                EV_DEST, EV_ROUTE, EV_ZOOM, EV_LOOK, EV_SEARCH,
-               EV_FOUND, EV_REDRAW } ev_kind_t;
+               EV_FOUND, EV_REDRAW, EV_PAN } ev_kind_t;
 typedef struct {
     ev_kind_t kind;
     uint16_t  seq;
@@ -110,6 +129,9 @@ typedef struct {
     int32_t   lat_e7;   /* EV_DEST */
     int32_t   lon_e7;
     uint8_t   zoom;     /* EV_ZOOM */
+    int8_t    zoom_dir; /* EV_ZOOM: +1 in, -1 out */
+    uint8_t   heading;  /* EV_REDRAW: 1 auto/heading-up, 0 north-up */
+    int16_t   dx, dy;   /* EV_PAN */
     int64_t   at_us;    /* EV_STOP: ignore a stop older than a resumed VIEW */
     bool      following; /* EV_LOOK: back on the rider, ignore lat/lon */
     char      query[NAV_SEARCH_QUERY];   /* EV_SEARCH */
@@ -134,8 +156,23 @@ static rx_kind_t s_rx_kind;
 static bool s_route_typed;
 static uint8_t   s_tile_z, s_tile_fmt;
 static uint32_t  s_tile_x, s_tile_y;
+static uint16_t  s_frame_w, s_frame_h;
+static uint16_t  s_patch_x, s_patch_y, s_patch_w, s_patch_h;
 
 /* Worker task only. */
+#if CONFIG_IDF_TARGET_ESP32P4
+static jpeg_decoder_handle_t s_jpgd;
+static ppa_client_handle_t   s_ppa;
+static esp_h264_dec_handle_t s_h264;
+static esp_h264_dec_param_handle_t s_h264_param;
+static uint8_t *s_dec;             /* RGB565 at the frame/patch's own size */
+static size_t   s_dec_bytes;
+static uint16_t s_dec_w, s_dec_h;
+static uint16_t *s_canvas;         /* persistent 400x240 RGB565 canvas for 3x3 patches + shift */
+static size_t   s_canvas_bytes;
+static bool     s_canvas_valid;
+#endif
+static bool     s_picture_mode;    /* phone is streaming JPEG map pictures */
 static size_t   s_cache_line = 64;
 static bool     s_boosted;
 static int64_t  s_last_frame_us;
@@ -288,23 +325,29 @@ static void on_look_changed(bool following, int32_t lat_e7, int32_t lon_e7)
  * layers either side to fall back on — and the phone is asked for tiles at
  * the new level, since only it can fetch them. From the LVGL task, so the
  * notify goes through the worker like every other one. */
-static void on_zoom_picked(uint8_t zoom)
+static void on_zoom_picked(uint8_t zoom, int8_t delta)
 {
     nav_map_set_zoom(zoom);
     if (!s_q) return;
-    nav_evt_t ev = { .kind = EV_ZOOM, .zoom = zoom };
+    nav_evt_t ev = { .kind = EV_ZOOM, .zoom = zoom, .zoom_dir = delta };
     xQueueSend(s_q, &ev, 0);
-    ESP_LOGI(TAG, "zoom %u chosen on the panel", (unsigned)zoom);
+    ESP_LOGI(TAG, "zoom %u (dir=%d) chosen on the panel", (unsigned)zoom, (int)delta);
+}
+
+static void on_pan(int16_t dx, int16_t dy)
+{
+    if (!s_q) return;
+    nav_evt_t ev = { .kind = EV_PAN, .dx = dx, .dy = dy };
+    xQueueSend(s_q, &ev, 0);
 }
 
 /* The rotate button on the panel. It has already changed the camera (the
- * override is atomic); this only asks the worker for a frame at the new
- * angle, so the map turns even while the phone is quiet. */
+ * override is atomic); this also forwards the mode to the phone. */
 static void on_heading_changed(int degrees)
 {
     nav_map_set_heading_override(degrees);
     if (!s_q) return;
-    nav_evt_t ev = { .kind = EV_REDRAW };
+    nav_evt_t ev = { .kind = EV_REDRAW, .heading = (degrees < 0) ? 1 : 0 };
     xQueueSend(s_q, &ev, 0);
     ESP_LOGI(TAG, "camera %s", degrees < 0 ? "heading-up" : "north-up");
 }
@@ -401,6 +444,7 @@ static atomic_bool s_render_owed;
 
 static void render_view(void)
 {
+    if (s_picture_mode) return;
     uint16_t *dst = nav_screen_back_buffer();
     if (!dst) {                  /* the last one is still on its way out */
         atomic_store(&s_render_owed, true);
@@ -469,6 +513,7 @@ static void apply_latest_view(void)
  * on a stale speed. Dragged away from the rider nothing moves anyway. */
 static void step_view(void)
 {
+    if (s_picture_mode) return;
     const int64_t now = esp_timer_get_time();
     if (!s_stats.streaming || s_last_view_us == 0 ||
         now - s_last_view_us >= 1500 * 1000) {
@@ -623,9 +668,445 @@ static void handle_found(const nav_evt_t *ev)
     notify(NAV_ST_ACK, ack, ev->seq, 0);
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+static size_t align_up(size_t v, size_t a) { return (v + a - 1) & ~(a - 1); }
+
+static bool ensure_decode_buffer(uint16_t w, uint16_t h)
+{
+    if (s_dec && s_dec_w == w && s_dec_h == h) return true;
+    if (s_dec) { heap_caps_free(s_dec); s_dec = NULL; }
+    size_t need = (size_t)align_up(w, 16) * align_up(h, 16) * 2;
+    s_dec_bytes = align_up(need, s_cache_line);
+    s_dec = heap_caps_aligned_calloc(s_cache_line, 1, s_dec_bytes,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    if (!s_dec) {
+        s_dec_bytes = 0;
+        s_dec_w = s_dec_h = 0;
+        ESP_LOGE(TAG, "no PSRAM for a %ux%u decode buffer", w, h);
+        return false;
+    }
+    s_dec_w = w;
+    s_dec_h = h;
+    return true;
+}
+
+static bool decode_frame_into(uint8_t *dst, size_t dst_bytes, uint32_t len)
+{
+    jpeg_decode_cfg_t cfg = {
+        .output_format = JPEG_DECODE_OUT_FORMAT_RGB565,
+        .rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_BGR,
+    };
+    uint32_t out_size = 0;
+    esp_err_t r = jpeg_decoder_process(s_jpgd, &cfg, s_stage, len,
+                                       dst, dst_bytes, &out_size);
+    if (r != ESP_OK) {
+        ESP_LOGW(TAG, "jpeg decode failed: %s", esp_err_to_name(r));
+        return false;
+    }
+    return true;
+}
+
+static bool scale_frame_into(uint16_t *dst, size_t dst_bytes, uint16_t w, uint16_t h)
+{
+    const int pw = nav_screen_width();
+    const int ph = nav_screen_height();
+    esp_cache_msync(s_dec, s_dec_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    ppa_srm_oper_config_t op = {
+        .in = {
+            .buffer  = s_dec,
+            .pic_w   = align_up(w, 16),
+            .pic_h   = align_up(h, 16),
+            .block_w = w,
+            .block_h = h,
+            .srm_cm  = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .out = {
+            .buffer      = dst,
+            .buffer_size = dst_bytes,
+            .pic_w       = (uint32_t)pw,
+            .pic_h       = (uint32_t)ph,
+            .srm_cm      = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = (float)pw / (float)w,
+        .scale_y = (float)ph / (float)h,
+        .mode    = PPA_TRANS_MODE_BLOCKING,
+    };
+    esp_err_t e = ppa_do_scale_rotate_mirror(s_ppa, &op);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "ppa scale %ux%u -> %dx%d: %s", w, h, pw, ph, esp_err_to_name(e));
+        return false;
+    }
+    return true;
+}
+
+static uint8_t present_frame(uint16_t w, uint16_t h, uint32_t len)
+{
+    if (ui_mode_get() != UI_MODE_NAV) return NAV_ACK_HIDDEN;
+    uint16_t *dst = nav_screen_back_buffer();
+    if (!dst) return NAV_ACK_BUSY;
+    const size_t dst_bytes = nav_screen_back_buffer_bytes();
+    const int pw = nav_screen_width();
+    const int ph = nav_screen_height();
+
+    if (w == pw && h == ph) {
+        if (!decode_frame_into((uint8_t *)dst, dst_bytes, len)) return NAV_ACK_DECODE;
+    } else {
+        if (!ensure_decode_buffer(w, h)) return NAV_ACK_DECODE;
+        if (!decode_frame_into(s_dec, s_dec_bytes, len)) return NAV_ACK_DECODE;
+        if (!scale_frame_into(dst, dst_bytes, w, h)) return NAV_ACK_DECODE;
+    }
+    esp_cache_msync(dst, dst_bytes,
+                    ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    nav_screen_commit();
+    return NAV_ACK_OK;
+}
+
+static void handle_frame(const nav_evt_t *ev)
+{
+    const int64_t t0 = esp_timer_get_time();
+    const uint16_t w = s_frame_w, h = s_frame_h;
+    const uint32_t len = s_got;
+
+    uint8_t ack;
+    if (!s_jpgd || !s_ppa) {
+        ack = NAV_ACK_DECODE;
+    } else if (s_got != s_expect) {
+        ack = NAV_ACK_TRUNCATED;
+    } else {
+        ack = present_frame(w, h, len);
+    }
+
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    s_state = ST_IDLE;
+
+    if (ack == NAV_ACK_OK) {
+        s_picture_mode = true;
+        s_last_frame_us = esp_timer_get_time();
+        nav_screen_set_streaming(true);
+        nav_screen_set_activity(NULL);
+    } else {
+        ESP_LOGD(TAG, "frame #%u %ux%u %u B rejected (%u)", ev->seq, w, h,
+                 (unsigned)len, ack);
+    }
+    notify(NAV_ST_ACK, ack, ev->seq, (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms));
+}
+
+static bool ensure_canvas(void)
+{
+    if (s_canvas) return true;
+    size_t need = (size_t)NAV_CANVAS_W * NAV_CANVAS_H * 2;
+    s_canvas_bytes = align_up(need, s_cache_line);
+    s_canvas = heap_caps_aligned_calloc(s_cache_line, 1, s_canvas_bytes,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    if (!s_canvas) {
+        s_canvas_bytes = 0;
+        ESP_LOGE(TAG, "no PSRAM for %dx%d nav canvas", NAV_CANVAS_W, NAV_CANVAS_H);
+        return false;
+    }
+    return true;
+}
+
+static uint8_t present_canvas(void)
+{
+    if (ui_mode_get() != UI_MODE_NAV) return NAV_ACK_HIDDEN;
+    uint16_t *dst = nav_screen_back_buffer();
+    if (!dst) return NAV_ACK_BUSY;
+    const size_t dst_bytes = nav_screen_back_buffer_bytes();
+    const int pw = nav_screen_width();
+    const int ph = nav_screen_height();
+
+    esp_cache_msync(s_canvas, s_canvas_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    ppa_srm_oper_config_t op = {
+        .in = {
+            .buffer  = s_canvas,
+            .pic_w   = NAV_CANVAS_W,
+            .pic_h   = NAV_CANVAS_H,
+            .block_w = NAV_CANVAS_W,
+            .block_h = NAV_CANVAS_H,
+            .srm_cm  = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .out = {
+            .buffer      = dst,
+            .buffer_size = dst_bytes,
+            .pic_w       = (uint32_t)pw,
+            .pic_h       = (uint32_t)ph,
+            .srm_cm      = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = (float)pw / (float)NAV_CANVAS_W,
+        .scale_y = (float)ph / (float)NAV_CANVAS_H,
+        .mode    = PPA_TRANS_MODE_BLOCKING,
+    };
+    if (ppa_do_scale_rotate_mirror(s_ppa, &op) != ESP_OK) {
+        return NAV_ACK_DECODE;
+    }
+    esp_cache_msync(dst, dst_bytes,
+                    ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    nav_screen_commit();
+    return NAV_ACK_OK;
+}
+
+static void shift_canvas(int16_t panel_dx, int16_t panel_dy)
+{
+    if (!s_canvas_valid || !s_canvas || !s_ppa) return;
+    /* 400x240 is exact 1/2 of the 800x480 panel. */
+    const int dx = panel_dx / 2;
+    const int dy = panel_dy / 2;
+    if (dx == 0 && dy == 0) return;
+
+    const uint16_t bg = 0xE71C; /* neutral light map gray in RGB565 */
+    if (dy >= 0) {
+        for (int y = NAV_CANVAS_H - 1; y >= 0; y--) {
+            uint16_t *dst_row = s_canvas + y * NAV_CANVAS_W;
+            const int sy = y - dy;
+            if (sy < 0 || sy >= NAV_CANVAS_H) {
+                for (int x = 0; x < NAV_CANVAS_W; x++) dst_row[x] = bg;
+                continue;
+            }
+            const uint16_t *src_row = s_canvas + sy * NAV_CANVAS_W;
+            if (dx >= 0) {
+                const int copy_w = NAV_CANVAS_W - dx;
+                if (copy_w > 0) memmove(dst_row + dx, src_row, (size_t)copy_w * 2);
+                const int fill_w = dx < NAV_CANVAS_W ? dx : NAV_CANVAS_W;
+                for (int x = 0; x < fill_w; x++) dst_row[x] = bg;
+            } else {
+                const int sdx = -dx;
+                const int copy_w = NAV_CANVAS_W - sdx;
+                if (copy_w > 0) memmove(dst_row, src_row + sdx, (size_t)copy_w * 2);
+                const int start_x = copy_w > 0 ? copy_w : 0;
+                for (int x = start_x; x < NAV_CANVAS_W; x++) dst_row[x] = bg;
+            }
+        }
+    } else {
+        for (int y = 0; y < NAV_CANVAS_H; y++) {
+            uint16_t *dst_row = s_canvas + y * NAV_CANVAS_W;
+            const int sy = y - dy;
+            if (sy < 0 || sy >= NAV_CANVAS_H) {
+                for (int x = 0; x < NAV_CANVAS_W; x++) dst_row[x] = bg;
+                continue;
+            }
+            const uint16_t *src_row = s_canvas + sy * NAV_CANVAS_W;
+            if (dx >= 0) {
+                const int copy_w = NAV_CANVAS_W - dx;
+                if (copy_w > 0) memmove(dst_row + dx, src_row, (size_t)copy_w * 2);
+                const int fill_w = dx < NAV_CANVAS_W ? dx : NAV_CANVAS_W;
+                for (int x = 0; x < fill_w; x++) dst_row[x] = bg;
+            } else {
+                const int sdx = -dx;
+                const int copy_w = NAV_CANVAS_W - sdx;
+                if (copy_w > 0) memmove(dst_row, src_row + sdx, (size_t)copy_w * 2);
+                const int start_x = copy_w > 0 ? copy_w : 0;
+                for (int x = start_x; x < NAV_CANVAS_W; x++) dst_row[x] = bg;
+            }
+        }
+    }
+    present_canvas();
+}
+
+static void handle_patch(const nav_evt_t *ev)
+{
+    const int64_t t0 = esp_timer_get_time();
+    const uint16_t x = s_patch_x, y = s_patch_y, w = s_patch_w, h = s_patch_h;
+    const uint32_t len = s_got;
+
+    uint8_t ack;
+    if (!s_jpgd || !s_ppa) {
+        ack = NAV_ACK_DECODE;
+    } else if (s_got != s_expect) {
+        ack = NAV_ACK_TRUNCATED;
+    } else if (!ensure_canvas() || !ensure_decode_buffer(w, h) ||
+               !decode_frame_into(s_dec, s_dec_bytes, len)) {
+        ack = NAV_ACK_DECODE;
+    } else {
+        esp_cache_msync(s_dec, s_dec_bytes,
+                        ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+        const uint16_t *src = (const uint16_t *)s_dec;
+        const size_t stride = align_up(w, 16);
+        for (uint16_t row = 0; row < h; row++) {
+            memcpy(s_canvas + (size_t)(y + row) * NAV_CANVAS_W + x,
+                   src + (size_t)row * stride,
+                   (size_t)w * 2);
+        }
+        s_canvas_valid = true;
+        ack = present_canvas();
+    }
+
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    s_state = ST_IDLE;
+
+    if (ack == NAV_ACK_OK) {
+        s_picture_mode = true;
+        s_last_frame_us = esp_timer_get_time();
+        nav_screen_set_streaming(true);
+        nav_screen_set_activity(NULL);
+    } else {
+        ESP_LOGD(TAG, "patch #%u (%u,%u %ux%u) %u B rejected (%u)",
+                 ev->seq, x, y, w, h, (unsigned)len, ack);
+    }
+    notify(NAV_ST_ACK, ack, ev->seq, (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms));
+}
+
+static bool ensure_h264_decoder(void)
+{
+    if (s_h264) return true;
+    esp_h264_dec_cfg_sw_t cfg = {
+        .pic_type = ESP_H264_RAW_FMT_I420,
+    };
+    if (esp_h264_dec_sw_new(&cfg, &s_h264) != ESP_H264_ERR_OK) {
+        ESP_LOGE(TAG, "nav h264 dec_sw_new failed");
+        s_h264 = NULL;
+        return false;
+    }
+    if (esp_h264_dec_open(s_h264) != ESP_H264_ERR_OK) {
+        ESP_LOGE(TAG, "nav h264 dec_open failed");
+        esp_h264_dec_del(s_h264);
+        s_h264 = NULL;
+        return false;
+    }
+    if (esp_h264_dec_sw_get_param_hd(s_h264, &s_h264_param) != ESP_H264_ERR_OK) {
+        s_h264_param = NULL;
+    }
+    ESP_LOGI(TAG, "nav h264 decoder ready");
+    return true;
+}
+
+static inline uint8_t clamp_u8(int v)
+{
+    return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
+static void i420_to_rgb565(const uint8_t *yuv, uint16_t w, uint16_t h, uint16_t *dst, size_t dst_stride)
+{
+    const uint8_t *y_plane = yuv;
+    const uint8_t *u_plane = yuv + (size_t)w * h;
+    const uint8_t *v_plane = u_plane + (size_t)(w / 2) * (h / 2);
+    const size_t uv_stride = w / 2;
+
+    for (uint16_t y = 0; y < h; y++) {
+        const uint8_t *yr = y_plane + (size_t)y * w;
+        const uint8_t *ur = u_plane + (size_t)(y >> 1) * uv_stride;
+        const uint8_t *vr = v_plane + (size_t)(y >> 1) * uv_stride;
+        uint16_t *dr = dst + (size_t)y * dst_stride;
+        for (uint16_t x = 0; x < w; x += 2) {
+            const int u = (int)ur[x >> 1] - 128;
+            const int v = (int)vr[x >> 1] - 128;
+            const int rv = (359 * v) >> 8;
+            const int guv = (88 * u + 183 * v) >> 8;
+            const int bu = (454 * u) >> 8;
+
+            const int y0 = yr[x];
+            const uint8_t r0 = clamp_u8(y0 + rv);
+            const uint8_t g0 = clamp_u8(y0 - guv);
+            const uint8_t b0 = clamp_u8(y0 + bu);
+            dr[x] = (uint16_t)(((r0 & 0xF8) << 8) | ((g0 & 0xFC) << 3) | (b0 >> 3));
+
+            const int y1 = yr[x + 1];
+            const uint8_t r1 = clamp_u8(y1 + rv);
+            const uint8_t g1 = clamp_u8(y1 - guv);
+            const uint8_t b1 = clamp_u8(y1 + bu);
+            dr[x + 1] = (uint16_t)(((r1 & 0xF8) << 8) | ((g1 & 0xFC) << 3) | (b1 >> 3));
+        }
+    }
+}
+
+static void handle_h264(const nav_evt_t *ev)
+{
+    const int64_t t0 = esp_timer_get_time();
+    const uint32_t len = s_got;
+    uint8_t ack = NAV_ACK_OK;
+
+    if (!s_ppa) {
+        ack = NAV_ACK_DECODE;
+    } else if (s_got != s_expect) {
+        ack = NAV_ACK_TRUNCATED;
+    } else if (!ensure_h264_decoder()) {
+        ack = NAV_ACK_DECODE;
+    } else {
+        esp_h264_dec_in_frame_t in = {
+            .raw_data = { s_stage, len },
+        };
+        esp_h264_dec_out_frame_t out = { 0 };
+        bool got_pic = false;
+        uint16_t pic_w = s_frame_w;
+        uint16_t pic_h = s_frame_h;
+
+        while (in.raw_data.len > 0) {
+            esp_h264_err_t e = esp_h264_dec_process(s_h264, &in, &out);
+            if (e != ESP_H264_ERR_OK) {
+                ESP_LOGW(TAG, "nav h264 dec err=%d (%u B)", (int)e, (unsigned)len);
+                ack = NAV_ACK_DECODE;
+                break;
+            }
+            if (out.out_size > 0 && out.outbuf) {
+                esp_h264_resolution_t res = { 0 };
+                if (s_h264_param &&
+                    esp_h264_dec_get_resolution(s_h264_param, &res) == ESP_H264_ERR_OK &&
+                    res.width > 0 && res.height > 0) {
+                    pic_w = (uint16_t)res.width;
+                    pic_h = (uint16_t)res.height;
+                }
+                got_pic = true;
+            }
+            if (in.consume == 0) break;
+            in.raw_data.buffer += in.consume;
+            in.raw_data.len    -= in.consume;
+            in.consume = 0;
+        }
+
+        if (ack == NAV_ACK_OK && got_pic) {
+            if (ui_mode_get() != UI_MODE_NAV) {
+                ack = NAV_ACK_HIDDEN;
+            } else {
+                uint16_t *dst = nav_screen_back_buffer();
+                if (!dst) {
+                    ack = NAV_ACK_BUSY;
+                } else if (!ensure_decode_buffer(pic_w, pic_h)) {
+                    ack = NAV_ACK_DECODE;
+                } else {
+                    const size_t dst_bytes = nav_screen_back_buffer_bytes();
+                    i420_to_rgb565(out.outbuf, pic_w, pic_h,
+                                   (uint16_t *)s_dec, align_up(pic_w, 16));
+                    if (!scale_frame_into(dst, dst_bytes, pic_w, pic_h)) {
+                        ack = NAV_ACK_DECODE;
+                    } else {
+                        esp_cache_msync(dst, dst_bytes,
+                                        ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+                        nav_screen_commit();
+                    }
+                }
+            }
+        }
+    }
+
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    s_state = ST_IDLE;
+
+    if (ack == NAV_ACK_OK) {
+        s_picture_mode = true;
+        s_last_frame_us = esp_timer_get_time();
+        nav_screen_set_streaming(true);
+        nav_screen_set_activity(NULL);
+    }
+    notify(NAV_ST_ACK, ack, ev->seq, (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms));
+}
+#endif
+
 static void worker(void *arg)
 {
     (void)arg;
+#if CONFIG_IDF_TARGET_ESP32P4
+    jpeg_decode_engine_cfg_t ecfg = { .intr_priority = 0, .timeout_ms = 400 };
+    if (jpeg_new_decoder_engine(&ecfg, &s_jpgd) != ESP_OK) {
+        ESP_LOGE(TAG, "jpeg engine init failed — navigator picture frames disabled");
+        s_jpgd = NULL;
+    }
+    ppa_client_config_t pcfg = { .oper_type = PPA_OPERATION_SRM };
+    if (ppa_register_client(&pcfg, &s_ppa) != ESP_OK) {
+        ESP_LOGE(TAG, "ppa client init failed — navigator picture frames disabled");
+        s_ppa = NULL;
+    }
+#endif
     if (esp_cache_get_alignment(MALLOC_CAP_SPIRAM, &s_cache_line) != ESP_OK ||
         s_cache_line == 0) {
         s_cache_line = 64;
@@ -656,8 +1137,11 @@ static void worker(void *arg)
         if (received != pdTRUE) {
             const int64_t now = esp_timer_get_time();
             /* An owed render still has to happen: tiles land while the rider
-             * is parked too, and nothing else would ever put them on screen. */
-            if (atomic_load(&s_render_owed)) render_view();
+             * is parked too, and nothing else would ever put them on screen.
+             * In picture mode, keep the last Organic Maps frame on screen
+             * instead of wiping it with an empty tile canvas when the bike is
+             * stationary or the phone screen turns off. */
+            if (!s_picture_mode && atomic_load(&s_render_owed)) render_view();
             /* Idle sweep: the app stopped without saying so (screen off, out
              * of range, killed) — stop claiming we are streaming and hand the
              * radio back to its normal duty cycle. */
@@ -672,14 +1156,50 @@ static void worker(void *arg)
                  * still current, so the placeholder stays away. */
                 set_boost(false);
             }
-            step_view();
-            /* Nothing from the phone this pass: a good moment to go to the
-             * card for whatever the view is still missing. */
-            prefetch_pass();
+            if (!s_picture_mode) {
+                step_view();
+                /* Nothing from the phone this pass: a good moment to go to the
+                 * card for whatever the view is still missing. */
+                prefetch_pass();
+            }
             continue;
         }
         switch (ev.kind) {
+            case EV_FRAME:
+#if CONFIG_IDF_TARGET_ESP32P4
+                s_stats.streaming = true;
+                nav_screen_set_streaming(true);
+                set_boost(true);
+                handle_frame(&ev);
+#else
+                s_state = ST_IDLE;
+                notify(NAV_ST_ACK, NAV_ACK_DECODE, ev.seq, 0);
+#endif
+                break;
+            case EV_PATCH:
+#if CONFIG_IDF_TARGET_ESP32P4
+                s_stats.streaming = true;
+                nav_screen_set_streaming(true);
+                set_boost(true);
+                handle_patch(&ev);
+#else
+                s_state = ST_IDLE;
+                notify(NAV_ST_ACK, NAV_ACK_DECODE, ev.seq, 0);
+#endif
+                break;
+            case EV_H264:
+#if CONFIG_IDF_TARGET_ESP32P4
+                s_stats.streaming = true;
+                nav_screen_set_streaming(true);
+                set_boost(true);
+                handle_h264(&ev);
+#else
+                s_state = ST_IDLE;
+                notify(NAV_ST_ACK, NAV_ACK_DECODE, ev.seq, 0);
+#endif
+                break;
             case EV_TILE:
+                s_picture_mode = false;
                 s_stats.streaming = true;
                 nav_screen_set_streaming(true);
                 set_boost(true);
@@ -697,6 +1217,14 @@ static void worker(void *arg)
                  * what a stuttering map looks like. The timer draws; this
                  * only moves the target it is chasing. */
                 break;
+            case EV_CAMERA:
+                if (ev.following) {
+                    nav_map_pan_reset();
+                } else {
+                    nav_map_set_camera(ev.lat_e7, ev.lon_e7, ev.zoom);
+                }
+                if (!s_picture_mode) render_view();
+                break;
             case EV_REJECT:
                 s_state = ST_IDLE;
                 notify(s_rx_kind == RX_TILE ? NAV_ST_TILE_ACK : NAV_ST_ACK,
@@ -705,6 +1233,7 @@ static void worker(void *arg)
             case EV_STOP:
                 if (ev.at_us < s_last_view_us) break;
                 s_state = ST_IDLE;
+                s_picture_mode = false;
                 s_stats.streaming = false;
                 nav_screen_set_streaming(false);
                 set_boost(false);
@@ -727,7 +1256,8 @@ static void worker(void *arg)
                 notify_dest(ev.lat_e7, ev.lon_e7);
                 break;
             case EV_ZOOM:
-                notify(NAV_ST_ZOOM, ev.zoom, 0, 0);
+                notify(NAV_ST_ZOOM, ev.zoom,
+                       (uint16_t)(ev.zoom_dir > 0 ? 1 : (ev.zoom_dir < 0 ? 2 : 0)), 0);
                 render_view();
                 break;
             case EV_LOOK:
@@ -737,9 +1267,14 @@ static void worker(void *arg)
                 render_view();
                 break;
             case EV_REDRAW:
-                /* The camera changed on the panel; no wire traffic, just a
-                 * frame at the new angle from the tiles already here. */
+                notify(NAV_ST_HEADING, ev.heading, 0, 0);
                 render_view();
+                break;
+            case EV_PAN:
+#if CONFIG_IDF_TARGET_ESP32P4
+                if (s_picture_mode) shift_canvas(ev.dx, ev.dy);
+#endif
+                notify(NAV_ST_PAN, 0, (uint16_t)ev.dx, (uint16_t)ev.dy);
                 break;
             case EV_SEARCH:
                 notify_search(ev.query);
@@ -769,6 +1304,7 @@ void ble_nav_init(void)
     s_q = xQueueCreate(8, sizeof(nav_evt_t));
     nav_screen_set_dest_cb(on_dest_picked);
     nav_screen_set_zoom_cb(on_zoom_picked);
+    nav_screen_set_pan_cb(on_pan);
     nav_screen_set_heading_cb(on_heading_changed);
     nav_screen_set_look_cb(on_look_changed);
     nav_screen_set_search_cb(on_search_typed);
@@ -872,22 +1408,115 @@ void ble_nav_ctrl_write(const uint8_t *data, uint16_t len)
         return;
     }
     switch (data[0]) {
-        /* The picture path is gone: the head unit composes the map from
-         * tiles now, and the app stopped offering a rendered frame long before
-         * the decoder that took it was removed. Answered rather than ignored,
-         * so an old build hears "not supported" instead of waiting for an ack
-         * that will never come. */
         case NAV_OP_BEGIN: {
-            const uint16_t seq = (len >= NAV_BEGIN_LEN)
-                ? (uint16_t)data[9] | ((uint16_t)data[10] << 8) : 0;
-            reject(seq, NAV_ACK_DECODE);
-            return;
+            if (len < NAV_BEGIN_LEN) { reject(0, NAV_ACK_BAD_PARAM); return; }
+            const uint16_t w   = (uint16_t)data[1] | ((uint16_t)data[2] << 8);
+            const uint16_t h   = (uint16_t)data[3] | ((uint16_t)data[4] << 8);
+            const uint32_t tot = (uint32_t)data[5] | ((uint32_t)data[6] << 8) |
+                                 ((uint32_t)data[7] << 16) | ((uint32_t)data[8] << 24);
+            const uint16_t seq = (uint16_t)data[9] | ((uint16_t)data[10] << 8);
+            if (s_state == ST_DECODING) { reject(seq, NAV_ACK_BUSY); return; }
+            const int pw = nav_screen_width();
+            const int ph = nav_screen_height();
+            if (tot == 0 || tot > BLE_NAV_MAX_FRAME ||
+                w == 0 || h == 0 || w > pw || h > ph ||
+                (w % 16) != 0 || (h % 16) != 0) {
+                reject(seq, NAV_ACK_BAD_PARAM);
+                return;
+            }
+            s_frame_w = w;
+            s_frame_h = h;
+            s_expect = tot;
+            s_got = 0;
+            s_seq = seq;
+            s_rx_kind = RX_FRAME;
+            s_state = ST_RECEIVING;
+            break;
         }
         case NAV_OP_END: {
-            const uint16_t seq = (len >= NAV_END_LEN)
-                ? (uint16_t)data[1] | ((uint16_t)data[2] << 8) : 0;
-            reject(seq, NAV_ACK_DECODE);
-            return;
+            if (len < NAV_END_LEN) return;
+            const uint16_t seq = (uint16_t)data[1] | ((uint16_t)data[2] << 8);
+            if (s_state != ST_RECEIVING || seq != s_seq || s_rx_kind != RX_FRAME) {
+                reject(seq, NAV_ACK_TRUNCATED);
+                return;
+            }
+            s_state = ST_DECODING;
+            nav_evt_t ev = { .kind = EV_FRAME, .seq = seq };
+            xQueueSend(s_q, &ev, 0);
+            break;
+        }
+        case NAV_OP_PATCH_BEGIN: {
+            if (len < NAV_PATCH_BEGIN_LEN) { reject(0, NAV_ACK_BAD_PARAM); return; }
+            const uint16_t x   = (uint16_t)data[1] | ((uint16_t)data[2] << 8);
+            const uint16_t y   = (uint16_t)data[3] | ((uint16_t)data[4] << 8);
+            const uint16_t w   = (uint16_t)data[5] | ((uint16_t)data[6] << 8);
+            const uint16_t h   = (uint16_t)data[7] | ((uint16_t)data[8] << 8);
+            const uint32_t tot = (uint32_t)data[9] | ((uint32_t)data[10] << 8) |
+                                 ((uint32_t)data[11] << 16) | ((uint32_t)data[12] << 24);
+            const uint16_t seq = (uint16_t)data[13] | ((uint16_t)data[14] << 8);
+            if (s_state == ST_DECODING) { reject(seq, NAV_ACK_BUSY); return; }
+            if (tot == 0 || tot > BLE_NAV_MAX_FRAME ||
+                w == 0 || h == 0 || (w % 16) != 0 || (h % 16) != 0 ||
+                x + w > NAV_CANVAS_W || y + h > NAV_CANVAS_H) {
+                reject(seq, NAV_ACK_BAD_PARAM);
+                return;
+            }
+            s_patch_x = x;
+            s_patch_y = y;
+            s_patch_w = w;
+            s_patch_h = h;
+            s_expect = tot;
+            s_got = 0;
+            s_seq = seq;
+            s_rx_kind = RX_PATCH;
+            s_state = ST_RECEIVING;
+            break;
+        }
+        case NAV_OP_PATCH_END: {
+            if (len < NAV_END_LEN) return;
+            const uint16_t seq = (uint16_t)data[1] | ((uint16_t)data[2] << 8);
+            if (s_state != ST_RECEIVING || seq != s_seq || s_rx_kind != RX_PATCH) {
+                reject(seq, NAV_ACK_TRUNCATED);
+                return;
+            }
+            s_state = ST_DECODING;
+            nav_evt_t ev = { .kind = EV_PATCH, .seq = seq };
+            xQueueSend(s_q, &ev, 0);
+            break;
+        }
+        case NAV_OP_H264_BEGIN: {
+            if (len < NAV_BEGIN_LEN) { reject(0, NAV_ACK_BAD_PARAM); return; }
+            const uint16_t w   = (uint16_t)data[1] | ((uint16_t)data[2] << 8);
+            const uint16_t h   = (uint16_t)data[3] | ((uint16_t)data[4] << 8);
+            const uint32_t tot = (uint32_t)data[5] | ((uint32_t)data[6] << 8) |
+                                 ((uint32_t)data[7] << 16) | ((uint32_t)data[8] << 24);
+            const uint16_t seq = (uint16_t)data[9] | ((uint16_t)data[10] << 8);
+            if (s_state == ST_DECODING) { reject(seq, NAV_ACK_BUSY); return; }
+            if (tot == 0 || tot > BLE_NAV_MAX_FRAME ||
+                w == 0 || h == 0 || (w % 16) != 0 || (h % 16) != 0) {
+                reject(seq, NAV_ACK_BAD_PARAM);
+                return;
+            }
+            s_frame_w = w;
+            s_frame_h = h;
+            s_expect = tot;
+            s_got = 0;
+            s_seq = seq;
+            s_rx_kind = RX_H264;
+            s_state = ST_RECEIVING;
+            break;
+        }
+        case NAV_OP_H264_END: {
+            if (len < NAV_END_LEN) return;
+            const uint16_t seq = (uint16_t)data[1] | ((uint16_t)data[2] << 8);
+            if (s_state != ST_RECEIVING || seq != s_seq || s_rx_kind != RX_H264) {
+                reject(seq, NAV_ACK_TRUNCATED);
+                return;
+            }
+            s_state = ST_DECODING;
+            nav_evt_t ev = { .kind = EV_H264, .seq = seq };
+            xQueueSend(s_q, &ev, 0);
+            break;
         }
         case NAV_OP_TILE_END:
         case NAV_OP_ROUTE_END:
@@ -1030,6 +1659,19 @@ void ble_nav_ctrl_write(const uint8_t *data, uint16_t len)
             s_latest_view.pending = true;
             portEXIT_CRITICAL(&s_view_mux);
             nav_evt_t ev = { .kind = EV_VIEW };
+            xQueueSend(s_q, &ev, 0);
+            break;
+        }
+        case NAV_OP_CAMERA: {
+            if (len < 10) return;
+            const int32_t lat_e7 = (int32_t)rd_u32(data + 1);
+            const int32_t lon_e7 = (int32_t)rd_u32(data + 5);
+            const uint8_t zbyte = data[9];
+            const bool follow = (zbyte & 0x80) != 0;
+            const uint8_t zoom = zbyte & 0x7F;
+            if (zoom > 22) return;
+            nav_evt_t ev = { .kind = EV_CAMERA, .lat_e7 = lat_e7, .lon_e7 = lon_e7,
+                             .zoom = zoom, .following = follow };
             xQueueSend(s_q, &ev, 0);
             break;
         }

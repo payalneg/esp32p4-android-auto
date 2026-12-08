@@ -8,14 +8,15 @@
 #define COLOUR_RGB(r, g, b) \
     ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
 
-#define LAND        COLOUR_RGB(243, 242, 235)
-#define WATER       COLOUR_RGB(166, 212, 232)
-#define WATER_EDGE  COLOUR_RGB(135, 190, 214)
-#define GREEN       COLOUR_RGB(220, 233, 210)
-#define BUILDING    COLOUR_RGB(231, 223, 210)
-#define BUILD_EDGE  COLOUR_RGB(211, 199, 183)
-#define RAIL        COLOUR_RGB(120, 120, 120)
-#define TRAM        COLOUR_RGB(150, 150, 150)
+/* Organic Maps Light (Day) inspired palette. */
+#define LAND        COLOUR_RGB(246, 245, 240)
+#define WATER       COLOUR_RGB(142, 198, 232)
+#define WATER_EDGE  COLOUR_RGB(110, 174, 214)
+#define GREEN       COLOUR_RGB(205, 231, 186)
+#define BUILDING    COLOUR_RGB(224, 217, 206)
+#define BUILD_EDGE  COLOUR_RGB(194, 184, 169)
+#define RAIL        COLOUR_RGB(115, 115, 115)
+#define TRAM        COLOUR_RGB(145, 145, 145)
 
 typedef struct {
     const uint8_t *base;
@@ -406,13 +407,20 @@ typedef struct {
 } road_style_t;
 
 static const road_style_t k_roads[7] = {
-    { COLOUR_RGB(232, 200, 138), COLOUR_RGB(185, 155, 99),  7, true  },
-    { COLOUR_RGB(242, 217, 160), COLOUR_RGB(195, 174, 132), 7, true  },
-    { COLOUR_RGB(255, 240, 194), COLOUR_RGB(201, 188, 153), 5, true  },
-    { COLOUR_RGB(255, 255, 255), COLOUR_RGB(201, 201, 192), 3, true  },
-    { COLOUR_RGB(255, 255, 255), COLOUR_RGB(213, 213, 204), 1, true  },
-    { COLOUR_RGB(183, 183, 174), 0,                         1, false },
-    { COLOUR_RGB(46, 158, 142),  COLOUR_RGB(232, 245, 242), 3, true  },
+    /* 0 motorway/trunk: Organic Maps warm orange-gold */
+    { COLOUR_RGB(247, 190, 102), COLOUR_RGB(198, 134, 52),  9, true  },
+    /* 1 primary: warm yellow-amber */
+    { COLOUR_RGB(252, 214, 134), COLOUR_RGB(204, 164, 88),  8, true  },
+    /* 2 secondary/tertiary: pale yellow */
+    { COLOUR_RGB(255, 242, 175), COLOUR_RGB(204, 190, 132), 6, true  },
+    /* 3 residential/unclassified: crisp white with grey casing */
+    { COLOUR_RGB(255, 255, 255), COLOUR_RGB(190, 188, 180), 4, true  },
+    /* 4 service/track: narrow white with subtle casing */
+    { COLOUR_RGB(255, 255, 255), COLOUR_RGB(206, 204, 196), 2, true  },
+    /* 5 footway/path: subtle warm grey */
+    { COLOUR_RGB(178, 172, 162), 0,                         1, false },
+    /* 6 cycleway: vivid Organic Maps cyan-blue/teal */
+    { COLOUR_RGB(48, 156, 224),  COLOUR_RGB(230, 244, 252), 3, true  },
 };
 
 static void add_label(const nvt_t *t, const feature_t *f, const int32_t *pts,
@@ -446,6 +454,7 @@ static void add_label(const nvt_t *t, const feature_t *f, const int32_t *pts,
     nav_vector_label_t *l = &labels[slot];
     l->kind = f->cls;
     l->rank = f->rank;
+    l->angle_flag = f->flags;
     l->x = (uint16_t)x;
     l->y = (uint16_t)y;
     /* name_at only proves the string starts inside the tile; the length byte

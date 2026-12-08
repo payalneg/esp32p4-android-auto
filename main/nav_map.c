@@ -1,6 +1,7 @@
 #include "nav_map.h"
 #include "nav_motion.h"
 #include "nav_projection.h"
+#include "fonts/aabridge_fonts.h"
 
 #include "lvgl.h"
 
@@ -41,9 +42,11 @@ static float s_marker_heading;
 static bool s_marker_has_heading;
 static int s_heading_override = -1;
 
-/* The rider's choice from the panel's zoom buttons, or 0 while they have not
- * touched them and the phone's zoom is used as it arrives. */
+/* The rider's choice from the panel's zoom buttons, or 0 while the phone's
+ * zoom is used as it arrives. Cleared whenever the phone explicitly changes
+ * its zoom (e.g. pinch-zoom or auto-zoom). */
 static uint8_t s_zoom_override;
+static uint8_t s_last_phone_zoom;
 
 /* What the last route draw cost, microseconds (navstat prints it). */
 static uint32_t s_route_us;
@@ -74,7 +77,7 @@ static int32_t s_drawn_target_lat, s_drawn_target_lon;
 
 static bool marker_is_arrow(void)
 {
-    return s_marker_has_heading && s_view.heading_deg < 360 && s_speed_ms > 0.5f;
+    return s_view.valid;
 }
 
 bool nav_map_pose_changed(void)
@@ -135,6 +138,10 @@ void nav_map_set_view(int32_t lat_e7, int32_t lon_e7, uint8_t zoom,
     nav_motion_observe(&s_motion, lat_e7, lon_e7,
                        &s_target_lat_e7, &s_target_lon_e7);
     s_have_target = true;
+    if (s_last_phone_zoom != 0 && zoom != s_last_phone_zoom) {
+        s_zoom_override = 0;
+    }
+    s_last_phone_zoom = zoom;
     s_view.zoom = s_zoom_override ? s_zoom_override : zoom;
     /* The cache protects the blurred layers relative to this. */
     nav_tiles_set_detail_zoom(s_view.zoom);
@@ -237,7 +244,7 @@ void nav_map_dead_reckon(uint32_t dt_ms)
     if (!s_view.valid) return;
     /* The marker needs its own continuous bearing, including in north-up
      * and while browsing the map. Always take the short arc through north. */
-    if (s_view.heading_deg < 360 && s_speed_ms > 0.5f) {
+    if (s_view.heading_deg < 360) {
         const float target = (float)s_view.heading_deg;
         if (!s_marker_has_heading) {
             s_marker_heading = target;
@@ -250,7 +257,7 @@ void nav_map_dead_reckon(uint32_t dt_ms)
     }
     if (s_panned) return;
 
-    if (s_speed_ms >= 1.5f && s_view.heading_deg < 360) {
+    if (s_view.heading_deg < 360) {
         const float target = (float)s_view.heading_deg;
         if (!s_camera_has_heading) {
             s_camera_heading = target;
@@ -304,6 +311,20 @@ void nav_map_pan_reset(void)
     }
 }
 
+void nav_map_set_camera(int32_t lat_e7, int32_t lon_e7, uint8_t zoom)
+{
+    if (s_last_phone_zoom != 0 && zoom != s_last_phone_zoom) {
+        s_zoom_override = 0;
+    }
+    s_last_phone_zoom = zoom;
+    s_view.zoom = s_zoom_override ? s_zoom_override : zoom;
+    nav_tiles_set_detail_zoom(s_view.zoom);
+    s_view.lat_e7 = lat_e7;
+    s_view.lon_e7 = lon_e7;
+    s_view.valid = true;
+    s_panned = true;
+}
+
 bool nav_map_is_panned(void) { return s_panned; }
 
 void nav_map_get_centre(int32_t *lat_e7, int32_t *lon_e7)
@@ -355,7 +376,7 @@ static void draw_arrow(uint16_t *dst, int w, int h, int cx, int cy,
      * three edge tests per pixel in double precision, and on a chip whose
      * hardware knows only single precision those two thousand pixels added
      * nearly THIRTY milliseconds to a frame that composes in twenty. */
-    const float tipf = 15.0f, backf = 7.0f, halff = 9.0f;
+    const float tipf = 19.0f, backf = 9.0f, halff = 12.0f;
     int vx[3], vy[3];
     vx[0] = (int)lroundf((float)cx + dx * tipf);
     vy[0] = (int)lroundf((float)cy + dy * tipf);
@@ -848,16 +869,17 @@ typedef struct {
 
 static void label_add(label_cand_t *cand, int *n, int max,
                       const nav_vector_label_t *src, bool detail,
-                      int64_t dx, int64_t dy, float c, float s, int w, int h)
+                      int64_t dx, int64_t dy, float c, float s,
+                      float heading_deg, int w, int h)
 {
     if (!src->name[0] || *n >= max) return;
 
     const float sx = (float)(w / 2) + (float)dx * c + (float)dy * s;
     const float sy = (float)(h / 2) - (float)dx * s + (float)dy * c;
-    /* A label whose anchor is just off screen is not useful, and one twenty
-     * kilometres away is a bug in the tile range. */
-    if (sx < -64.0f || sx > (float)w + 64.0f ||
-        sy < -64.0f || sy > (float)h + 64.0f) {
+    /* Keep street labels inside the open map area, clear of the right-edge
+     * buttons (FIND/AUTO/+/-) and bottom HUD (speed / status / battery). */
+    if (sx < 110.0f || sx > (float)w - 135.0f ||
+        sy < 28.0f || sy > (float)h - 76.0f) {
         return;
     }
 
@@ -866,6 +888,15 @@ static void label_add(label_cand_t *cand, int *n, int max,
     next.lbl.rank = src->rank;
     next.lbl.x = (int16_t)lroundf(sx);
     next.lbl.y = (int16_t)lroundf(sy);
+    if (src->angle_flag >= 1 && src->angle_flag <= 180) {
+        const float world_deg = (float)(src->angle_flag - 1);
+        float screen_deg = fmodf(world_deg - heading_deg, 180.0f);
+        if (screen_deg > 90.0f) screen_deg -= 180.0f;
+        if (screen_deg <= -90.0f) screen_deg += 180.0f;
+        next.lbl.angle_ddeg = (int16_t)lroundf(screen_deg * 10.0f);
+    } else {
+        next.lbl.angle_ddeg = 0;
+    }
     memcpy(next.lbl.name, src->name, sizeof(next.lbl.name));
     next.lbl.name[sizeof(next.lbl.name) - 1] = '\0';
     next.detail = detail;
@@ -902,7 +933,7 @@ static int label_cmp(const void *a, const void *b)
  * after the ground has been drawn, so a tile the compositor just fetched has
  * its label array ready in the same slot. */
 static void collect_labels(int w, int h, int64_t wx, int64_t wy,
-                           float c, float s)
+                           float c, float s, float heading_deg)
 {
     label_cand_t cand[LABEL_CAND_MAX];
     int ncand = 0;
@@ -929,7 +960,7 @@ static void collect_labels(int w, int h, int64_t wx, int64_t wy,
                 const int64_t dx = tx * NAV_TILE_PX + tmp[i].x - wx;
                 const int64_t dy = ty * NAV_TILE_PX + tmp[i].y - wy;
                 label_add(cand, &ncand, LABEL_CAND_MAX, &tmp[i], true,
-                          dx, dy, c, s, w, h);
+                          dx, dy, c, s, heading_deg, w, h);
             }
         }
     }
@@ -964,7 +995,7 @@ static void collect_labels(int w, int h, int64_t wx, int64_t wy,
                     const int64_t dy =
                         (int64_t)(ty * NAV_TILE_PX + tmp[i].y) * scale - wy;
                     label_add(cand, &ncand, LABEL_CAND_MAX, &tmp[i], false,
-                              dx, dy, c, s, w, h);
+                              dx, dy, c, s, heading_deg, w, h);
                 }
             }
         }
@@ -977,24 +1008,27 @@ static void collect_labels(int w, int h, int64_t wx, int64_t wy,
      * none of which can be read. */
     nav_map_label_t out[NAV_MAP_LABELS_MAX];
     int placed = 0;
+    const int max_show = NAV_MAP_LABELS_MAX < 8 ? NAV_MAP_LABELS_MAX : 8;
     int rect[NAV_MAP_LABELS_MAX][4];
-    for (int i = 0; i < ncand && placed < NAV_MAP_LABELS_MAX; i++) {
+    for (int i = 0; i < ncand && placed < max_show; i++) {
         const int tw = (int)strlen(cand[i].lbl.name) * 12 + 12;
-        const int th = 30;
-        if (tw >= w - 8) continue;
+        const int th = 28;
+        if (tw >= w - 160) continue;
+        const float arad = (float)cand[i].lbl.angle_ddeg * (0.1f * DEG_TO_RAD);
+        const float ca = fabsf(cosf(arad)), sa = fabsf(sinf(arad));
+        const int bw = (int)ceilf((float)tw * ca + (float)th * sa);
+        const int bh = (int)ceilf((float)tw * sa + (float)th * ca);
         int cx = cand[i].lbl.x;
         int cy = cand[i].lbl.y;
-        if (cx < tw / 2 + 4) cx = tw / 2 + 4;
-        if (cx > w - tw / 2 - 4) cx = w - tw / 2 - 4;
-        if (cy < th / 2 + 4) cy = th / 2 + 4;
-        if (cy > h - th / 2 - 4) cy = h - th / 2 - 4;
-
-        const int x0 = cx - tw / 2, x1 = cx + tw / 2;
-        const int y0 = cy - th / 2, y1 = cy + th / 2;
+        const int x0 = cx - bw / 2, x1 = cx + bw / 2;
+        const int y0 = cy - bh / 2, y1 = cy + bh / 2;
+        /* Keep clear of top-left turn banner, right controls, and bottom HUD. */
+        if (x0 < 10 || x1 > w - 120 || y0 < 10 || y1 > h - 76) continue;
+        if (x0 < 235 && y0 < 126) continue;
         bool clash = false;
         for (int j = 0; j < placed; j++) {
-            if (x0 - 2 < rect[j][2] && x1 + 2 > rect[j][0] &&
-                y0 - 2 < rect[j][3] && y1 + 2 > rect[j][1]) {
+            if (x0 - 12 < rect[j][2] && x1 + 12 > rect[j][0] &&
+                y0 - 8 < rect[j][3] && y1 + 8 > rect[j][1]) {
                 clash = true;
                 break;
             }
@@ -1010,6 +1044,249 @@ static void collect_labels(int w, int h, int64_t wx, int64_t wy,
         placed++;
     }
     labels_publish(out, placed);
+}
+
+/* ---- direct rotated RGB565 halo label renderer ---- */
+
+#define LBL_BUF_W 360
+#define LBL_BUF_H 40
+
+static uint8_t s_lbl_alpha[LBL_BUF_W * LBL_BUF_H];
+static uint8_t s_lbl_tmp[LBL_BUF_W * LBL_BUF_H];
+static uint8_t s_lbl_halo[LBL_BUF_W * LBL_BUF_H];
+
+static uint32_t utf8_next(const char **p)
+{
+    const uint8_t *s = (const uint8_t *)(*p);
+    if (!*s) return 0;
+    uint32_t cp = s[0];
+    if (cp < 0x80) {
+        *p += 1;
+        return cp;
+    }
+    if ((cp & 0xE0) == 0xC0 && s[1]) {
+        cp = ((cp & 0x1F) << 6) | (s[1] & 0x3F);
+        *p += 2;
+        return cp;
+    }
+    if ((cp & 0xF0) == 0xE0 && s[1] && s[2]) {
+        cp = ((cp & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+        *p += 3;
+        return cp;
+    }
+    if ((cp & 0xF8) == 0xF0 && s[1] && s[2] && s[3]) {
+        cp = ((cp & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
+             ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+        *p += 4;
+        return cp;
+    }
+    *p += 1;
+    return '?';
+}
+
+static inline uint16_t blend_rgb565(uint16_t bg, uint8_t fr, uint8_t fg,
+                                    uint8_t fb, uint8_t a)
+{
+    if (a == 0) return bg;
+    if (a >= 250) {
+        return (uint16_t)(((fr & 0xF8) << 8) | ((fg & 0xFC) << 3) | (fb >> 3));
+    }
+    const int br = ((bg >> 11) & 0x1F) * 255 / 31;
+    const int bgc = ((bg >> 5) & 0x3F) * 255 / 63;
+    const int bb = (bg & 0x1F) * 255 / 31;
+    const int inv = 255 - a;
+    const int r = (br * inv + fr * a + 127) / 255;
+    const int g = (bgc * inv + fg * a + 127) / 255;
+    const int b = (bb * inv + fb * a + 127) / 255;
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static void __attribute__((optimize("O2")))
+draw_label_rotated(uint16_t *dst, int w, int h, const nav_map_label_t *lbl)
+{
+    const lv_font_t *font = &aabridge_font_24;
+    if (!lbl->name[0]) return;
+
+    /* 1. Measure UTF-8 string width in font pixels. */
+    int text_w = 0;
+    const char *p = lbl->name;
+    while (*p) {
+        const uint32_t cp = utf8_next(&p);
+        const char *peek = p;
+        const uint32_t next_cp = *peek ? utf8_next(&peek) : 0;
+        lv_font_glyph_dsc_t g;
+        if (lv_font_get_glyph_dsc(font, &g, cp, next_cp)) {
+            text_w += g.adv_w;
+        }
+    }
+    if (text_w <= 0) return;
+
+    const int pad = 3;
+    int bw = text_w + pad * 2;
+    int bh = (int)font->line_height + pad * 2;
+    if (bw > LBL_BUF_W) bw = LBL_BUF_W;
+    if (bh > LBL_BUF_H) bh = LBL_BUF_H;
+
+    memset(s_lbl_alpha, 0, (size_t)bw * bh);
+
+    /* 2. Rasterize glyphs into s_lbl_alpha (0..255). */
+    const int baseline = bh - pad - (int)font->base_line;
+    int pen_x = pad;
+    p = lbl->name;
+    while (*p) {
+        const uint32_t cp = utf8_next(&p);
+        const char *peek = p;
+        const uint32_t next_cp = *peek ? utf8_next(&peek) : 0;
+        lv_font_glyph_dsc_t g;
+        if (!lv_font_get_glyph_dsc(font, &g, cp, next_cp)) continue;
+        if (g.box_w > 0 && g.box_h > 0) {
+            const uint8_t *bm = lv_font_get_glyph_bitmap(font, cp);
+            if (bm) {
+                const int ox = pen_x + g.ofs_x;
+                const int oy = baseline - g.ofs_y - g.box_h;
+                for (int gy = 0; gy < g.box_h; gy++) {
+                    const int dy = oy + gy;
+                    if (dy < 0 || dy >= bh) continue;
+                    uint8_t *row = s_lbl_alpha + dy * bw;
+                    for (int gx = 0; gx < g.box_w; gx++) {
+                        const int dx = ox + gx;
+                        if (dx < 0 || dx >= bw) continue;
+                        uint8_t a = 0;
+                        const int idx = gy * g.box_w + gx;
+                        if (g.bpp == 4) {
+                            const uint8_t byte = bm[idx >> 1];
+                            a = (uint8_t)(((idx & 1) ? (byte & 0x0F) : (byte >> 4)) * 17);
+                        } else if (g.bpp == 8) {
+                            a = bm[idx];
+                        } else if (g.bpp == 2) {
+                            const uint8_t byte = bm[idx >> 2];
+                            const int sh = 6 - ((idx & 3) << 1);
+                            a = (uint8_t)(((byte >> sh) & 0x03) * 85);
+                        } else if (g.bpp == 1) {
+                            a = (bm[idx >> 3] & (0x80 >> (idx & 7))) ? 255 : 0;
+                        }
+                        if (a > row[dx]) row[dx] = a;
+                    }
+                }
+            }
+        }
+        pen_x += g.adv_w;
+        if (pen_x >= bw - pad) break;
+    }
+
+    /* 3. Build 2px white halo via separable max filter (softened corners). */
+    for (int y = 0; y < bh; y++) {
+        const uint8_t *src = s_lbl_alpha + y * bw;
+        uint8_t *tmp = s_lbl_tmp + y * bw;
+        for (int x = 0; x < bw; x++) {
+            uint8_t m = src[x];
+            if (x >= 1 && src[x - 1] > m) m = src[x - 1];
+            if (x + 1 < bw && src[x + 1] > m) m = src[x + 1];
+            if (x >= 2) {
+                const uint8_t v = (uint8_t)((src[x - 2] * 210) >> 8);
+                if (v > m) m = v;
+            }
+            if (x + 2 < bw) {
+                const uint8_t v = (uint8_t)((src[x + 2] * 210) >> 8);
+                if (v > m) m = v;
+            }
+            tmp[x] = m;
+        }
+    }
+    for (int y = 0; y < bh; y++) {
+        uint8_t *halo = s_lbl_halo + y * bw;
+        for (int x = 0; x < bw; x++) {
+            uint8_t m = s_lbl_tmp[y * bw + x];
+            if (y >= 1 && s_lbl_tmp[(y - 1) * bw + x] > m) m = s_lbl_tmp[(y - 1) * bw + x];
+            if (y + 1 < bh && s_lbl_tmp[(y + 1) * bw + x] > m) m = s_lbl_tmp[(y + 1) * bw + x];
+            if (y >= 2) {
+                const uint8_t v = (uint8_t)((s_lbl_tmp[(y - 2) * bw + x] * 210) >> 8);
+                if (v > m) m = v;
+            }
+            if (y + 2 < bh) {
+                const uint8_t v = (uint8_t)((s_lbl_tmp[(y + 2) * bw + x] * 210) >> 8);
+                if (v > m) m = v;
+            }
+            halo[x] = m;
+        }
+    }
+
+    /* 4. Label text colour (Organic Maps Light palette). */
+    uint8_t tr = 0x26, tg = 0x2A, tb = 0x30;
+    switch (lbl->kind) {
+        case NAV_V_LABEL_WATER:    tr = 0x15; tg = 0x62; tb = 0x92; break;
+        case NAV_V_LABEL_PARK:     tr = 0x24; tg = 0x66; tb = 0x24; break;
+        case NAV_V_LABEL_LANDMARK: tr = 0x7A; tg = 0x4B; tb = 0x12; break;
+        case NAV_V_LABEL_STREET:   tr = 0x26; tg = 0x2A; tb = 0x30; break;
+        default:                   tr = 0x18; tg = 0x1B; tb = 0x20; break;
+    }
+
+    /* 5. Blit rotated + scaled (0.85x) with bilinear sampling onto dst. */
+    const float scale = (lbl->kind == NAV_V_LABEL_STREET) ? 0.84f : 0.90f;
+    const float inv_scale = 1.0f / scale;
+    const float rad = (float)lbl->angle_ddeg * (0.1f * DEG_TO_RAD);
+    const float ca = cosf(rad), sa = sinf(rad);
+    const float hw = (float)bw * 0.5f * scale;
+    const float hh = (float)bh * 0.5f * scale;
+    const int rx = (int)ceilf(fabsf(ca) * hw + fabsf(sa) * hh) + 1;
+    const int ry = (int)ceilf(fabsf(sa) * hw + fabsf(ca) * hh) + 1;
+
+    int x0 = lbl->x - rx, x1 = lbl->x + rx;
+    int y0 = lbl->y - ry, y1 = lbl->y + ry;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > w - 1) x1 = w - 1;
+    if (y1 > h - 1) y1 = h - 1;
+
+    const float u_cx = (float)bw * 0.5f;
+    const float v_cy = (float)bh * 0.5f;
+    const float ux_step = ca * inv_scale;
+    const float vx_step = -sa * inv_scale;
+
+    for (int sy = y0; sy <= y1; sy++) {
+        const float dy = (float)(sy - lbl->y);
+        const float dx0 = (float)(x0 - lbl->x);
+        float u = u_cx + (dx0 * ca + dy * sa) * inv_scale;
+        float v = v_cy + (-dx0 * sa + dy * ca) * inv_scale;
+        uint16_t *row = dst + (size_t)sy * w;
+        for (int sx = x0; sx <= x1; sx++, u += ux_step, v += vx_step) {
+            const int ui = (int)floorf(u);
+            const int vi = (int)floorf(v);
+            if (ui < 0 || ui >= bw - 1 || vi < 0 || vi >= bh - 1) continue;
+            const int fu = (int)((u - (float)ui) * 256.0f);
+            const int fv = (int)((v - (float)vi) * 256.0f);
+            const int iu = 256 - fu, iv = 256 - fv;
+            const int idx00 = vi * bw + ui;
+            const int idx10 = idx00 + 1;
+            const int idx01 = idx00 + bw;
+            const int idx11 = idx01 + 1;
+
+            const int ha = (s_lbl_halo[idx00] * iu * iv +
+                            s_lbl_halo[idx10] * fu * iv +
+                            s_lbl_halo[idx01] * iu * fv +
+                            s_lbl_halo[idx11] * fu * fv) >> 16;
+            if (ha <= 4) continue;
+            uint16_t px = blend_rgb565(row[sx], 255, 255, 255,
+                                       (uint8_t)((ha * 230) >> 8));
+            const int ta = (s_lbl_alpha[idx00] * iu * iv +
+                            s_lbl_alpha[idx10] * fu * iv +
+                            s_lbl_alpha[idx01] * iu * fv +
+                            s_lbl_alpha[idx11] * fu * fv) >> 16;
+            if (ta > 4) {
+                px = blend_rgb565(px, tr, tg, tb, (uint8_t)ta);
+            }
+            row[sx] = px;
+        }
+    }
+}
+
+static void draw_labels_on_fb(uint16_t *dst, int w, int h)
+{
+    nav_map_label_t labels[NAV_MAP_LABELS_MAX];
+    const int n = nav_map_copy_labels(labels, NAV_MAP_LABELS_MAX);
+    for (int i = 0; i < n; i++) {
+        draw_label_rotated(dst, w, h, &labels[i]);
+    }
 }
 
 int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
@@ -1042,8 +1319,14 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
     const int64_t t0 = esp_timer_get_time();
     nav_route_draw(dst, w, h);
     s_route_us = (uint32_t)(esp_timer_get_time() - t0);
-    /* An arrow while there is a heading to show, a plain dot when standing
-     * still — a parked bike pointing somewhere definite is a lie. */
+
+    /* Collect and draw rotated halo labels directly onto the map framebuffer
+     * (under the rider's arrow so the arrow is always crisp and on top). */
+    float hc, hs;
+    camera_axes(&hc, &hs);
+    collect_labels(w, h, wx, wy, hc, hs, heading);
+    draw_labels_on_fb(dst, w, h);
+
     /* Centred on the rider, the marker belongs in the middle by construction.
      * Dragged away from them it does not, so place it the same way the route
      * line is placed — and let it go off-screen, which is the honest answer
@@ -1063,11 +1346,6 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
         draw_marker(dst, w, h, mx, my);
     }
 
-    /* Names go on a layer of their own so they stay upright; this only
-     * works out where each one belongs and publishes the list. */
-    float hc, hs;
-    camera_axes(&hc, &hs);
-    collect_labels(w, h, wx, wy, hc, hs);
     s_drawn_view = drawn_view;
     s_drawn_camera_heading = heading;
     s_drawn_marker_heading = drawn_marker_heading;

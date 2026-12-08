@@ -110,6 +110,7 @@ float nav_map_camera_heading(void);
  * doubled, a level in gets halved — so a zoom is a coarser or softer map for a
  * second or two rather than an empty one. */
 void nav_map_set_zoom(uint8_t zoom);
+void nav_map_set_camera(int32_t lat_e7, int32_t lon_e7, uint8_t zoom);
 
 /* What drawing the route cost in the last frame, microseconds. */
 uint32_t nav_map_last_route_us(void);
@@ -140,6 +141,7 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted);
 #define NAV_MAP_LABELS_MAX 16
 typedef struct {
     int16_t  x, y;                    /* where the middle of the label goes */
+    int16_t  angle_ddeg;              /* screen rotation in 0.1 deg (-900..+900), 0 = upright */
     uint8_t  kind;                    /* NAV_V_LABEL_* */
     uint8_t  rank;
     char     name[NAV_VECTOR_LABEL_NAME];

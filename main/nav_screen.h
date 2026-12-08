@@ -106,10 +106,14 @@ void nav_screen_set_results(const nav_search_hit_t *hits, size_t n);
 typedef void (*nav_screen_search_cb_t)(const char *query);
 void nav_screen_set_search_cb(nav_screen_search_cb_t cb);
 
-/* The rider's zoom buttons. Called with the level they asked for, already
- * clamped to what the composer can draw. */
-typedef void (*nav_screen_zoom_cb_t)(uint8_t zoom);
+/* The rider's zoom buttons. Called with the clamped tile zoom and the
+ * button direction (+1 zoom in, -1 zoom out). */
+typedef void (*nav_screen_zoom_cb_t)(uint8_t zoom, int8_t delta);
 void nav_screen_set_zoom_cb(nav_screen_zoom_cb_t cb);
+
+/* The rider dragged the map on the touchscreen; dx/dy are panel pixels. */
+typedef void (*nav_screen_pan_cb_t)(int16_t dx, int16_t dy);
+void nav_screen_set_pan_cb(nav_screen_pan_cb_t cb);
 
 /* The rider pressed the rotate button: -1 means "follow GPS" (heading-up),
  * 0 means the original north-up view. The map changes at once; the callback
