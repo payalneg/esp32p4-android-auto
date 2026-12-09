@@ -1,16 +1,16 @@
 @echo off
 :: Windows counterpart of scripts/install_app.sh — adb-install a staged release
-:: APK. With no argument, picks the newest release\aa_bridge-*.apk.
+:: APK. With no argument, picks the newest release\vesc-display-lite-*.apk.
 ::
 :: Usage:
-::   scripts\install_app.bat            newest release\aa_bridge-*.apk
-::   scripts\install_app.bat 0.3.6      release\aa_bridge-0.3.6.apk
+::   scripts\install_app.bat            newest release\vesc-display-lite-*.apk
+::   scripts\install_app.bat 0.3.74     release\vesc-display-lite-0.3.74.apk
 ::   scripts\install_app.bat path\to.apk
 setlocal enabledelayedexpansion
 
 set ROOT=%~dp0..
 set REL=%ROOT%\release
-set PKG=com.aabridge.aa_bridge
+set PKG=com.vescdisplay.lite
 
 where adb >nul 2>nul
 if %errorlevel% neq 0 (
@@ -21,16 +21,16 @@ if %errorlevel% neq 0 (
 set ARG=%1
 if "%ARG%"=="" (
     set APK=
-    for /f "delims=" %%I in ('python -c "import glob, os; a=sorted(glob.glob(r'%REL%' + '/aa_bridge-*.apk'), key=os.path.getmtime); print(a[-1] if a else '')"') do set APK=%%I
+    for /f "delims=" %%I in ('python -c "import glob, os; a=sorted(glob.glob(r'%REL%' + '/vesc-display-lite-*.apk'), key=os.path.getmtime); print(a[-1] if a else '')"') do set APK=%%I
     if "!APK!"=="" (
-        echo install_app: no release\aa_bridge-*.apk found - run scripts\release.bat first 1>&2
+        echo install_app: no release\vesc-display-lite-*.apk found - run scripts\release.bat first 1>&2
         exit /b 1
     )
 ) else (
     if exist "%ARG%" (
         set APK=%ARG%
     ) else (
-        set APK=%REL%\aa_bridge-%ARG%.apk
+        set APK=%REL%\vesc-display-lite-%ARG%.apk
     )
 )
 

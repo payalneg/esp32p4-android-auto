@@ -124,7 +124,7 @@ if exist .env (
 echo ==^> staging release artifacts
 if not exist release mkdir release
 del /q release\esp32p4_android_auto-*.bin 2>nul
-del /q release\aa_bridge-*.apk 2>nul
+del /q release\aa_bridge-*.apk release\vesc-display-*.apk 2>nul
 
 for %%B in (%BOARDS%) do (
     copy /Y "build_%%B\esp32p4_android_auto.bin" "release\esp32p4_android_auto-%%B-%FW_VER%.bin" >nul
@@ -136,14 +136,14 @@ for %%B in (%BOARDS%) do (
     python -m esptool --chip !CHIP! merge_bin -o "release\esp32p4_android_auto-%%B-%FW_VER%-merged.bin" !PAIRS! >nul
     if !errorlevel! neq 0 exit /b !errorlevel!
 )
-copy /Y "%APK%" "release\aa_bridge-%APP_VER%.apk" >nul
+copy /Y "%APK%" "release\vesc-display-lite-%APP_VER%.apk" >nul
 
 echo ==^> done.
 for %%B in (%BOARDS%) do (
     echo     firmware : release\esp32p4_android_auto-%%B-%FW_VER%.bin
     echo     flasher  : release\esp32p4_android_auto-%%B-%FW_VER%-merged.bin
 )
-echo     apk      : release\aa_bridge-%APP_VER%.apk
+echo     apk      : release\vesc-display-lite-%APP_VER%.apk
 echo.
 echo Review, then commit:
 echo     git add -A version.txt flutter-application/pubspec.yaml release/

@@ -11,7 +11,7 @@
 #   4. flutter build apk --release        (bundles all firmwares for over-WiFi OTA;
 #                                          the app auto-selects by board model)
 #   5. copy artifacts → release/esp32p4_android_auto-<board>-<fw>.bin (per board)
-#                       + release/vesc-display-settings-<app>.apk
+#                       + release/vesc-display-lite-<app>.apk
 #
 # Usage:
 #   scripts/release.sh                 # patch-bump both fw and app
@@ -147,7 +147,7 @@ fi
 # --- stage versioned artifacts (keep only the latest of each kind) ------------
 echo "==> staging release artifacts"
 mkdir -p release
-rm -f release/esp32p4_android_auto-*.bin release/vesc-display-settings-*.apk
+rm -f release/esp32p4_android_auto-*.bin release/aa_bridge-*.apk release/vesc-display-lite-*.apk
 for board in "${BOARDS[@]}"; do
     cp "build_${board}/esp32p4_android_auto.bin" \
        "release/esp32p4_android_auto-${board}-${NEW_FW}.bin"
@@ -166,7 +166,7 @@ print(" ".join("%s %s/%s"%(a,bdir,f) for a,f in sorted(fa.items(),key=lambda kv:
         -o "release/esp32p4_android_auto-${board}-${NEW_FW}-merged.bin" \
         $pairs >/dev/null
 done
-cp "$APK"                            "release/vesc-display-settings-${NEW_APP}.apk"
+cp "$APK"                            "release/vesc-display-lite-${NEW_APP}.apk"
 
 echo
 echo "==> done."
@@ -175,7 +175,7 @@ for board in "${BOARDS[@]}"; do
     echo "    flasher  : release/esp32p4_android_auto-${board}-${NEW_FW}-merged.bin"
 done
 cat <<EOF
-    apk      : release/vesc-display-settings-${NEW_APP}.apk
+    apk      : release/vesc-display-lite-${NEW_APP}.apk
     USB flash: release/flash.command (Mac) / release/flash.bat (Windows)
 
 Review, then commit:
