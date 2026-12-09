@@ -1,7 +1,7 @@
 name: vesc_display_lite
 description: "VESC Display Lite: setup and service app for the ESP32-P4 head unit."
 publish_to: 'none'
-version: 0.3.74+139
+version: 0.3.74+140
 
 environment:
   sdk: ^3.7.2

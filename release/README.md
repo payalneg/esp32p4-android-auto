@@ -1,9 +1,33 @@
-# Firmware 1.3.60 / Android app 0.3.73
+# Firmware 1.4.0 / Android app 0.3.74
 
-ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 138, compile SDK 36.
+ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 140, compile SDK 36.
 The APK carries all four P4 OTA images: `waveshare`, `waveshare-rev3`,
 `jc4880` and `jc4880-rev3`. S3 remains paused and is not included in this
 release or the app bundle.
+
+## Changes in 1.4.0
+
+### Vector map rendering & rotated halo street labels
+
+- **Organic Maps Light palette:** refreshed vector tile colors and road
+  widths (7 road classes + vivid cyan-blue cycleways, warm-beige buildings with
+  crisp outlines, light-green parks, raised per-tile label limit to 10).
+- **Rotated halo street labels:** street names are rendered directly onto
+  the RGB565 map framebuffer with a 2 px white halo (no rectangular boxes) and
+  bilinearly rotated along each street's tangent angle, always kept upright and
+  readable in both `AUTO` and `NORTH` modes.
+- **Always-visible directional arrow & stationary compass rotation:** the blue
+  rider arrow is always shown (enlarged for legibility) and rotates smoothly in
+  `AUTO` / `NORTH` modes from the phone's live compass even when stationary.
+- **Protocol:** added the `NAV_OP_CAMERA (0x11)` handler in `ble_nav.c`.
+
+### Companion app: the Lite split
+
+- The phone app on this branch no longer carries the navigator: maps and
+  routing live in the separate VESC Display Navigator app
+  (`com.vescdisplay.navigator`). This app keeps the BLE link, settings,
+  firmware/OTA, file manager and the LISP editor.
+- The release APK is staged as `release/vesc-display-lite-<version>.apk`.
 
 ## Changes in 1.3.60
 
