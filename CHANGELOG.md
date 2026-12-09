@@ -9,6 +9,40 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
+## 1.3.60 — 2026-12-07 (Android app 0.3.73)
+
+### JK-BMS: a 289 mV imbalance was throwing away every frame
+
+A JK-BD6A20S15P (hw `20H`, sw `20.25`, 20S / 50 Ah) showed "Connected" and no
+values. The link and the requests were fine — the pack streams 300-byte
+cell-info frames immediately — but every frame was dropped by the layout
+detector:
+
+- The pack is a **20S pack in the 32-cell layout**, and its real cell delta is
+  **289 mV**. `layout_matches()` rejected any delta above **250 mV**, so the
+  32S summary block was refused even though the enabled-cell bitmask (20 bits),
+  the average (3969 mV vs 3969.14 measured) and the delta all agreed.
+- Both layouts then "failed", and the fallback `d[60..61] > 1000` — the old
+  "cell 28 is a real voltage" probe — is **zero for any 20S pack in a 32S
+  frame**, so it chose 24S and decoded the 32S frame with 24S offsets:
+  voltage 0.372 V, capacity 0 Ah. `parse_cell_info()` dropped that with
+  `voltage out of range`, and the UI stayed on "Connected".
+- The host tool had the same two bugs (`detect_variant()` returned
+  `JK02_24S`, 0.37 V, 0 % SOC on the same capture).
+
+Fixes:
+
+- The delta bound is now **2000 mV** — a pack can legitimately be far out of
+  balance, and the mask/mean/delta cross-checks already pin the layout down.
+- The fallback compares each layout's **enabled-cell bitmask with the number of
+  live cells** instead of probing cell 28, which cannot work for packs below
+  32 cells.
+- `tools/jkbms/jkbms.py` gets the same two changes, plus a captured-style
+  regression test (20S/32S, 289 mV) and one for the bitmask fallback.
+
+The same frame now decodes as 32S: 79.37 V, 85 %, 42.70/50.00 Ah, 101 cycles,
+SOH 100 %, MOS 29.5 / T1 29.5 / T2 29.6 °C, cells 3.790..4.079 V.
+
 ## 1.3.59 — 2026-12-07 (Android app 0.3.72+137)
 
 ### JK-BMS: still "no data" on some packs — second pass, and the log now says why
