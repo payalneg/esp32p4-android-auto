@@ -209,12 +209,19 @@ CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
 # Dual-role: we advertise a GATT server (peripheral, for the phone) AND act
 # as a central/GATT-client to connect to external BLE devices — the cadence
-# sensor (PAS), the CSC wheel-speed sensor, and (in BLE link mode) the VESC
-# Express adapter that replaces the CAN bus — scan (OBSERVER) + connect
-# (CENTRAL) + service discovery / subscribe (GATT_CLIENT). The C6 controller
-# is role-agnostic so no slave rebuild is needed. MAX_CONNECTIONS = 2
-# peripheral (phone app + VESC Tool) + 3 central (cadence, speed sensor,
-# VESC adapter).
+# sensor (PAS), the CSC wheel-speed sensor, the JK-BMS battery and (in BLE
+# link mode) the VESC Express adapter that replaces the CAN bus — scan
+# (OBSERVER) + connect (CENTRAL) + service discovery / subscribe
+# (GATT_CLIENT).
+#
+# This is the HOST's idea of the link budget, and it must not exceed what the
+# controller on the C6 will actually hold: that is CONFIG_BT_LE_MAX_CONNECTIONS
+# in tools/c6_slave_fw/sdkconfig.defaults.esp32c6, and its controller-only
+# default is 3 — with this file at 6 the fourth link was refused by the
+# controller while the host believed it had room, so the phone and the sensors
+# kept locking each other out at random. Both sides are 6 now: 2 peripheral
+# (phone app + VESC Tool) + 4 central, and ble_central_arb.c keeps one object
+# free for the phone so a sensor can never take the last slot.
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
 CONFIG_BT_NIMBLE_GATT_CLIENT=y

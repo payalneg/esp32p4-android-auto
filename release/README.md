@@ -1,3 +1,46 @@
+# Firmware 1.3.61 / Android app 0.3.74
+
+ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 139, compile SDK 36.
+The APK carries all four P4 OTA images: `waveshare`, `waveshare-rev3`,
+`jc4880` and `jc4880-rev3`. S3 remains paused and is not included in this
+release or the app bundle (its controller setting is fixed in the source, see
+below).
+
+## Changes in 1.3.61
+
+### The BLE link budget was three, not six — and the phone paid for it
+
+Intermittent "the battery will not connect" **or** "the navigator app has no
+link", never both at once: a hard link ceiling, not a flaky sensor.
+
+- The P4 host is built for six links
+  (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=6`: phone app + VESC Tool + cadence +
+  wheel speed + VESC-Express adapter + JK-BMS). The **controller, however, is
+  on the ESP32-C6**, and the controller-only default there is
+  **`CONFIG_BT_LE_MAX_CONNECTIONS=3`** — the fourth link was refused by the
+  radio while the host believed it had room. Whichever device lost the race
+  went away, and it was random.
+- The embedded C6 image is rebuilt from the same esp_hosted **2.12.13** with
+  `CONFIG_BT_LE_MAX_CONNECTIONS=6`. Its version string does not change, so
+  `main/c6_ota.c` now also compares a **configuration tag** in NVS: the first
+  boot after this update reflashes the C6 ("Don't power off"), reboots, and
+  every later boot skips it.
+- `ble_central_arb.c` keeps one connection object free for the phone (a sensor
+  is retried, the phone is not) and retries a connect that failed with
+  `ENOMEM`/`EBUSY` every 2 s instead of waiting for a GAP event that never
+  comes. `ble_host.c` retries advertising every 2 s, so a full pool can no
+  longer leave the unit silently unfindable.
+- New debug-bridge command **`blelinks`** prints the budget: free objects,
+  reserved count, arbiter state and every link's role/MTU/interval/peer.
+- ESP32-S3 board (not in this release): `CONFIG_BT_CTRL_BLE_MAX_ACT=10`, same
+  class of limit — the controller counts connections *and* the advertiser and
+  the connect-initiator.
+
+Verify after flashing: the log shows
+`c6_ota: slave runs the same esp_hosted but a different configuration (want cfg tag bt6) — reflashing`,
+then on the next boot `... skipping OTA`; `blelinks` reports
+`pool 6 object(s)`.
+
 # Firmware 1.3.60 / Android app 0.3.73
 
 ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 138, compile SDK 36.

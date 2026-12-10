@@ -9,6 +9,53 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
+## 1.3.61 — 2026-12-10 (Android app 0.3.74)
+
+### The BLE link budget was three, not six — and the phone paid for it
+
+Intermittent "the battery will not connect" **or** "the navigator app has no
+link", never both at once, depending on what happened to be up: that is a hard
+link ceiling, not a flaky sensor.
+
+- `main/` is built with `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=6` — 2 peripheral
+  (phone app, VESC Tool) + 4 central (cadence, wheel speed, VESC-Express
+  adapter, JK-BMS). The **controller is not on the P4**: it is the ESP-Hosted
+  slave firmware on the C6, and its controller-only default is
+  **`CONFIG_BT_LE_MAX_CONNECTIONS=3`**. The host believed it had six objects;
+  the radio had three. The fourth link was refused at the controller, so
+  whichever of "phone" and "fourth sensor" lost the race went away — and the
+  loser was random, because nothing in the head unit ever counted the real
+  budget.
+- The embedded C6 image is now built with `CONFIG_BT_LE_MAX_CONNECTIONS=6`
+  (`tools/c6_slave_fw/sdkconfig.defaults.esp32c6`). Rebuild recipe is in
+  `CLAUDE.md`; the blob is `components/c6_ota_partition/slave_fw_bin/`.
+- Its esp_hosted version is unchanged, so the old version check in
+  `main/c6_ota.c` would have skipped the update on every unit already at
+  2.12.x. There is a second, independent trigger now: a **configuration tag**
+  (`C6_CFG_TAG`) in NVS. Bump it whenever the blob's *configuration* changes;
+  each device flashes it exactly once and then skips, without the
+  reflash-every-boot of `CONFIG_C6_OTA_FORCE`.
+- The same ceiling exists on the **S3 board**, where the controller is in the
+  image: `CONFIG_BT_CTRL_BLE_MAX_ACT` counts activities, not just links (each
+  connection, the advertiser and the connect-initiator take one), and the
+  default 6 leaves nothing over for advertising at six links.
+  `sdkconfig.defaults.s3touch4` now sets 10.
+- `scripts/build_c6_slave_fw.sh` reproduces the C6 rebuild (the slave project
+  itself is scratch, `tools/` is not committed), applies the setting, refuses
+  to pack an image without it, and reminds about the tag.
+- `ble_central_arb.c` keeps **one connection object free for the phone**
+  (`ARB_PERIPH_RESERVE`) — a sensor is retried by the arbiter, a phone that
+  cannot get in just fails. It also gained a 2 s retry timer: a
+  `ble_gap_connect()` that failed with `BLE_HS_ENOMEM`/`EBUSY`, or a slot that
+  came free because someone hung up (no GAP event of ours), used to leave the
+  slot "wanted" until reboot.
+- `ble_host.c` retries advertising every 2 s. `ble_gap_adv_start()` returns
+  `BLE_HS_ENOMEM` while every connection object is taken, and the head unit
+  then stayed unfindable until something else produced an event.
+- New debug command **`blelinks`** (`main/debug_cmds.c`) prints the budget:
+  free objects, reserved count, arbiter state, and every link's role/MTU/
+  interval/peer. This is the one command to ask for the next time it happens.
+
 ## 1.3.60 — 2026-12-07 (Android app 0.3.73)
 
 ### JK-BMS: a 289 mV imbalance was throwing away every frame

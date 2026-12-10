@@ -46,6 +46,16 @@ static const char *TAG = "ble_host";
  * slots (CONFIG_BT_NIMBLE_MAX_CONNECTIONS) stay reserved for those four. */
 #define MAX_PERIPH_LINKS 2
 
+/* Advertising is retried on this period, because its failure is silent and
+ * self-perpetuating: ble_gap_adv_start() refuses to start a connectable
+ * advertiser while every connection object is taken (BLE_HS_ENOMEM), and a
+ * phone that cannot connect generates no GAP event of ours — so before this
+ * timer the head unit could stay unfindable until the sensors happened to
+ * drop. Cheap: it no-ops while advertising is up. */
+#define ADV_RETRY_MS 2000
+
+static esp_timer_handle_t s_adv_retry;
+
 static uint8_t       s_own_addr_type;
 static bool          s_started;
 static volatile bool s_connected;
@@ -82,6 +92,14 @@ static uint8_t count_periph_links(void)
         if (d.role == BLE_GAP_ROLE_SLAVE) n++;
     }
     return n;
+}
+
+static void adv_retry_cb(void *arg)
+{
+    (void)arg;
+    if (s_periph_links >= MAX_PERIPH_LINKS) return;
+    s_periph_links = count_periph_links();
+    if (s_periph_links < MAX_PERIPH_LINKS) start_advertising();
 }
 
 /* One phone, one link.
@@ -272,7 +290,11 @@ static void start_advertising(void)
     rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER,
                            &params, gap_event_cb, NULL);
     if (rc != 0) {
-        ESP_LOGE(TAG, "ble_gap_adv_start rc=%d", rc);
+        /* ENOMEM here means "no connection object free" — the link budget is
+         * full, not the advertiser broken. Either way the retry timer will
+         * pick it up. */
+        ESP_LOGW(TAG, "ble_gap_adv_start rc=%d (%s) — will retry",
+                 rc, rc == BLE_HS_ENOMEM ? "no free connection object" : "busy");
         return;
     }
     ESP_LOGI(TAG, "advertising as \"%s\" (NUS in adv, name in scan rsp)",
@@ -311,6 +333,17 @@ static void on_sync_cb(void)
              addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
 
     start_advertising();
+
+    if (s_adv_retry == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback = adv_retry_cb,
+            .name     = "ble_adv_retry",
+        };
+        if (esp_timer_create(&args, &s_adv_retry) == ESP_OK) {
+            esp_timer_start_periodic(s_adv_retry, ADV_RETRY_MS * 1000ULL);
+        }
+    }
+
     if (boot_guard_recovery()) return;
 
     /* Dual-role: now that the stack is synced and the own address type is

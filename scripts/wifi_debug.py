@@ -3,7 +3,7 @@
 
 Talks to the head unit's TCP debug port (default 3333) over its own Wi-Fi:
   * tails the log — live, preceded by the last kilo-bytes of the boot log;
-  * runs any bridge command (`tasks`, `lvtimers`, `uimode`, `navstat`, ...);
+  * runs any bridge command (`tasks`, `lvtimers`, `uimode`, `navstat`, `blelinks`, ...);
   * grabs a screenshot of the live LVGL screen and saves it;
   * injects touch (tap / swipe / down-move-up).
 

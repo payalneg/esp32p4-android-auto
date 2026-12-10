@@ -368,11 +368,22 @@ NUS-мост для телефона) зовут `vesc_link_send[_sync]()`, а �
 - **Чего нет по BLE:** головное устройство не видно в CAN-скане VESC Tool (нас
   нет на шине), а температуры второй головы вместо широковещательных `STATUS_4`
   опрашиваются раз в секунду (`vesc_head2_poll_loop`).
-- **Бюджет BLE:** `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=5` (2 периферийных —
-  телефон и VESC Tool, 3 центральных — каденс, скорость, адаптер) и
-  `ARB_MAX_SLOTS 3` в `main/ble_central_arb.c`. VESC Express держит только
-  одно соединение: если к нему подключён VESC Tool с телефона, дисплей не
-  подключится.
+- **Бюджет BLE — два потолка, и они должны совпадать.** Хост
+  (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=6`) — это 2 периферийных (телефон и VESC
+  Tool) + 4 центральных (каденс, скорость, адаптер, JK-BMS); `ARB_MAX_SLOTS 4`
+  в `main/ble_central_arb.c` (пятый клиент не зарегистрируется). Но контроллер
+  живёт **на C6**, и у него свой потолок — `CONFIG_BT_LE_MAX_CONNECTIONS` в
+  `tools/c6_slave_fw/sdkconfig.defaults.esp32c6`; дефолт контроллер-онли
+  сборки — **3**, и тогда четвёртое соединение отбивает радио, а не хост.
+  Симптом ровно такой: «то аккумулятор не подключился, то навигатора нет
+  связи» — кто первый занял три слота, тот и живёт. Оба числа держать
+  равными. Арбитр при этом всегда оставляет один объект телефону
+  (`ARB_PERIPH_RESERVE`), потому что сенсор он переспросит, а телефон — нет.
+- **Пересборка C6 меняет конфигурацию, но не версию** esp_hosted, поэтому
+  `main/c6_ota.c` сравнивает ещё и **тег конфигурации** (`C6_CFG_TAG`, NVS
+  `c6ota/cfg`): при изменении конфигурации блоба тег надо поднять — каждая
+  плата перепрошьёт C6 один раз и дальше пропустит. `CONFIG_C6_OTA_FORCE`
+  для этого не годится: он шьёт при каждой загрузке.
 
 ## Поддержка нескольких девайсов (мульти-борд)
 
@@ -573,8 +584,11 @@ CONFIG_DEBUG_WIFI_BRIDGE_BACKLOG_KB=32
 - **Что отдаёт:** живой `ESP_LOG` (из PSRAM-кольца `components/log_capture`,
   оно ведётся с самого старта, так что при подключении клиент получает ещё и
   хвост boot-лога — `log_capture_read()`), плюс `screenshot`/`tap`/`swipe`/
-  `uimode`/`tasks`/`lvtimers`/`navstat` — те же самые команды, один код на оба
-  транспорта (`main/debug_cmds.c`, синк `debug_out_t`).
+  `uimode`/`tasks`/`lvtimers`/`navstat`/`blelinks` — те же самые команды, один
+  код на оба транспорта (`main/debug_cmds.c`, синк `debug_out_t`). `blelinks`
+  — это бюджет BLE-связей: кто держит какие слоты, роль, MTU и сколько объектов
+  свободно; первое, что стоит спросить, когда «то аккумулятор не подключился, то
+  навигатора нет связи».
 - **Адрес:** SoftAP → `192.168.4.1:3333`; прошивка пишет строку
   `dbg_wifi: debug bridge on <ip>:3333`.
 - **Хост:** `python scripts/wifi_debug.py logs` (ещё `--grep`, `--save`,
@@ -604,22 +618,34 @@ git clone --depth 1 https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4.
 git clone --depth 1 https://github.com/waveshareteam/ESP32-S3-Touch-LCD-4 waveshare_s3_4
 
 # tools/c6_slave_fw — slave firmware build (нужно при апдейте network_adapter.bin)
-cd <repo_root>/tools && idf.py create-project-from-example "espressif/esp_hosted^2.12.6:slave"
-mv slave c6_slave_fw && cd c6_slave_fw && idf.py set-target esp32c6 && idf.py build
-cp build/network_adapter.bin ../../components/c6_ota_partition/slave_fw_bin/
+# Лучше скриптом: он берёт esp_hosted ровно той же версии, что у хоста, и сам
+# проставляет потолок BLE-соединений контроллера (CONFIG_BT_LE_MAX_CONNECTIONS,
+# держать равным CONFIG_BT_NIMBLE_MAX_CONNECTIONS в sdkconfig.defaults) и
+# упаковывает блоб. После сборки поднять C6_CFG_TAG в main/c6_ota.c, иначе
+# версия esp_hosted та же и OTA пропустится:
+scripts/build_c6_slave_fw.sh
+
+# Вручную это то же самое:
+cd <repo_root> && cp -R managed_components/espressif__esp_hosted/slave tools/c6_slave_fw
+cd tools/c6_slave_fw && idf.py set-target esp32c6 && idf.py build
+gzip -9 -c build/network_adapter.bin > ../../components/c6_ota_partition/slave_fw_bin/network_adapter.bin.gz
 
 # tools/c6_ota_flasher — standalone OTA-flasher (на случай если основная прошивка
 # поломается и нужно прошить C6 отдельным проектом)
-cd .. && idf.py create-project-from-example "espressif/esp_hosted^2.12.6:host_performs_slave_ota"
+cd <repo_root>/tools && idf.py create-project-from-example "espressif/esp_hosted^2.12.13:host_performs_slave_ota"
 mv host_performs_slave_ota c6_ota_flasher
 ```
 
 ## Прошивка C6 (ESP-Hosted slave) встраивается в основной бинарь
 
 `network_adapter.bin` под ESP32-C6 лежит в
-`components/c6_ota_partition/slave_fw_bin/` и через `EMBED_FILES`
+`components/c6_ota_partition/slave_fw_bin/` (gzip) и через `EMBED_FILES`
 встраивается в `esp32p4_android_auto.bin` как блоб в `.rodata`.
 При старте `main/c6_ota.c` сравнивает версию C6 с версией хоста
 (через `esp_hosted_get_coprocessor_fwversion`) и при несовпадении
 шлёт встроенный блоб через SDIO как OTA-апдейт. После апдейта
 P4 ребутится; на следующем заходе версии совпадают, OTA пропускается.
+Второе условие — **тег конфигурации** (`C6_CFG_TAG` в том же файле, NVS
+`c6ota/cfg`): конфигурацию контроллера можно поменять, не меняя версию
+esp_hosted, и версия такой апдейт не увидит. Меняешь sdkconfig славера —
+поднимай тег, каждая плата перепрошьёт C6 один раз.

@@ -10,12 +10,49 @@
 #include "esp_hosted_ota.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "sdkconfig.h"
 
 #include "ota_partition.h"
 #include "ota_screen.h"
 
 static const char *TAG = "c6_ota";
+
+/* Configuration tag of the embedded C6 image.
+ *
+ * The version check below only catches a *new esp_hosted*: rebuild the slave
+ * with a different sdkconfig and its version string stays the same, so every
+ * unit would keep its old configuration for ever. This is the second
+ * condition — bump the string whenever the blob's configuration changes and
+ * each device reflashes it exactly once.
+ *
+ *   bt6 — CONFIG_BT_LE_MAX_CONNECTIONS=6 (was the controller default, 3:
+ *         the fourth BLE link was refused, so the phone and the sensors kept
+ *         locking each other out).
+ */
+#define C6_CFG_TAG "bt6"
+#define C6_NVS_NS  "c6ota"
+#define C6_NVS_KEY "cfg"
+
+static bool cfg_tag_matches(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(C6_NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    char tag[16] = { 0 };
+    size_t len = sizeof(tag) - 1;
+    bool ok = (nvs_get_str(h, C6_NVS_KEY, tag, &len) == ESP_OK &&
+               strcmp(tag, C6_CFG_TAG) == 0);
+    nvs_close(h);
+    return ok;
+}
+
+static void cfg_tag_store(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(C6_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_str(h, C6_NVS_KEY, C6_CFG_TAG) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
 
 /* Last successfully-read slave version, formatted as "MAJ.MIN.PAT". Cleared
  * if the read fails on the current boot so the UI doesn't show stale data
@@ -96,13 +133,23 @@ c6_ota_status_t c6_ota_check_and_update(void)
                                               ESP_HOSTED_VERSION_MINOR_1,
                                               ESP_HOSTED_VERSION_PATCH_1);
     uint32_t slave = ESP_HOSTED_VERSION_VAL(slave_ver.major1, slave_ver.minor1, slave_ver.patch1);
-    if (vret == ESP_OK && (host_ver & 0xFFFFFF00) == (slave & 0xFFFFFF00)) {
+    bool version_matches = (vret == ESP_OK &&
+                            (host_ver & 0xFFFFFF00) == (slave & 0xFFFFFF00));
+    bool cfg_matches = cfg_tag_matches();
+    if (version_matches && cfg_matches) {
 #if CONFIG_C6_OTA_FORCE
         ESP_LOGW(TAG, "Slave matches but C6_OTA_FORCE=y — running anyway");
 #else
-        ESP_LOGI(TAG, "Slave already matches host major.minor — skipping OTA");
+        ESP_LOGI(TAG, "Slave already matches host major.minor and cfg tag %s "
+                      "— skipping OTA", C6_CFG_TAG);
         return C6_OTA_STATUS_NOT_REQUIRED;
 #endif
+    }
+    if (version_matches && !cfg_matches) {
+        /* Same esp_hosted release, different configuration baked into the
+         * blob — exactly the case the version check cannot see. */
+        ESP_LOGW(TAG, "slave runs the same esp_hosted but a different "
+                      "configuration (want cfg tag %s) — reflashing", C6_CFG_TAG);
     }
 
     ESP_LOGW(TAG, "Slave needs update — running OTA");
@@ -115,6 +162,10 @@ c6_ota_status_t c6_ota_check_and_update(void)
         ota_screen_set_status("Update failed");
         return C6_OTA_STATUS_FAILED;
     }
+
+    /* The new image carries the configuration this build expects; remember
+     * that so the next boot does not flash it again. */
+    cfg_tag_store();
 
     if (slave_supports_activate(&slave_ver)) {
         if (esp_hosted_slave_ota_activate() != ESP_OK) {

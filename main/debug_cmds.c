@@ -21,6 +21,7 @@
 #include "esp_cache.h"
 #include "esp_rom_crc.h"
 #include "mbedtls/base64.h"
+#include "host/ble_att.h"
 #if CONFIG_ESP_CONSOLE_UART
 #include "driver/uart.h"
 #endif
@@ -28,6 +29,8 @@
 #include "lvgl.h"
 #include "bsp/esp-bsp.h"
 #include "esp_timer.h"
+#include "ble_central_arb.h"
+#include "ble_host.h"
 #include "img_jpeg.h"
 #include "notif_bridge.h"
 #include "touch_input.h"
@@ -632,6 +635,48 @@ static int cmd_navvec(int argc, char **argv)
     return 0;
 }
 
+/* The BLE link budget — the answer to "sometimes the battery will not connect,
+ * sometimes the navigator app will not". Both roles share one pool of
+ * connection objects, and the controller on the ESP32-C6 has a smaller pool
+ * than the host is configured for (CONFIG_BT_LE_MAX_CONNECTIONS in the slave
+ * firmware). This prints who holds what, and how many are left. */
+static int cmd_blelinks(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+
+    ble_arb_stats_t a;
+    ble_arb_get_stats(&a);
+    emit("pool %d object(s): free %d, %d kept for the phone\n",
+         CONFIG_BT_NIMBLE_MAX_CONNECTIONS, a.free_conn, a.reserve);
+    emit("central arbiter: %d client(s), %d wanting, pending=%d, scan %s\n",
+         a.slots, a.wanting, a.pending,
+         a.scan_suspended ? "suspended" : "idle");
+
+    int links = 0;
+    for (uint16_t h = 0; h < CONFIG_BT_NIMBLE_MAX_CONNECTIONS; h++) {
+        struct ble_gap_conn_desc d;
+        if (ble_gap_conn_find(h, &d) != 0) continue;
+        links++;
+        emit("conn %u %-6s mtu=%u itvl=%u lat=%u timeout=%u "
+             "peer=%02x:%02x:%02x:%02x:%02x:%02x\n",
+             (unsigned)h,
+             d.role == BLE_GAP_ROLE_SLAVE ? "phone" : "central",
+             (unsigned)ble_att_mtu(d.conn_handle),
+             (unsigned)d.conn_itvl, (unsigned)d.conn_latency,
+             (unsigned)d.supervision_timeout,
+             d.peer_id_addr.val[5], d.peer_id_addr.val[4],
+             d.peer_id_addr.val[3], d.peer_id_addr.val[2],
+             d.peer_id_addr.val[1], d.peer_id_addr.val[0]);
+    }
+    emit("%d link(s) up (host %s)\n", links,
+         ble_host_is_connected() ? "linked" : "idle");
+    if (links >= CONFIG_BT_NIMBLE_MAX_CONNECTIONS) {
+        emit("pool exhausted — a new phone or sensor is refused until one "
+             "hangs up\n");
+    }
+    return 0;
+}
+
 static int cmd_navstat(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -702,6 +747,7 @@ static const debug_cmd_t s_cmds[] = {
     { "touchup",    "Release the held press", cmd_touchup },
     { "lvtimers",   "List LVGL timers with period and time until due", cmd_lvtimers },
     { "tasks",      "Per-task CPU% over a 1 s window + prio/core/stack HWM", cmd_tasks },
+    { "blelinks",   "BLE link budget: connections held, roles, free objects", cmd_blelinks },
     { "uimode",     "Show or set the full-screen mode: vesc|aa|nav|toggle", cmd_uimode },
 #if CONFIG_AA_ENABLE
     { "navwarp",    "Time a full-screen rotated copy, as a heading-up map would "

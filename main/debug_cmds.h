@@ -18,6 +18,7 @@ extern "C" {
  *   tap <x> <y> / swipe <x1> <y1> <x2> <y2> [ms]
  *   touchdown <x> <y> / touchmove <x> <y> / touchup
  *   tasks / lvtimers / uimode [vesc|aa|nav|toggle]
+ *   blelinks  (BLE link budget: connections held, roles, free objects)
  *   navstat / navvec <z> <x> <y> / navheading [auto|0..359] / navwarp [deg] [blk]
  *   mic [seconds]
  *

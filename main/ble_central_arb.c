@@ -2,8 +2,10 @@
 
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include "host/ble_hs.h"
 
@@ -15,6 +17,27 @@ static const char *TAG = "ble_arb";
  * attempt itself on expiry and reports a failed CONNECT to the owner, which
  * re-requests; the arbiter then hands the initiator to the other slot. */
 #define ARB_WINDOW_MS 8000
+
+/* One connection object is always left free for the peripheral role.
+ *
+ * The phone (navigator app, VESC Tool) dials in: it cannot be queued, and when
+ * every slot is taken the controller just refuses the link — the phone then
+ * shows "cannot connect" while the sensors look perfectly healthy. A central
+ * client, by contrast, can wait: this arbiter retries it. So the four central
+ * clients share at most MAX_CONNECTIONS - ARB_PERIPH_RESERVE slots.
+ *
+ * This is only half of the budget: the controller on the ESP32-C6 has its own
+ * CONFIG_BT_LE_MAX_CONNECTIONS (3 by default in the ESP-Hosted slave firmware,
+ * i.e. fewer than the host admits to having). Keep the two equal — see
+ * tools/c6_slave_fw/sdkconfig.defaults.esp32c6. */
+#define ARB_PERIPH_RESERVE 1
+
+/* A connect can fail for reasons that never produce a GAP event of ours —
+ * ble_gap_connect() returning BLE_HS_ENOMEM when no connection object is
+ * free, or BLE_HS_EBUSY because a scan owned it — and a phone hanging up does
+ * not notify us at all. Before this timer existed such a slot stayed "wanted"
+ * forever and only a reboot brought the sensor back. */
+#define ARB_RETRY_MS 2000
 
 typedef struct {
     bool              used;
@@ -35,6 +58,27 @@ static bool       s_scan_suspended;
 static int        s_next;           /* round-robin cursor */
 
 static void arb_evaluate(void);
+
+/* NimBLE's free connection objects. Every abortive path in arb_evaluate (and
+ * the deferred retry) hinges on this: the stack is the only authority on how
+ * many links can still be made. */
+static int conn_free_slots(void)
+{
+    int free_slots = 0;
+    for (uint16_t h = 0; h < CONFIG_BT_NIMBLE_MAX_CONNECTIONS; h++) {
+        struct ble_gap_conn_desc d;
+        if (ble_gap_conn_find(h, &d) != 0) free_slots++;
+    }
+    return free_slots;
+}
+
+static void arb_retry_cb(void *arg)
+{
+    (void)arg;
+    arb_evaluate();
+}
+
+static esp_timer_handle_t s_retry;
 
 /* Forwards every GAP event to the owning client unchanged; on CONNECT it
  * first releases the initiator so the client's re-arm (or the other slot)
@@ -68,6 +112,19 @@ static int arb_trampoline(struct ble_gap_event *event, void *arg)
 
 static void arb_evaluate(void)
 {
+    /* Cheap: the stack is the authority on how many links are still possible,
+     * and asking it must not happen before the host is synced. */
+    if (!s_synced) return;
+
+    if (conn_free_slots() <= ARB_PERIPH_RESERVE) {
+        /* Leave the last object to whatever dials in; the retry timer comes
+         * back once one of them hangs up. */
+        ESP_LOGD(TAG, "no free connection object (%d reserved for the phone) "
+                      "— holding the central connects",
+                 ARB_PERIPH_RESERVE);
+        return;
+    }
+
     portENTER_CRITICAL(&s_mux);
     if (!s_synced || s_scan_suspended || s_pending != -1) {
         portEXIT_CRITICAL(&s_mux);
@@ -127,13 +184,41 @@ static void arb_evaluate(void)
     portENTER_CRITICAL(&s_mux);
     if (s_pending == pick) s_pending = -1;
     portEXIT_CRITICAL(&s_mux);
+
+    /* A refused connect is retried by the timer every ARB_RETRY_MS; with a
+     * permanently unsatisfiable wanter (a controller with a smaller link
+     * budget than the host's MAX_CONNECTIONS, say) that would be a two-second
+     * log spam for ever. One line per 10 s tells the story. */
+    static int64_t  s_last_warn_us;
+    static unsigned s_warn_suppressed;
+    int64_t now = esp_timer_get_time();
+    bool    say = (now - s_last_warn_us > 10000000);
+
     if (rc == BLE_HS_EALREADY || rc == BLE_HS_EBUSY) {
         /* A scan or a racing attempt owns the initiator — the next GAP event
-         * (DISC_COMPLETE / CONNECT) re-evaluates. Same tolerance the sensor
-         * clients had before the arbiter. */
+         * (DISC_COMPLETE / CONNECT) re-evaluates. */
         ESP_LOGD(TAG, "initiator busy (rc=%d), will retry on next event", rc);
+    } else if (rc == BLE_HS_ENOMEM) {
+        /* No connection object left even though the stack said there was one
+         * a moment ago (or the controller has a smaller budget than the host
+         * — see ARB_PERIPH_RESERVE). The retry timer picks it up. */
+        if (say) {
+            ESP_LOGW(TAG, "ble_gap_connect: no resources (slot %d, x%u) — retrying",
+                     pick, s_warn_suppressed + 1);
+            s_last_warn_us = now;
+            s_warn_suppressed = 0;
+        } else {
+            s_warn_suppressed++;
+        }
     } else {
-        ESP_LOGW(TAG, "ble_gap_connect rc=%d (slot %d)", rc, pick);
+        if (say) {
+            ESP_LOGW(TAG, "ble_gap_connect rc=%d (slot %d, x%u) — retrying",
+                     rc, pick, s_warn_suppressed + 1);
+            s_last_warn_us = now;
+            s_warn_suppressed = 0;
+        } else {
+            s_warn_suppressed++;
+        }
     }
 }
 
@@ -142,6 +227,18 @@ static void arb_evaluate(void)
 void ble_arb_init(void)
 {
     s_pending = -1;
+    if (s_retry == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback = arb_retry_cb,
+            .name     = "ble_arb_retry",
+        };
+        if (esp_timer_create(&args, &s_retry) == ESP_OK) {
+            esp_timer_start_periodic(s_retry, ARB_RETRY_MS * 1000ULL);
+        } else {
+            ESP_LOGW(TAG, "retry timer create failed — a failed connect will "
+                          "wait for the next GAP event");
+        }
+    }
 }
 
 void ble_arb_on_sync(uint8_t own_addr_type)
@@ -215,4 +312,21 @@ void ble_arb_scan_resume(void)
     s_scan_suspended = false;
     portEXIT_CRITICAL(&s_mux);
     arb_evaluate();
+}
+
+void ble_arb_get_stats(ble_arb_stats_t *out)
+{
+    if (out == NULL) return;
+    int wanting = 0;
+    portENTER_CRITICAL(&s_mux);
+    for (int i = 0; i < s_nslots; i++) {
+        if (s_slots[i].used && s_slots[i].want) wanting++;
+    }
+    out->slots          = s_nslots;
+    out->wanting        = wanting;
+    out->pending        = s_pending;
+    out->scan_suspended = s_scan_suspended;
+    out->reserve        = ARB_PERIPH_RESERVE;
+    portEXIT_CRITICAL(&s_mux);
+    out->free_conn = conn_free_slots();
 }

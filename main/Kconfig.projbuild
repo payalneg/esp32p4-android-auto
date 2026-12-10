@@ -289,8 +289,8 @@ menu "Android Auto Head Unit"
                 the moment the client connects (the same PSRAM ring the Logs
                 screen reads);
               * screenshot / tap / swipe / touchdown|move|up, uimode, tasks,
-                lvtimers, mic and the nav* commands, handled by the exact code
-                the serial bridge uses (main/debug_cmds.c).
+                lvtimers, blelinks, mic and the nav* commands, handled by the
+                exact code the serial bridge uses (main/debug_cmds.c).
 
             Host side: scripts/wifi_debug.py (logs / screenshot / tap / cmd).
             Default port 3333; the device logs its address on boot as
