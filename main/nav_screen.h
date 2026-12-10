@@ -125,6 +125,10 @@ void nav_screen_set_heading_cb(nav_screen_heading_cb_t cb);
 void nav_screen_set_phone(bool connected);
 void nav_screen_set_streaming(bool streaming);
 
+/* The phone's own battery percentage and whether it is charging. Safe from
+ * any task: the value is drawn on the next LVGL tick. */
+void nav_screen_set_phone_battery(int percent, bool charging);
+
 /* Frames actually shown, and how long ago the last one was — diagnostics for
  * the `navstat` debug command. */
 uint32_t nav_screen_frames_shown(void);

@@ -59,6 +59,14 @@ static lv_obj_t *s_batt_lbl;
 static lv_obj_t *s_batt_unit;
 /* The plate the charge is drawn on; the GPS button is hung off its top. */
 static lv_obj_t *s_batt_row;
+/* The phone's own charge, reported by the app. Kept apart from the bike pack
+ * on the right: one is in a pocket, the other is under the seat. Written by
+ * the BLE task, drained on the LVGL tick like the search hits. */
+static lv_obj_t *s_phone_batt_box;
+static lv_obj_t *s_phone_batt_lbl;
+static atomic_int  s_phone_batt_pct;   /* -1 = the phone has not said yet */
+static atomic_bool s_phone_batt_chg;
+static atomic_bool s_phone_batt_dirty;
 static lv_obj_t *s_cc_img;
 static lv_obj_t *s_turn_box;
 static lv_obj_t *s_turn_arrow;
@@ -281,6 +289,31 @@ static void refresh_hud(void)
         if (cc) set_hidden(s_cc_img, false);
         else    set_hidden(s_cc_img, true);
     }
+}
+
+/* The phone's charge, top-left: the phone is in a pocket, the pack is the
+ * number on the right. Re-laid-out only when the app reports a new value, so
+ * a parked phone does not repaint the plate every frame. */
+static void refresh_phone_battery(void)
+{
+    if (!s_phone_batt_box || !s_phone_batt_lbl) return;
+    const int pct = atomic_load(&s_phone_batt_pct);
+    if (pct < 0 || pct > 100) {
+        set_hidden(s_phone_batt_box, true);
+        return;
+    }
+    char buf[24];
+    if (atomic_load(&s_phone_batt_chg)) {
+        snprintf(buf, sizeof buf, "PHONE %d%% +", pct);
+    } else {
+        snprintf(buf, sizeof buf, "PHONE %d%%", pct);
+    }
+    if (strcmp(buf, lv_label_get_text(s_phone_batt_lbl)) != 0) {
+        lv_label_set_text(s_phone_batt_lbl, buf);
+    }
+    lv_obj_set_style_text_color(s_phone_batt_lbl,
+                                lv_color_hex(pct <= 15 ? 0xFF7043 : 0xFFFFFF), 0);
+    set_hidden(s_phone_batt_box, false);
 }
 
 /* Turn arrows as line segments rather than glyphs: no font here carries them,
@@ -742,6 +775,10 @@ static void tick_cb(lv_timer_t *t)
         if (s_recentre_btn) set_hidden(s_recentre_btn, true);
     }
 
+    if (atomic_exchange(&s_phone_batt_dirty, false)) {
+        refresh_phone_battery();
+    }
+
     if (atomic_load(&s_pending)) {
         /* Block the producer BEFORE exposing pending=false and swapping. */
         atomic_store(&s_retired_busy, true);
@@ -887,6 +924,27 @@ esp_err_t nav_screen_init(void)
     lv_obj_set_style_text_font(s_status_lbl, &aabridge_font_24, 0);
     lv_label_set_text(s_status_lbl, "No phone");
     s_status_text = "No phone";
+
+    /* The phone's charge, top-left. The right side is the control column and
+     * the bottom corners hold the speed and the bike pack, so this is the free
+     * corner. Hidden until the app says a percentage. */
+    s_phone_batt_box = lv_obj_create(s_screen);
+    lv_obj_set_size(s_phone_batt_box, LV_SIZE_CONTENT, 38);
+    lv_obj_align(s_phone_batt_box, LV_ALIGN_TOP_LEFT, 12, 10);
+    lv_obj_set_style_bg_color(s_phone_batt_box, lv_color_hex(0x1c2530), 0);
+    lv_obj_set_style_bg_opa(s_phone_batt_box, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(s_phone_batt_box, 0, 0);
+    lv_obj_set_style_radius(s_phone_batt_box, 12, 0);
+    lv_obj_set_style_pad_hor(s_phone_batt_box, 10, 0);
+    lv_obj_set_style_pad_ver(s_phone_batt_box, 0, 0);
+    lv_obj_clear_flag(s_phone_batt_box, LV_OBJ_FLAG_SCROLLABLE);
+    s_phone_batt_lbl = lv_label_create(s_phone_batt_box);
+    lv_obj_set_style_text_color(s_phone_batt_lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(s_phone_batt_lbl, &aabridge_font_24, 0);
+    lv_label_set_text(s_phone_batt_lbl, "");
+    lv_obj_center(s_phone_batt_lbl);
+    set_hidden(s_phone_batt_box, true);
+    atomic_store(&s_phone_batt_dirty, true);
 
     lv_obj_t *left = hud_row_create(s_screen, LV_ALIGN_BOTTOM_LEFT, 10, -8);
     /* Cruise sits to the left of the digits, as it does in Android Auto, so
@@ -1164,6 +1222,17 @@ void nav_screen_set_phone(bool connected)
 {
     atomic_store(&s_phone, connected);
     if (!connected) atomic_store(&s_streaming, false);
+}
+
+/* The phone's own charge. Called from the BLE task, so it stores atomics and
+ * lets the LVGL tick draw; percent < 0 means the phone has not said yet. */
+void nav_screen_set_phone_battery(int percent, bool charging)
+{
+    if (percent < 0) percent = -1;
+    if (percent > 100) percent = 100;
+    atomic_store(&s_phone_batt_pct, percent);
+    atomic_store(&s_phone_batt_chg, charging);
+    atomic_store(&s_phone_batt_dirty, true);
 }
 
 void nav_screen_set_streaming(bool streaming)

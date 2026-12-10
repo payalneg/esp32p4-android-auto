@@ -64,6 +64,7 @@ static const char *TAG = "ble_nav";
 #define NAV_OP_H264_BEGIN  0x0F
 #define NAV_OP_H264_END    0x10
 #define NAV_OP_CAMERA      0x11
+#define NAV_OP_PHONE_BATT  0x12
 
 #define NAV_ST_STATE   0x10
 #define NAV_ST_ACK     0x11
@@ -1673,6 +1674,14 @@ void ble_nav_ctrl_write(const uint8_t *data, uint16_t len)
             nav_evt_t ev = { .kind = EV_CAMERA, .lat_e7 = lat_e7, .lon_e7 = lon_e7,
                              .zoom = zoom, .following = follow };
             xQueueSend(s_q, &ev, 0);
+            break;
+        }
+        case NAV_OP_PHONE_BATT: {
+            /* No event: the setter only stores atomics and the LVGL tick
+             * draws the plate. */
+            if (len < 2) return;
+            const bool charging = (len >= 3) && (data[2] & 1) != 0;
+            nav_screen_set_phone_battery((int)data[1], charging);
             break;
         }
         case NAV_OP_STOP: {

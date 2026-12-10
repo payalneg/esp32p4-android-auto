@@ -39,6 +39,9 @@
  *                        UTF-8. count = 0 means "nothing found" and carries
  *                        no body.
  *     0x0C FOUND_END   : [op][u16 seq]
+ *     0x12 PHONE_BATT  : [op][u8 percent][u8 flags] �?" the phone's own
+ *                        charge, drawn in the navigator HUD; flags bit0 set
+ *                        while it charges.
  *
  *   CTRL notify (P4 -> phone), 6-byte frame [u8 status][u8 a][u16 b][u16 c] LE:
  *     0x10 STATE      a = ui mode (bit0 navigator screen is live, bit1 the
