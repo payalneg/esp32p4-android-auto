@@ -44,6 +44,9 @@ Verify after flashing: the log shows
 then on the next boot `... skipping OTA`; `blelinks` reports
 `pool 6 object(s)`.
 
+> 1.3.61 (cut from `main` on 2026-12-10) carried the same fix but was
+> built before the Lite split; the released build is this one.
+
 ## 1.3.60 — 2026-12-07 (Android app 0.3.73)
 
 ### JK-BMS: a 289 mV imbalance was throwing away every frame
