@@ -52,6 +52,13 @@ CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
 # controller instead of the P4's VHCI-over-SDIO link to the ESP32-C6.
 # Roles/MTU/heap-placement are inherited from the base config.
 CONFIG_BT_CONTROLLER_ENABLED=y
+# The controller's pool counts *activities*, not just links: every connection,
+# the connectable advertiser and the connect-initiator (a scan) each take one
+# slot of CONFIG_BT_CTRL_BLE_MAX_ACT (828 B apiece). At the default 6 a full
+# house of six links leaves nothing to advertise with or to dial a sensor from
+# — the unit stops being findable while everything still looks connected. Same
+# class of bug as CONFIG_BT_LE_MAX_CONNECTIONS on the C6 (tools/c6_slave_fw).
+CONFIG_BT_CTRL_BLE_MAX_ACT=10
 
 # The USB-C port is the chip's native USB peripheral; there is no UART bridge.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

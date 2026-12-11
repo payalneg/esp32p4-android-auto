@@ -22,6 +22,14 @@
  * ble_arb_scan_suspend()/ble_arb_scan_resume() instead of cancelling the
  * pending connect itself.
  *
+ * The second resource the arbiter owns is the pool of connection objects, which
+ * the phone competes for: a central client is retried by this module, the phone
+ * is not — it just fails to connect and the user sees "no link". So a connect
+ * is never issued for a sensor once only ARB_PERIPH_RESERVE object is left, and
+ * a periodic re-evaluation picks the sensors back up as soon as the phone (or
+ * anything else) hangs up, including after a ble_gap_connect() that failed
+ * without ever producing a GAP event of ours.
+ *
  * Threading: same model as the sensor clients — called from the NimBLE host
  * task and the LVGL task; tiny state under a portMUX, NimBLE calls made
  * outside the lock (NimBLE itself rejects a racing double-connect, which the
@@ -59,6 +67,20 @@ void ble_arb_stop_connect(int id);
  * parks the arbiter; resume re-evaluates and re-issues the connect. */
 void ble_arb_scan_suspend(void);
 void ble_arb_scan_resume(void);
+
+/* Snapshot for the debug bridge (`blelinks`): how the single connect-initiator
+ * and the connection objects are being spent right now. Also the quickest way
+ * to tell a full link budget from a dead sensor in the field. */
+typedef struct {
+    int  slots;          /* registered central clients */
+    int  wanting;        /* clients currently asking for a link */
+    int  pending;        /* slot owning the in-flight connect, -1 = none */
+    bool scan_suspended; /* a settings scan owns the radio */
+    int  free_conn;      /* free NimBLE connection objects */
+    int  reserve;        /* objects kept free for the peripheral role */
+} ble_arb_stats_t;
+
+void ble_arb_get_stats(ble_arb_stats_t *out);
 
 #ifdef __cplusplus
 }
