@@ -651,3 +651,35 @@ P4 ребутится; на следующем заходе версии сов�
 `c6ota/cfg`): конфигурацию контроллера можно поменять, не меняя версию
 esp_hosted, и версия такой апдейт не увидит. Меняешь sdkconfig славера —
 поднимай тег, каждая плата перепрошьёт C6 один раз.
+
+## Один канонический путь (`D:\work`) и junction
+
+Репозиторий доступен по двум именам: `D:\work\...` — канонический, и
+`C:\Users\<user>\work\...` — **junction** на `D:\work`. Junction оставлен
+только для совместимости (старые ярлыки, IDE, конфиги); всё, что пишет
+абсолютный путь в кэш, должно видеть `D:\work`.
+
+Почему это не косметика: CMake пишет путь в `build_*/CMakeCache.txt` (и в
+`build_*/toolchain/*flags`), Flutter — в `.dart_tool/flutter_build/*/*.d`, git —
+в `.git/worktrees/*/gitdir`. Сконфигурировали по одному имени, собрали по
+другому — ninja «не видит» изменений, reconfigure дописывает второй
+`@"…/toolchain/cflags"` (gcc падает с «too many @-files», ccache висит), а
+Flutter собирает **пустой asset bundle** — APK уезжает без вшитых прошивок
+(ровно это случилось 10.12.2026: 26 МБ вместо 39 МБ).
+
+Проверка и лечение:
+
+```bash
+python scripts/check_build_paths.py          # отчёт: чьи пути в кэшах
+python scripts/check_build_paths.py --fix    # снести чужие build_*, .dart_tool,
+                                             # flutter-application/build и
+                                             # сделать git worktree repair
+```
+
+`scripts/release.bat` (и `release.sh`) проверяют это сами: берут ветку из
+`release-branch.txt` (по умолчанию `feat/lite-split`), находят worktree, где она
+checked out, и **перезапускаются там**; на другой ветке релиз отказывается
+запускаться (никакого «релиза по доверенности»). Артефакты носят ветку в имени:
+`esp32p4_android_auto-<board>-<fw>_<branch>.bin`,
+`…_<branch>-merged.bin`, `vesc-display-lite-<app>_<branch>.apk`
+(`feat/lite-split` → `_feat_lite_split`, `main` → `_main`).

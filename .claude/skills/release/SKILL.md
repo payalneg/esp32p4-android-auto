@@ -10,9 +10,32 @@ description: >
 
 # Cutting a release
 
-`scripts/release.sh` is the one-shot release helper. It bumps versions, builds
-the P4 firmware for **every** board, bundles them into the Flutter app, builds
-the APK, and stages versioned artifacts.
+`scripts/release.sh` (and `scripts/release.bat` on Windows) is the one-shot
+release helper: it bumps versions, builds the P4 firmware for **every** board,
+bundles them into the Flutter app, builds the APK, and stages versioned
+artifacts.
+
+Both scripts now **run from the release branch, at its canonical path**, and
+refuse to do anything else:
+
+- the branch comes from `release-branch.txt` (by default `feat/lite-split`),
+  overridable with `RELEASE_BRANCH=...`;
+- the script finds the worktree that has that branch checked out
+  (`git worktree list --porcelain`) and re-executes itself there, so running it
+  from the junction path (`C:\Users\<user>\work\...`) or from another worktree
+  cannot cut artifacts from the wrong tree;
+- a *different* branch is never released by proxy — it aborts with the path of
+  the right worktree. `RELEASE_GUARD_ONLY=1` prints the resolved branch/path and
+  stops (diagnostics), `RELEASE_NO_REDIRECT=1` keeps the current path.
+
+Artifact names carry the branch slug: `esp32p4_android_auto-<board>-<fw>_main.bin`,
+`…_feat_lite_split.bin`, `…_feat_lite_split-merged.bin`,
+`vesc-display-lite-<app>_feat_lite_split.apk`.
+
+Before a release, `python scripts/check_build_paths.py` reports build trees and
+caches that were configured through a different absolute path (the
+`C:\Users\<user>\work` junction); `--fix` removes them and repairs git's
+worktree records.
 
 ```bash
 . "$IDF_PATH/export.sh"

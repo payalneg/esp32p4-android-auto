@@ -16,6 +16,76 @@ cd /d "%ROOT%" || exit /b 1
 :: Keep in sync with build_board.bat / release.sh.
 set BOARDS=waveshare waveshare-rev3 jc4880 jc4880-rev3
 
+:: ---------------------------------------------------------------------------
+:: Run from the right branch, at the right path.
+::
+:: A release commits to the tree it was started in, and this repository is used
+:: through several git worktrees (main checkout, feature worktrees) and, on this
+:: machine, through a junction (C:\Users\<user>\work -> D:\work). Both mistakes
+:: are silent: the artifacts are cut from that branch/path and nothing in the
+:: output says so -- and building through the junction is what leaves CMake and
+:: Flutter caches pointing at a foreign path (stale no-op builds, "too many
+:: @-files" from gcc, an APK that ships without the firmware assets).
+::
+:: So: find the worktree that has RELEASE_BRANCH checked out (default:
+:: release-branch.txt, else the branch of this checkout) and re-execute this
+:: script there, at the path git has recorded for it.
+::
+::   set RELEASE_BRANCH=feat/other    release another branch
+::   set RELEASE_NO_REDIRECT=1        stay here even if the branch/path differs
+:: ---------------------------------------------------------------------------
+set "TARGET_BRANCH=%RELEASE_BRANCH%"
+if not defined TARGET_BRANCH if exist "%ROOT%\release-branch.txt" (
+    for /f "usebackq tokens=*" %%i in ("%ROOT%\release-branch.txt") do if not defined TARGET_BRANCH set "TARGET_BRANCH=%%i"
+)
+set "CUR_BRANCH="
+for /f "tokens=*" %%b in ('git -C "%ROOT%" rev-parse --abbrev-ref HEAD 2^>nul') do set "CUR_BRANCH=%%b"
+if not defined TARGET_BRANCH set "TARGET_BRANCH=%CUR_BRANCH%"
+
+set "TARGET_DIR="
+set "WTDIR="
+for /f "delims=" %%L in ('git -C "%ROOT%" worktree list --porcelain 2^>nul') do (
+    set "LINE=%%L"
+    if "!LINE:~0,9!"=="worktree " set "WTDIR=!LINE:~9!"
+    if /i "!LINE!"=="branch refs/heads/%TARGET_BRANCH%" if not defined TARGET_DIR set "TARGET_DIR=!WTDIR!"
+)
+if defined TARGET_DIR set "TARGET_DIR=!TARGET_DIR:/=\!"
+if defined TARGET_DIR if not exist "!TARGET_DIR!\scripts\release.bat" (
+    echo release: !TARGET_DIR! is on "%TARGET_BRANCH%" but has no scripts\release.bat 1>&2
+    echo release: that branch predates the Windows release flow -- merge/cherry-pick it first 1>&2
+    exit /b 1
+)
+
+:: A different branch is never released by proxy: that would cut artifacts from
+:: a branch nobody asked for. Redirect is only about the path (junction/typo).
+if /i not "%CUR_BRANCH%"=="%TARGET_BRANCH%" (
+    echo release: this checkout is "%CUR_BRANCH%" but releases come from "%TARGET_BRANCH%" 1>&2
+    if defined TARGET_DIR echo release: switch this worktree to it, or run the release there: 1>&2
+    if defined TARGET_DIR echo     cd /d "!TARGET_DIR!" 1>&2
+    if not defined TARGET_DIR echo release: no worktree has that branch checked out -- check it out first 1>&2
+    exit /b 1
+)
+
+if defined RELEASE_REDIRECTED set "RELEASE_NO_REDIRECT=1"
+if not defined RELEASE_NO_REDIRECT if defined TARGET_DIR (
+    for %%I in ("%ROOT%") do set "HERE=%%~fI"
+    if /i not "!HERE!"=="!TARGET_DIR!" (
+        echo release: same branch, but started at !HERE!
+        echo release: the canonical worktree is !TARGET_DIR! -- running there
+        set "RELEASE_REDIRECTED=1"
+        pushd "!TARGET_DIR!" || exit /b 1
+        call scripts\release.bat %*
+        set "RC=!errorlevel!"
+        popd
+        exit /b !RC!
+    )
+)
+if defined RELEASE_GUARD_ONLY (
+    for %%I in ("%ROOT%") do set "HERE=%%~fI"
+    echo release: branch "%TARGET_BRANCH%" at !HERE! -- guard only, nothing built
+    exit /b 0
+)
+
 call "%ROOT%\scripts\app_env.bat" release
 if errorlevel 1 exit /b 1
 
@@ -68,6 +138,13 @@ if not defined FW_VER (
     echo release: version bump produced nothing 1>&2
     exit /b 1
 )
+
+:: Artifacts carry the branch in their name: release\ keeps files from more than
+:: one branch over time and "which branch was this built from" has to be
+:: readable from the file name alone.  main -> _main, feat/lite-split ->
+:: _feat_lite_split.
+set "BRANCH_SLUG=_%TARGET_BRANCH:/=_%"
+if /i "%BRANCH_SLUG%"=="_HEAD" set "BRANCH_SLUG=_detached"
 
 for %%B in (%BOARDS%) do (
     echo ==^> build %%B: reconfigure + build
@@ -127,23 +204,23 @@ del /q release\esp32p4_android_auto-*.bin 2>nul
 del /q release\aa_bridge-*.apk release\vesc-display-*.apk 2>nul
 
 for %%B in (%BOARDS%) do (
-    copy /Y "build_%%B\esp32p4_android_auto.bin" "release\esp32p4_android_auto-%%B-%FW_VER%.bin" >nul
+    copy /Y "build_%%B\esp32p4_android_auto.bin" "release\esp32p4_android_auto-%%B-%FW_VER%%BRANCH_SLUG%.bin" >nul
 
     for /f "delims=" %%I in ('python -c "import json,sys; fa=json.load(open(sys.argv[1]))['flash_files']; bdir=sys.argv[2]; print(' '.join('{} {}/{}'.format(a,bdir,f) for a,f in sorted(fa.items(),key=lambda kv:int(kv[0],16))))" "build_%%B\flasher_args.json" "build_%%B"') do set PAIRS=%%I
 
     set CHIP=esp32p4
     if /i "%%B"=="s3touch4" set CHIP=esp32s3
-    python -m esptool --chip !CHIP! merge_bin -o "release\esp32p4_android_auto-%%B-%FW_VER%-merged.bin" !PAIRS! >nul
+    python -m esptool --chip !CHIP! merge_bin -o "release\esp32p4_android_auto-%%B-%FW_VER%%BRANCH_SLUG%-merged.bin" !PAIRS! >nul
     if !errorlevel! neq 0 exit /b !errorlevel!
 )
-copy /Y "%APK%" "release\vesc-display-lite-%APP_VER%.apk" >nul
+copy /Y "%APK%" "release\vesc-display-lite-%APP_VER%%BRANCH_SLUG%.apk" >nul
 
 echo ==^> done.
 for %%B in (%BOARDS%) do (
-    echo     firmware : release\esp32p4_android_auto-%%B-%FW_VER%.bin
-    echo     flasher  : release\esp32p4_android_auto-%%B-%FW_VER%-merged.bin
+    echo     firmware : release\esp32p4_android_auto-%%B-%FW_VER%%BRANCH_SLUG%.bin
+    echo     flasher  : release\esp32p4_android_auto-%%B-%FW_VER%%BRANCH_SLUG%-merged.bin
 )
-echo     apk      : release\vesc-display-lite-%APP_VER%.apk
+echo     apk      : release\vesc-display-lite-%APP_VER%%BRANCH_SLUG%.apk
 echo.
 echo Review, then commit:
 echo     git add -A version.txt flutter-application/pubspec.yaml release/

@@ -1,9 +1,44 @@
-# Firmware 1.4.0 / Android app 0.3.74
+# Firmware 1.4.1 / VESC Display Lite 0.3.75
 
-ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 140, compile SDK 36.
+ESP-IDF 5.5.6; Flutter 3.29.3 / Dart 3.7.2; Android build 141, compile SDK 36.
 The APK carries all four P4 OTA images: `waveshare`, `waveshare-rev3`,
 `jc4880` and `jc4880-rev3`. S3 remains paused and is not included in this
 release or the app bundle.
+
+## Changes in 1.4.1
+
+### The BLE link budget was three, not six — and the phone paid for it
+
+Intermittent "the battery will not connect" **or** "the navigator app has no
+link", never both at once: a hard link ceiling, not a flaky sensor.
+
+- The P4 host is built for six links
+  (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=6`). The **controller, however, is on the
+  ESP32-C6**, and the controller-only default there is
+  **`CONFIG_BT_LE_MAX_CONNECTIONS=3`** — the fourth link was refused by the
+  radio while the host believed it had room, and the loser was random.
+- The embedded C6 image is rebuilt (same esp_hosted 2.12.13) with
+  `CONFIG_BT_LE_MAX_CONNECTIONS=6` and a **configuration tag** in NVS, so the
+  first boot after this update reflashes the C6 once ("Don't power off"),
+  reboots, and every later boot skips it.
+- `ble_central_arb.c` keeps one connection object free for the phone and
+  retries a connect that failed with `ENOMEM`/`EBUSY`; `ble_host.c` retries
+  advertising every 2 s. New debug command **`blelinks`** prints the budget.
+
+### Release tooling
+
+- `scripts/release.bat` refuses to run on the wrong branch or through a link:
+  it finds the worktree that has `release-branch.txt` (`feat/lite-split`) and
+  runs the release there, at the path git has recorded.
+- Artifacts now carry the branch: `...-<fw>_feat_lite_split.bin`,
+  `...-merged`, `vesc-display-lite-<app>_feat_lite_split.apk`.
+- `scripts/check_build_paths.py` reports (and with `--fix` removes) build trees
+  and caches configured through `C:\Users\<user>\work` instead of `D:\work`.
+
+Verify after flashing: the log shows
+`c6_ota: slave runs the same esp_hosted but a different configuration (want cfg tag bt6) — reflashing`,
+then on the next boot `... skipping OTA`; `blelinks` reports
+`pool 6 object(s)`.
 
 ## Changes in 1.4.0
 
@@ -27,7 +62,9 @@ release or the app bundle.
   routing live in the separate VESC Display Navigator app
   (`com.vescdisplay.navigator`). This app keeps the BLE link, settings,
   firmware/OTA, file manager and the LISP editor.
-- The release APK is staged as `release/vesc-display-lite-<version>.apk`.
+- The release APK is staged as
+  `release/vesc-display-lite-<version>_<branch>.apk` (the branch suffix keeps
+  artifacts from several worktrees apart).
 
 ## Changes in 1.3.60
 
