@@ -683,3 +683,54 @@ checked out, и **перезапускаются там**; на другой в�
 `esp32p4_android_auto-<board>-<fw>_<branch>.bin`,
 `…_<branch>-merged.bin`, `vesc-display-lite-<app>_<branch>.apk`
 (`feat/lite-split` → `_feat_lite_split`, `main` → `_main`).
+
+## Окружение сборки (Windows): почему APK падал «сам по себе»
+
+На этой машине процесс может писать **только внутри репозитория**, из которого
+запущен. Чужие каталоги (`%USERPROFILE%\.gradle`, `%TEMP%`, `%USERPROFILE%\.android`)
+остаются доступны на чтение, но не на запись — и это выглядит как три
+несвязанные ошибки:
+
+| Симптом | Где падает | Настоящая причина |
+|---|---|---|
+| `…gradle-8.10.2-all.zip.lck (Access is denied)` | Gradle wrapper | не может создать lock в `%USERPROFILE%\.gradle\wrapper` |
+| `stableIds.txt: error: failed to open: … (13)` | `process<Variant>Resources` | aapt2 не может писать в `app/build/intermediates` чужого проекта |
+| `kotlin-daemon-client-….tmp (AccessDenied)` | `compileReleaseKotlin` | Kotlin-демон не может создать сокет в `%TEMP%` |
+
+Лечение — держать все рабочие каталоги тулчейна внутри репозитория. Это делает
+`scripts/app_env.bat`, который `call`-ят `build_app.bat`, `release.bat` и
+`build_and_send_apk.bat`:
+
+```bat
+JAVA_HOME         = C:\dev\jdk-17.0.21.1+2     (JDK ВНЕ репозитория)
+GRADLE_USER_HOME  = <repo>\build\gradle-home   (кэши, демоны)
+TMP / TEMP        = <repo>\build\tmp           (Kotlin, aapt2)
+ANDROID_USER_HOME = <repo>\build\android-home  (debug.keystore + lock)
+```
+
+Важно:
+- **JDK внутри репозитория (`build\jdk17`) — источник половины проблем.** Если
+  `JAVA_HOME` не задан, `app_env.bat` сначала ищет `C:\dev\jdk-17.0.21.1+2`, потом
+  Adoptium в `Program Files`, и только в последнюю очередь берёт
+  `build\jdk17` — с предупреждением.
+- **Первый запуск** в свежем worktree копирует `wrapper` и `modules-2` из
+  `%USERPROFILE%\.gradle` в `build\gradle-home` (иначе Gradle качает ~2.5 ГБ
+  заново). Это одноразово и занимает секунды.
+- **`debug.keystore`** копируется в `build\android-home`, чтобы подпись
+  совпадала с ранее установленными сборками (иначе «App not installed»).
+- **Проект вне репозитория** (например `D:\work\cycleway` — Navigator на форке
+  Organic Maps) этим файлом пользоваться **не должен**: ему нужен дефолтный
+  `GRADLE_USER_HOME`, потому что aapt2 из репозиторного кэша не может писать в
+  чужой `app/build`. Сборка там: `JAVA_HOME=C:\dev\jdk-17.0.21.1+2`,
+  `GRADLE_USER_HOME` — по умолчанию.
+- Отладка: `set NO_SANDBOX_ENV=1` перед вызовом скрипта — он не будет
+  переопределять каталоги (воспроизвести «как сломалось»).
+
+Быстрые команды:
+
+```bat
+scripts\build_app.bat                    :: APK, одна прошивка активной платы
+scripts\build_and_send_apk.bat           :: то же + отправка в Telegram
+scripts\release.bat                      :: версии + плата из sdkconfig + APK + release\
+set RELEASE_BOARDS=all & scripts\release.bat   :: все платы (только для магазина)
+```

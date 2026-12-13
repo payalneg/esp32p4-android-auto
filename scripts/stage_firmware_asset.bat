@@ -1,16 +1,39 @@
 @echo off
-:: Windows counterpart of scripts/stage_firmware_asset.sh — copy each board's
-:: freshly built image plus version.txt into the Flutter app's asset bundle,
-:: stage the USB recovery head (first 0x20000 bytes) for each board, and fetch
-:: the latest C3 BLE-helper firmware from its GitHub release.
+:: Windows counterpart of scripts/stage_firmware_asset.sh - copy the freshly
+:: built image(s) plus version.txt into the Flutter app's asset bundle, stage
+:: the USB recovery head (first 0x20000 bytes) for each board, and fetch the
+:: latest C3 BLE-helper firmware from its GitHub release.
+::
+:: Usage:
+::   scripts\stage_firmware_asset.bat                 every board (release)
+::   scripts\stage_firmware_asset.bat jc4880          one board only
+::   scripts\stage_firmware_asset.bat jc4880 waveshare-rev3
+::
+:: The bundle is pruned first: only the boards named on the command line end up
+:: in assets\firmware, so a personal build carries one firmware instead of four.
 setlocal enabledelayedexpansion
 
 set ROOT=%~dp0..
 set VER=%ROOT%\version.txt
 set DEST=%ROOT%\flutter-application\assets\firmware
-set BOARDS=waveshare waveshare-rev3 jc4880 jc4880-rev3
+set ALL_BOARDS=waveshare waveshare-rev3 jc4880 jc4880-rev3
+
+:: Boards to stage: the arguments, or every board for a release.
+set BOARDS=%*
+if "%BOARDS%"=="" set BOARDS=%ALL_BOARDS%
+
+for %%B in (%BOARDS%) do (
+    echo %ALL_BOARDS% | find "%%B" >nul
+    if errorlevel 1 (
+        echo stage_firmware_asset: unknown board "%%B" ^(known: %ALL_BOARDS%^) 1>&2
+        exit /b 1
+    )
+)
 
 if not exist "%DEST%" mkdir "%DEST%"
+
+:: Drop whatever was staged before, so the APK carries only %BOARDS%.
+del /q "%DEST%\esp32p4_android_auto-*.bin" 2>nul
 
 for %%B in (%BOARDS%) do (
     set BIN=%ROOT%\build_%%B\esp32p4_android_auto.bin
@@ -35,8 +58,7 @@ echo stage_firmware_asset: version %VERSION%
 :: Same first 0x20000 bytes as the .sh: 0xFF pad, bootloader at 0x2000,
 :: partition table at 0x8000. The app appends the application .bin at flash
 :: time (FirmwareUpdater.usbImageFor), so the APK does not carry a second full
-:: merged image per board. pubspec.yaml lists these head assets, so they must
-:: exist before `flutter build apk`.
+:: merged image per board.
 where python >nul 2>nul
 if %errorlevel% neq 0 (
     echo stage_firmware_asset: Python not found - needed for the USB recovery head 1>&2

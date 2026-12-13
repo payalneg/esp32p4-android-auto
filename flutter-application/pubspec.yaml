@@ -47,27 +47,21 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    # Per-board firmware images bundled for over-WiFi OTA flashing from the
-    # app. The app picks the one matching the head unit's reported board model
-    # (see lib/firmware/firmware_updater.dart). Refresh all with
-    # scripts/stage_firmware_asset.sh after building each board.
-    - assets/firmware/esp32p4_android_auto-waveshare.bin
-    - assets/firmware/esp32p4_android_auto-waveshare-rev3.bin
-    - assets/firmware/esp32p4_android_auto-jc4880.bin
-    - assets/firmware/esp32p4_android_auto-jc4880-rev3.bin
-    - assets/firmware/version.txt
-    # Full-recovery head (first 0x20000 bytes of the merged image: 0xFF pad,
-    # bootloader at 0x2000, partition table at 0x8000). The USB flasher appends
-    # the application .bin above to build a complete merged image on the fly.
-    - assets/firmware/esp32p4_android_auto-waveshare-head.bin
-    - assets/firmware/esp32p4_android_auto-waveshare-rev3-head.bin
-    - assets/firmware/esp32p4_android_auto-jc4880-head.bin
-    - assets/firmware/esp32p4_android_auto-jc4880-rev3-head.bin
-    # VESC BLE Helper (ESP32-C3) firmware, so it can be flashed with no network.
-    # Fetched from that project's GitHub releases by
-    # scripts/stage_firmware_asset.sh — never committed here.
-    - assets/firmware/esp32c3_ble_helper.bin
-    - assets/firmware/esp32c3_ble_helper_version.txt
+    # The whole firmware folder, not a fixed list of boards: staging decides
+    # what gets bundled. A release stages every board; a local/personal build
+    # stages only the board of the current sdkconfig, so the APK does not carry
+    # 4 x ~4.8 MB of images nobody flashes.
+    #
+    # Contents (see lib/firmware/firmware_updater.dart, which picks the image
+    # matching the head unit's reported board model):
+    #   esp32p4_android_auto-<board>.bin       application image, over-WiFi OTA
+    #   esp32p4_android_auto-<board>-head.bin  first 0x20000 bytes of the merged
+    #                                          image (USB recovery; the flasher
+    #                                          appends the app .bin on the fly)
+    #   version.txt                            firmware version the app reports
+    #   esp32c3_ble_helper.bin / *_version.txt VESC BLE helper, so it can be
+    #                                          flashed with no network
+    - assets/firmware/
 
 # Run: dart run flutter_launcher_icons
 flutter_launcher_icons:
