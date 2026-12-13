@@ -154,6 +154,7 @@ class BleTaskHandler extends TaskHandler {
     if (s != BleConnState.connected &&
         VescTarget.instance.kind == VescTargetKind.headUnit) {
       _stopStatsPolling();
+      _setConsolePush(false);
     }
     FlutterForegroundTask.sendDataToMain({'t': IpcEvt.state, ..._statusMap()});
     // The head unit going up/down also changes whether it's a usable target.

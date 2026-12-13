@@ -704,6 +704,8 @@ class BleService {
       // reconnect). Run the GATT handshake on top of it.
       _handleLinkUp(_device!);
     } else if (s == BluetoothConnectionState.disconnected) {
+      _clockTimer?.cancel();
+      _clockTimer = null;
       _stopBatteryPolling();
       _markBatteryStale();
       _setState(BleConnState.disconnected);
