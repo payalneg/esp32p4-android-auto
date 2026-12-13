@@ -222,6 +222,10 @@ for %%B in (%BOARDS%) do (
 )
 echo     apk      : release\vesc-display-lite-%APP_VER%%BRANCH_SLUG%.apk
 echo.
+if not defined RELEASE_NO_TELEGRAM (
+    python scripts\send_telegram.py "release\vesc-display-lite-%APP_VER%%BRANCH_SLUG%.apk" --caption "VESC Display Lite %APP_VER% (fw %FW_VER%, %TARGET_BRANCH%)"
+    if !errorlevel! neq 0 echo release: telegram upload skipped/failed ^(non-fatal^)
+)
 echo Review, then commit:
 echo     git add -A version.txt flutter-application/pubspec.yaml release/
 echo     git commit -m "release: fw %FW_VER% + app %APP_VER%"
