@@ -42,6 +42,12 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   StreamSubscription<BleConnState>? _connSub;
   int _crashCount = 0;
+
+  /// Number of `.elf` coredumps stored next to the crash reports, or null when
+  /// it has not been asked yet (not connected). The head unit writes a coredump
+  /// only together with a `.txt` report, so with no reports it is always 0.
+  int? _coredumps;
+
   int? _promptedNonce;
   bool _promptOpen = false;
   bool _sendingCrash = false;
@@ -52,8 +58,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _connSub = BleProxy.instance.state.listen((st) {
       if (st == BleConnState.connected) {
         unawaited(_checkCrashReports(allowDialog: true));
-      } else if (mounted && _crashCount != 0) {
-        setState(() => _crashCount = 0);
+      } else if (mounted && (_crashCount != 0 || _coredumps != null)) {
+        setState(() {
+          _crashCount = 0;
+          _coredumps = null;
+        });
       }
     });
     if (BleProxy.instance.currentState == BleConnState.connected) {
@@ -67,14 +76,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
+  /// Count the coredumps the head unit saved. A crash directory listing is the
+  /// only reliable source: whether a board even has the `coredump` partition is
+  /// a build-time property the app is not told about.
+  Future<int?> _countCoredumps(int reports) async {
+    if (reports <= 0) return 0;
+    try {
+      final listing =
+          await FileManagerProxy.instance.listDir(FileOps.crashReportsDir);
+      return listing.entries
+          .where((e) => !e.isDir && e.name.endsWith('.elf'))
+          .length;
+    } on Object {
+      return null;
+    }
+  }
+
   Future<void> _checkCrashReports({required bool allowDialog}) async {
     if (BleProxy.instance.currentState != BleConnState.connected) return;
     try {
       final raw = await BleProxy.instance.readRecovery();
       if (raw == null || !mounted) return;
       final status = RecoveryStatus(raw);
-      if (mounted && status.crashes != _crashCount) {
-        setState(() => _crashCount = status.crashes);
+      final cores = await _countCoredumps(status.crashes);
+      if (!mounted) return;
+      if (status.crashes != _crashCount || cores != _coredumps) {
+        setState(() {
+          _crashCount = status.crashes;
+          _coredumps = cores;
+        });
       }
       if (allowDialog &&
           status.crashes > 0 &&
@@ -176,6 +206,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// "есть" / "нет" / "?" for the Settings card.
+  String _coreLabel(BuildContext context, {required bool connected}) {
+    if (!connected || _coredumps == null) {
+      return t(context, 'crashes.core.unknown');
+    }
+    return _coredumps! > 0
+        ? t(context, 'crashes.core.yes')
+        : t(context, 'crashes.core.no');
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -269,6 +309,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   context,
                   MaterialPageRoute(builder: (_) => const LispEditorScreen()),
                 ),
+              );
+            },
+          ),
+          StreamBuilder<BleConnState>(
+            stream: BleProxy.instance.state,
+            initialData: BleProxy.instance.currentState,
+            builder: (ctx, snap) {
+              final connected = snap.data == BleConnState.connected;
+              final cores = _coredumps ?? 0;
+              return _HubCard(
+                icon: cores > 0 ? Icons.memory : Icons.memory_outlined,
+                iconColor: cores > 0 ? Colors.orange : null,
+                title: t(context, 'home.crashes.title'),
+                subtitle: connected
+                    ? tf(context, 'home.crashes.status', <String, Object?>{
+                        'n': _crashCount,
+                        'core': _coreLabel(context, connected: connected),
+                      })
+                    : t(context, 'home.crashes.none'),
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const CrashReportsScreen()),
+                  );
+                  unawaited(_checkCrashReports(allowDialog: false));
+                },
               );
             },
           ),

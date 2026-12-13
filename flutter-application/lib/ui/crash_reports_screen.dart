@@ -240,6 +240,22 @@ class _CrashReportsScreenState extends State<CrashReportsScreen> {
       body: Column(
         children: [
           if (_busy) const LinearProgressIndicator(minHeight: 2),
+          if (!_loading)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  tf(context, 'home.crashes.status', <String, Object?>{
+                    'n': _items.length,
+                    'core': _items.any((p) => p.elf != null)
+                        ? t(context, 'crashes.core.yes')
+                        : t(context, 'crashes.core.no'),
+                  }),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ),
           Expanded(child: _buildBody(context)),
         ],
       ),
