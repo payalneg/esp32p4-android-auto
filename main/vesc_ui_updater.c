@@ -57,6 +57,18 @@ static float compute_range_km(void)
     float consumed_ah = trip_persist_get_amp_hours();
     float remaining_ah = battery_calc_get_remaining_ah();
 
+    /* No honest "how much is left" (BMS offline/stale in BMS mode, no pack at
+     * all): the cached figure belongs to a different moment, so show N/A
+     * rather than a range from the wrong gauge. Drop the "initialized" latch
+     * so the next real reading recalculates at once instead of waiting for
+     * another 100 m. */
+    if (!isfinite(remaining_ah) || !isfinite(consumed_ah) ||
+        !isfinite(distance_km)) {
+        s_range_cached_km   = NAN;
+        s_range_initialized = false;
+        return NAN;
+    }
+
     if (distance_km < 0.1f) {
         s_range_cached_km   = 0.0f;
         s_range_initialized = false;
@@ -146,8 +158,12 @@ static void push_rt_locked(void)
                 update_range(compute_range_km());
                 update_amp_hours(battery_calc_display_amp_hours(0.0f, 0.0f, 0.0f));
             } else {
-                /* Pack offline: do not leave the last SOC frozen on screen. */
+                /* Pack offline: do not leave the last SOC frozen on screen —
+                 * and the range/remaining-Ah derived from it are just as
+                 * stale, so they go N/A too. */
                 update_battery_proc(NAN);
+                update_range(NAN);
+                update_amp_hours(battery_calc_display_amp_hours(0.0f, 0.0f, 0.0f));
             }
         }
         return;

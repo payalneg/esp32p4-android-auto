@@ -524,11 +524,16 @@ float battery_calc_get_remaining_ah(void)
      * own coulomb counter is the honest answer; Smart keeps its integrator. */
     if (settings_get_battery_calc_mode() == BATTERY_CALC_MODE_BMS) {
         float soc = 0, rem = 0, full = 0;
-        if (bms_snapshot(&soc, &rem, &full)) {
+        if (bms_snapshot(&soc, &rem, &full) && isfinite(rem)) {
             if (rem < 0.0f) rem = 0.0f;
             if (full > 0.0f && rem > full) rem = full;
             return rem;
         }
+        /* Pack offline/stale (or the frame carried no coulomb count): the
+         * internal integrator below is NOT being fed in BMS mode, so its value
+         * is a leftover from another gauge and would print a plausible-looking
+         * range from the wrong source. Same answer as the SOC field: N/A. */
+        return NAN;
     }
     lock();
     float rem = s_remaining_ah;

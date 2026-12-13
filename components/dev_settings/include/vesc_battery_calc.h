@@ -96,7 +96,10 @@ void  battery_calc_voltage_boot_check(float v_in);
 typedef void (*battery_calc_charge_cb_t)(float prev_v, float now_v, float change_pct);
 void  battery_calc_set_charge_detected_cb(battery_calc_charge_cb_t cb);
 
-/* Remaining capacity in Ah — useful for range estimation. */
+/* Remaining capacity in Ah — useful for range estimation.
+ * NAN in BMS mode when the pack is offline/stale: the internal integrator is
+ * not updated in that mode, so returning it would be a value from another
+ * gauge (the UI shows "N/A" for a non-finite answer). */
 float battery_calc_get_remaining_ah(void);
 
 /* Snapshot for the trip log: remaining Ah + the reset epoch, taken atomically.

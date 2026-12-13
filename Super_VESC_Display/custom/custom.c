@@ -1119,15 +1119,21 @@ static void cockpit_range(float range_distance)
 {
     static float old_value = -999.0f;
     static int   old_epoch = -1;
-    if (range_distance == old_value && old_epoch == s_units_epoch) {
+    const bool   na = !isfinite(range_distance);
+    /* NaN never compares equal to itself, so the cache has to treat "N/A" as
+     * one value of its own or it repaints the label on every tick. */
+    if ((!na && range_distance == old_value && old_epoch == s_units_epoch) ||
+        (na && isnan(old_value) && old_epoch == s_units_epoch)) {
         return;
     }
     old_value = range_distance;
     old_epoch = s_units_epoch;
 
     char text[10];
-    sprintf(text,"%.1f", settings_wrapper_dist_to_display(range_distance));
-    lv_label_set_text(guider_ui.dashboard_Classic_Range_text,text);
+    if (na) snprintf(text, sizeof(text), "N/A");
+    else    snprintf(text, sizeof(text), "%.1f",
+                     settings_wrapper_dist_to_display(range_distance));
+    lv_label_set_text(guider_ui.dashboard_Classic_Range_text, text);
 }
 
 /* Dual-head temperatures. When a second VESC head is configured AND its passive

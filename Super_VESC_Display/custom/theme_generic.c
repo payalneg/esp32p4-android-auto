@@ -429,7 +429,11 @@ static void g_range(float km)
 {
     if (!s_w || !s_w->range_text) return;
     char text[10];
-    snprintf(text, sizeof(text), "%.1f", settings_wrapper_dist_to_display(km));
+    /* A BMS that went offline has no remaining Ah to divide by; the updater
+     * sends NAN and the field says so instead of printing "nan". */
+    if (isfinite(km)) snprintf(text, sizeof(text), "%.1f",
+                               settings_wrapper_dist_to_display(km));
+    else              snprintf(text, sizeof(text), "N/A");
     dash_label_set(s_w->range_text, text);
 }
 

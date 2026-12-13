@@ -9,6 +9,25 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
+## Unreleased
+
+### Range no longer borrows a gauge that is not being read
+
+- `battery_calc_get_remaining_ah()` fell back to the internal Smart integrator
+  when the BMS snapshot was stale — but that integrator is not fed in BMS mode,
+  so the range was computed from a leftover value while the SOC field honestly
+  said "N/A". It now returns NAN (pack offline/stale, or a frame without a
+  coulomb count), which is what the SOC and remaining-Ah fields already do.
+- `compute_range_km()` had no finite-value guard: a NAN remaining charge went
+  into the cache and the classic/generic dashboards printed "nan" through
+  `"%.1f"`. It now returns NAN and forgets its "initialized" latch, so the next
+  real reading recalculates immediately instead of after another 100 m.
+- With the ESC silent and the pack offline the updater only cleared the SOC;
+  range and remaining Ah kept their last values. All three go N/A now.
+- `cockpit_range` (classic) and `g_range` (generic) render N/A for a non-finite
+  value, as `arc`/`amber` already did; the classic one also caches N/A
+  correctly (NaN never equals itself, so it would have repainted every tick).
+
 ## 1.4.1 — 2026-12-11 (VESC Display Lite 0.3.75)
 
 ### The BLE link budget was three, not six — and the phone paid for it
