@@ -33,6 +33,9 @@ class FileOps {
   static const reportScreenPath = '/vescfs/report-screen.jpg';
   static const reportLogPath = '/vescfs/report-log.txt';
 
+  /// Persistent crash reports (.txt + optional .elf coredumps) written on boot.
+  static const crashReportsDir = '/vescfs/crashes';
+
   // CTRL status notifications (head unit → phone): [u8 status][u32 detail LE].
   static const stReady = 0x10; // detail = size (download) / 0 (upload accepted)
   static const stProgress = 0x11; // detail = bytes received (upload)

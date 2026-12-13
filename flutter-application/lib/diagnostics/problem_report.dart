@@ -22,6 +22,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../ble/ble_proxy.dart';
+import '../ble/file_ops.dart';
 import '../log/app_log.dart';
 
 /// Wrapped around the app's root so the report can photograph whatever the UI
@@ -69,6 +70,38 @@ class ProblemReport {
       AppLog.w('report', 'head unit gave nothing — $e');
     }
 
+    // 2b. Attach the newest saved crash report (.txt + optional .elf) if any.
+    try {
+      final listing =
+          await FileManagerProxy.instance.listDir(FileOps.crashReportsDir);
+      final txts = listing.entries
+          .where((e) => !e.isDir && e.name.endsWith('.txt'))
+          .map((e) => e.name)
+          .toList()
+        ..sort();
+      if (txts.isNotEmpty) {
+        final latestTxt = txts.last;
+        final txtBytes = await FileManagerProxy.instance
+            .downloadFile('${FileOps.crashReportsDir}/$latestTxt');
+        final fTxt = File('${dir.path}/$latestTxt');
+        await fTxt.writeAsBytes(txtBytes, flush: true);
+        files.add(XFile(fTxt.path));
+
+        final elfName =
+            '${latestTxt.substring(0, latestTxt.length - 4)}.elf';
+        final hasElf = listing.entries.any((e) => !e.isDir && e.name == elfName);
+        if (hasElf) {
+          final elfBytes = await FileManagerProxy.instance
+              .downloadFile('${FileOps.crashReportsDir}/$elfName');
+          final fElf = File('${dir.path}/$elfName');
+          await fElf.writeAsBytes(elfBytes, flush: true);
+          files.add(XFile(fElf.path));
+        }
+      }
+    } on Object catch (e) {
+      AppLog.d('report', 'no saved crash report attached — $e');
+    }
+
     // 3. The app's own journal, and the header that says what all of this is.
     final summary = File('${dir.path}/report-$stamp-app.log');
     await summary.writeAsString(_header(note) + AppLog.instance.asText(),
@@ -76,6 +109,37 @@ class ProblemReport {
     files.add(XFile(summary.path));
 
     await Share.shareXFiles(files, subject: 'Problem report $stamp');
+    return files.length;
+  }
+
+  /// Download a specific crash report (.txt + optional .elf coredump) from the
+  /// head unit and open the system share sheet (Gmail, Mail, Telegram, etc.).
+  static Future<int> shareCrashReport({
+    required String txtName,
+    String? elfName,
+  }) async {
+    final dir = await getTemporaryDirectory();
+    final files = <XFile>[];
+
+    final txtBytes = await FileManagerProxy.instance
+        .downloadFile('${FileOps.crashReportsDir}/$txtName');
+    final fTxt = File('${dir.path}/$txtName');
+    await fTxt.writeAsBytes(txtBytes, flush: true);
+    files.add(XFile(fTxt.path));
+
+    if (elfName != null) {
+      try {
+        final elfBytes = await FileManagerProxy.instance
+            .downloadFile('${FileOps.crashReportsDir}/$elfName');
+        final fElf = File('${dir.path}/$elfName');
+        await fElf.writeAsBytes(elfBytes, flush: true);
+        files.add(XFile(fElf.path));
+      } on Object catch (e) {
+        AppLog.w('report', 'could not download $elfName — $e');
+      }
+    }
+
+    await Share.shareXFiles(files, subject: 'Crash report: $txtName');
     return files.length;
   }
 

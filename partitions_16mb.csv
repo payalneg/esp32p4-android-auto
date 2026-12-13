@@ -7,8 +7,10 @@
 #   0x00000..0x12000   bootloader + nvs + otadata + phy_init
 #   0x20000..0x520000  ota_0   (5 MB)
 #   0x520000..0xA20000 ota_1   (5 MB)
-#   0xA20000..0xB20000 storage (LittleFS, 1 MB — VESC config backups only)
-#   0xB20000..0x1000000 triplog (~4.875 MB raw circular trip log, via esp_partition)
+#   0xA20000..0xB20000 storage (LittleFS, 1 MB — backups, crash reports)
+#   0xB20000..0xFF0000 triplog (~4.81 MB raw circular trip log, via esp_partition)
+#   0xFF0000..0x1000000 coredump (64 KB — ESP-IDF ELF coredump; copied to
+#                                 /vescfs/crashes/ and erased on next boot)
 #
 # NOTE: the P4 app image is ~4.50 MiB (4 720 080 B) on -O2 with the BT-agent
 # blob embedded — about 9 KB more than the old -Og image. A 5 MB OTA slot
@@ -24,4 +26,5 @@ phy_init,   data, phy,      0x11000,   0x1000
 ota_0,      app,  ota_0,    0x20000,   0x500000
 ota_1,      app,  ota_1,    0x520000,  0x500000
 storage,    data, spiffs,   0xA20000,  0x100000
-triplog,    data, 0x40,     0xB20000,  0x4E0000
+triplog,    data, 0x40,     0xB20000,  0x4D0000
+coredump,   data, coredump, 0xFF0000,  0x10000

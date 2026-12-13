@@ -131,7 +131,6 @@ idf_component_register(
     PRIV_REQUIRES
         esp_timer
         dev_settings
-        log_capture
         qr_info
         vesc_config
         vesc_can

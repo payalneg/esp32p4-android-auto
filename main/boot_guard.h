@@ -8,6 +8,8 @@
 void boot_guard_start(void);
 void boot_guard_load(void);
 void boot_guard_stage(const char *stage);
+/* Lock-free read of the current stage string (safe from panic context). */
+const char *boot_guard_current_stage(void);
 void boot_guard_ready(void);
 void boot_guard_ui_tick(void);
 /* Direct Android Auto video deliberately pauses LVGL; transitions only. */

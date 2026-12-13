@@ -1,4 +1,5 @@
 #include "boot_guard.h"
+#include "crash_report.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -459,6 +460,10 @@ void app_main(void)
 
     init_nvs();
     boot_guard_load();
+    /* Persist any crash report / coredump from the previous boot to LittleFS
+     * while the panel is still dark (avoids DSI flash-erase stalls) and before
+     * recovery mode returns early so reports remain downloadable over BLE. */
+    crash_report_boot_check();
     if (boot_guard_recovery()) {
         boot_guard_stage("recovery Bluetooth");
         ble_nus_init();

@@ -11,6 +11,7 @@ class RecoveryStatus {
   final String other;
   final int nonce;
   final int error;
+  final int crashes;
 
   RecoveryStatus(Map<String, dynamic> json)
     : recovery = json['recovery'] as bool,
@@ -20,7 +21,8 @@ class RecoveryStatus {
       slot = json['slot'] as String,
       other = json['other'] as String,
         nonce = json['nonce'] as int,
-        error = json['error'] as int? ?? 0 {
+        error = json['error'] as int? ?? 0,
+        crashes = json['crashes'] as int? ?? 0 {
     if (json['v'] != 1 || nonce < 0 || nonce > 0xffffffff || failures < 0) {
       throw const FormatException('Unsupported recovery status');
     }
