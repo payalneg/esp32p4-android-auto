@@ -1,6 +1,7 @@
 #include "boot_guard.h"
 #include "boot_guard_policy.h"
 #include "boot_guard_settings.h"
+#include "crash_report.h"
 #include "ui_mode.h"
 #include <stdio.h>
 #include <string.h>
@@ -189,6 +190,10 @@ void boot_guard_stage(const char *stage)
     s_deadline = esp_timer_get_time() + 180000000;
     portEXIT_CRITICAL(&s_lock);
 }
+const char *boot_guard_current_stage(void)
+{
+    return s_stage ? s_stage : "unknown";
+}
 void boot_guard_ready(void)
 {
     portENTER_CRITICAL(&s_lock);
@@ -252,9 +257,10 @@ int boot_guard_status(char *buf, size_t capacity)
     for (char *p = other; *p; ++p) if ((unsigned char)*p < 32 || *p == '"' || *p == '\\') *p = '?';
     xSemaphoreTake(s_record_lock, portMAX_DELAY);
     int n = snprintf(buf, capacity,
-        "{\"v\":1,\"recovery\":%s,\"safe\":%s,\"failures\":%u,\"reason\":%d,\"slot\":\"%s\",\"other\":\"%.32s\",\"nonce\":%lu,\"error\":%d}",
+        "{\"v\":1,\"recovery\":%s,\"safe\":%s,\"failures\":%u,\"reason\":%d,\"slot\":\"%s\",\"other\":\"%.32s\",\"nonce\":%lu,\"error\":%d,\"crashes\":%d}",
         s_recovery ? "true" : "false", s_record.safe ? "true" : "false",
-        s_record.failures, esp_reset_reason(), running ? running->label : "?", other, (unsigned long)s_nonce, (int)s_command_result);
+        s_record.failures, esp_reset_reason(), running ? running->label : "?", other, (unsigned long)s_nonce, (int)s_command_result,
+        crash_report_count());
     xSemaphoreGive(s_record_lock);
     return n;
 }

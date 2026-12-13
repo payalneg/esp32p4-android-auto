@@ -14,9 +14,11 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../ble/ble_proxy.dart';
 import '../bridge/notification_bridge.dart';
+import '../firmware/recovery.dart';
 import '../i18n/strings.dart';
 import 'agent_settings_screen.dart';
 import 'app_filter_screen.dart';
+import 'crash_reports_screen.dart';
 import 'device_files_screen.dart';
 import 'firmware_update_screen.dart';
 import 'pairing_screen.dart';
@@ -32,6 +34,7 @@ class DisplaySettingsScreen extends StatefulWidget {
 class _DisplaySettingsScreenState extends State<DisplaySettingsScreen> {
   bool _notifPermission = false;
   bool _batteryUnrestricted = false;
+  int _crashCount = 0;
   final _notifBridge = NotificationBridge();
 
   @override
@@ -51,6 +54,18 @@ class _DisplaySettingsScreenState extends State<DisplaySettingsScreen> {
         });
       }
     }
+    await _refreshCrashCount();
+  }
+
+  Future<void> _refreshCrashCount() async {
+    if (BleProxy.instance.currentState != BleConnState.connected) return;
+    try {
+      final raw = await BleProxy.instance.readRecovery();
+      if (raw != null && mounted) {
+        final status = RecoveryStatus(raw);
+        setState(() => _crashCount = status.crashes);
+      }
+    } on Object catch (_) {}
   }
 
   Future<void> _requestBatteryOptOut() async {
@@ -221,6 +236,28 @@ class _DisplaySettingsScreenState extends State<DisplaySettingsScreen> {
               }
               return Column(
                 children: [
+                  Card(
+                    child: ListTile(
+                      leading: Icon(
+                        Icons.bug_report_outlined,
+                        color: _crashCount > 0 ? Colors.orange : null,
+                      ),
+                      title: Text(t(context, 'home.crashes.title')),
+                      subtitle: _crashCount > 0
+                          ? Text(tf(context, 'home.crashes.count',
+                              <String, Object?>{'n': _crashCount}))
+                          : Text(t(context, 'home.crashes.none')),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const CrashReportsScreen()),
+                        );
+                        _refreshCrashCount();
+                      },
+                    ),
+                  ),
                   Card(
                     child: ListTile(
                       leading: const Icon(Icons.folder_open),

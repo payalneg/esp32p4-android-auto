@@ -52,3 +52,14 @@ void app_fs_ensure(void)
         s_state = APP_FS_FAIL;
     }
 }
+
+bool app_fs_wait_ready(uint32_t timeout_ms)
+{
+    app_fs_ensure();
+    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+    while (s_state == APP_FS_MOUNTING || s_state == APP_FS_FORMATTING) {
+        if ((int32_t)(xTaskGetTickCount() - deadline) >= 0) break;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return s_state == APP_FS_READY;
+}

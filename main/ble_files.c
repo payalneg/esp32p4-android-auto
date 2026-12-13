@@ -60,6 +60,7 @@
 #include "os/os_mbuf.h"
 
 #include "app_fs.h"
+#include "crash_report.h"
 
 static const char *TAG = "ble_files";
 
@@ -510,6 +511,9 @@ static void do_delete(const char *path) {
     if (stat(p, &st) != 0) { notify_status(FST_ERROR, errno_to_ferr()); return; }
     int rc = S_ISDIR(st.st_mode) ? rmdir(p) : unlink(p);
     if (rc != 0) { notify_status(FST_ERROR, errno_to_ferr()); return; }
+    if (strncmp(p, CRASH_REPORT_DIR, strlen(CRASH_REPORT_DIR)) == 0) {
+        crash_report_refresh_count();
+    }
     notify_status(FST_DONE, 0);
 }
 

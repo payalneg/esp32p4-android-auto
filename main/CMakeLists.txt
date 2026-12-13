@@ -10,6 +10,7 @@ set(MAIN_SRCS
     "main.c"
     "boot_guard.c"
     "boot_guard_settings.c"
+    "crash_report.c"
     "wifi_manager.c"
     "mdns_advertise.c"
     "display_init.c"
@@ -63,6 +64,7 @@ set(MAIN_REQUIRES
     bt
     esp_timer
     esp_partition
+    espcoredump
     esp_ringbuf
     esp_lcd
     esp_mm
@@ -207,6 +209,9 @@ endif()
 # (CONFIG_SPIRAM_FETCH_INSTRUCTIONS/RODATA keep the cache the LCD DMA reads
 # through alive), so there is nothing to shade — and asking the linker to wrap
 # symbols whose wrapper is not compiled in fails the link.
+target_link_options(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=esp_panic_handler")
+
 if(NOT "${IDF_TARGET}" STREQUAL "esp32s3")
     target_link_options(${COMPONENT_LIB} INTERFACE
         "-Wl,--wrap=esp_flash_write"

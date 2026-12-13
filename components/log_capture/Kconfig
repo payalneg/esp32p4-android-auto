@@ -1,18 +1,16 @@
 menu "Log capture"
 
     config LOG_CAPTURE_SIZE_KB
-        int "Boot-log ring buffer size (KiB, PSRAM)"
-        default 256 if IDF_TARGET_ESP32S3
-        default 1024
-        range 32 4096
+        int "Boot-log ring buffer size (KiB, RTC_NOINIT_ATTR)"
+        default 4 if IDF_TARGET_ESP32S3
+        default 12
+        range 2 24
         help
-            Every ESP_LOG line is mirrored into this PSRAM ring so the Logs
-            screen and the companion app can show the boot log after the fact.
-            Allocated once at the very start of app_main and never freed.
+            Recent ESP_LOG lines are mirrored into this RTC_NOINIT_ATTR ring so
+            they survive PANIC, WDT, CPU_LOCKUP, and BROWNOUT resets and can be
+            saved into /vescfs/crashes/ on the next boot without using PSRAM.
 
-            1 MiB is comfortable on the P4 boards (32 MiB PSRAM). The ESP32-S3
-            board has 8 MiB total and spends 0.9 MiB of it on the two LCD frame
-            buffers plus up to ~3 MiB on an OTA image being staged, so it takes
-            a quarter of that.
+            ESP32-P4 has 32 KiB LP SRAM (12 KiB leaves ample headroom for RTC
+            data and the panic record); ESP32-S3 has 8 KiB RTC slow RAM (4 KiB).
 
 endmenu

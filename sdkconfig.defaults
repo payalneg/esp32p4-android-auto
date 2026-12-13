@@ -314,3 +314,14 @@ CONFIG_ESP_LVGL_ADAPTER_ENABLE_DECODER=y
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
 CONFIG_FATFS_API_ENCODING_UTF_8=y
+
+# ===== Crash coredump (64 KB ELF partition) =====
+# Boards flashed with the updated partition table get full multi-task ELF
+# coredumps saved to the coredump partition and moved into /vescfs/crashes/
+# on next boot. Older boards updated over OTA (no coredump partition) still
+# boot cleanly and save the RTC_NOINIT_ATTR panic + log tail report.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
+CONFIG_ESP_COREDUMP_CHECK_BOOT=y
+CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=32

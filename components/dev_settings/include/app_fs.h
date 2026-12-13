@@ -11,6 +11,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +27,9 @@ enum {
 
 /* Idempotent: kicks the background mount/format on first call. */
 void        app_fs_ensure(void);
+/* Kick mount if needed and wait up to timeout_ms for APP_FS_READY (returns
+ * true if mounted, false on timeout or failure). Safe to call early in boot. */
+bool        app_fs_wait_ready(uint32_t timeout_ms);
 int         app_fs_state(void);    /* APP_FS_* */
 bool        app_fs_ready(void);
 const char *app_fs_base(void);     /* "/vescfs" */
