@@ -12,22 +12,169 @@
 /// this application only sets up and services the head unit.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../ble/ble_proxy.dart';
+import '../ble/file_ops.dart';
 import '../ble/lisp_models.dart';
+import '../diagnostics/problem_report.dart';
+import '../firmware/recovery.dart';
 import '../helper/helper_proxy.dart';
 import '../i18n/strings.dart';
 import 'about_screen.dart';
 import 'bike_battery_chip.dart';
+import 'crash_reports_screen.dart';
 import 'display_settings_screen.dart';
 import 'helper_screen.dart';
 import 'lisp_editor_screen.dart';
 import '../log/app_log.dart';
 import 'log_screen.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  StreamSubscription<BleConnState>? _connSub;
+  int _crashCount = 0;
+  int? _promptedNonce;
+  bool _promptOpen = false;
+  bool _sendingCrash = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _connSub = BleProxy.instance.state.listen((st) {
+      if (st == BleConnState.connected) {
+        unawaited(_checkCrashReports(allowDialog: true));
+      } else if (mounted && _crashCount != 0) {
+        setState(() => _crashCount = 0);
+      }
+    });
+    if (BleProxy.instance.currentState == BleConnState.connected) {
+      unawaited(_checkCrashReports(allowDialog: true));
+    }
+  }
+
+  @override
+  void dispose() {
+    _connSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _checkCrashReports({required bool allowDialog}) async {
+    if (BleProxy.instance.currentState != BleConnState.connected) return;
+    try {
+      final raw = await BleProxy.instance.readRecovery();
+      if (raw == null || !mounted) return;
+      final status = RecoveryStatus(raw);
+      if (mounted && status.crashes != _crashCount) {
+        setState(() => _crashCount = status.crashes);
+      }
+      if (allowDialog &&
+          status.crashes > 0 &&
+          !_promptOpen &&
+          _promptedNonce != status.nonce) {
+        _promptedNonce = status.nonce;
+        unawaited(_showCrashPrompt(status));
+      }
+    } on Object catch (_) {}
+  }
+
+  Future<void> _showCrashPrompt(RecoveryStatus status) async {
+    if (!mounted || _promptOpen) return;
+    _promptOpen = true;
+    try {
+      final action = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: const Icon(Icons.bug_report, color: Colors.orange, size: 32),
+          title: Text(t(context, 'crashes.prompt.title')),
+          content: Text(tf(context, 'crashes.prompt.body', <String, Object?>{
+            'n': status.crashes,
+            'reason': status.reasonName,
+          })),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'later'),
+              child: Text(t(context, 'crashes.prompt.later')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'open'),
+              child: Text(t(context, 'crashes.prompt.open')),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'send'),
+              icon: const Icon(Icons.share_outlined, size: 18),
+              label: Text(t(context, 'crashes.prompt.send')),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (action == 'open') {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const CrashReportsScreen()),
+        );
+        unawaited(_checkCrashReports(allowDialog: false));
+      } else if (action == 'send') {
+        await _sendLatestCrash();
+      }
+    } finally {
+      _promptOpen = false;
+    }
+  }
+
+  Future<void> _sendLatestCrash() async {
+    if (_sendingCrash) return;
+    setState(() => _sendingCrash = true);
+    try {
+      final shared = await ProblemReport.shareLatestCrashReport();
+      if (!mounted || shared == null) return;
+      final del = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(t(context, 'crashes.delete_after.title')),
+          content: Text(t(context, 'crashes.delete_after.body')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(t(context, 'home.forget.cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(t(context, 'crashes.delete')),
+            ),
+          ],
+        ),
+      );
+      if (del == true) {
+        await FileManagerProxy.instance
+            .deleteEntry('${FileOps.crashReportsDir}/${shared.txtName}');
+        if (shared.elfName != null) {
+          try {
+            await FileManagerProxy.instance
+                .deleteEntry('${FileOps.crashReportsDir}/${shared.elfName}');
+          } on Object catch (_) {}
+        }
+        unawaited(_checkCrashReports(allowDialog: false));
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${t(context, 'crashes.err')}$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sendingCrash = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -39,6 +186,35 @@ class SettingsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (_crashCount > 0)
+            Card(
+              color: Colors.orange.withValues(alpha: 0.16),
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(
+                leading: _sendingCrash
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.bug_report, color: Colors.orange),
+                title: Text(t(context, 'crashes.prompt.title')),
+                subtitle: Text(tf(context, 'home.crashes.count',
+                    <String, Object?>{'n': _crashCount})),
+                trailing: TextButton(
+                  onPressed: _sendingCrash ? null : _sendLatestCrash,
+                  child: Text(t(context, 'crashes.prompt.send')),
+                ),
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const CrashReportsScreen()),
+                  );
+                  unawaited(_checkCrashReports(allowDialog: false));
+                },
+              ),
+            ),
           StreamBuilder<BleConnState>(
             stream: BleProxy.instance.state,
             initialData: BleProxy.instance.currentState,

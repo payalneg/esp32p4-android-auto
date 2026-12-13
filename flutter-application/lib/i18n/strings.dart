@@ -232,6 +232,15 @@ const _en = <String, String>{
   'crashes.clear.body':
       'Removes all saved crash logs and coredumps from the head unit.',
   'crashes.clear.ok': 'Delete all',
+  'crashes.prompt.title': 'Crash report found',
+  'crashes.prompt.body':
+      'The head unit saved {n} crash report(s) after a reboot ({reason}). Send the dump now?',
+  'crashes.prompt.send': 'Send',
+  'crashes.prompt.open': 'View',
+  'crashes.prompt.later': 'Later',
+  'crashes.delete_after.title': 'Delete sent report?',
+  'crashes.delete_after.body':
+      'Remove this crash report from the head unit so it won\'t be offered again?',
   'files.title': 'Device files',
   'files.unsupported': 'This head unit firmware does not support file browsing.',
   'files.empty': 'Empty folder',
@@ -877,6 +886,15 @@ const _ru = <String, String>{
   'crashes.clear.body':
       'Все сохранённые логи и дампы падений будут удалены с устройства.',
   'crashes.clear.ok': 'Удалить все',
+  'crashes.prompt.title': 'Найден отчёт о перезагрузке',
+  'crashes.prompt.body':
+      'На устройстве сохранено отчётов о сбоях: {n} (причина: {reason}). Отправить дамп сейчас?',
+  'crashes.prompt.send': 'Отправить',
+  'crashes.prompt.open': 'Открыть',
+  'crashes.prompt.later': 'Позже',
+  'crashes.delete_after.title': 'Удалить отправленный отчёт?',
+  'crashes.delete_after.body':
+      'Удалить этот отчёт с устройства, чтобы приложение больше не предлагало его отправить?',
   'files.title': 'Файлы устройства',
   'files.unsupported': 'Прошивка этой магнитолы не поддерживает просмотр файлов.',
   'files.empty': 'Папка пуста',

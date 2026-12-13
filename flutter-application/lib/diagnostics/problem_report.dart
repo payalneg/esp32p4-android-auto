@@ -143,6 +143,31 @@ class ProblemReport {
     return files.length;
   }
 
+  /// Find the newest saved crash report in /vescfs/crashes, download its .txt
+  /// (and companion .elf if present), and open the system share sheet.
+  /// Returns the shared filenames, or null if no crash reports exist.
+  static Future<({String txtName, String? elfName})?>
+      shareLatestCrashReport() async {
+    final listing =
+        await FileManagerProxy.instance.listDir(FileOps.crashReportsDir);
+    final txts = listing.entries
+        .where((e) => !e.isDir && e.name.endsWith('.txt'))
+        .map((e) => e.name)
+        .toList()
+      ..sort();
+    if (txts.isEmpty) return null;
+
+    final latestTxt = txts.last;
+    final elfCandidate =
+        '${latestTxt.substring(0, latestTxt.length - 4)}.elf';
+    final hasElf =
+        listing.entries.any((e) => !e.isDir && e.name == elfCandidate);
+    final elfName = hasElf ? elfCandidate : null;
+
+    await shareCrashReport(txtName: latestTxt, elfName: elfName);
+    return (txtName: latestTxt, elfName: elfName);
+  }
+
   /// PNG of the live UI. Null when the boundary is not mounted (the report was
   /// triggered with no UI on screen) or the raster fails.
   static Future<Uint8List?> _captureApp() async {
