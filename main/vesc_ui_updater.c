@@ -106,7 +106,8 @@ static void push_zeros_locked(void)
     update_battery_proc(settings_get_battery_calc_mode() == BATTERY_CALC_MODE_BMS
                             ? NAN : 0.0f);
     update_trip(0.0f);
-    update_range(0.0f);
+    update_range(settings_get_battery_calc_mode() == BATTERY_CALC_MODE_DIRECT
+                     ? NAN : 0.0f);
     update_temp_fet(0.0f);
     update_temp_motor(0.0f);
     update_amp_hours(battery_calc_display_amp_hours(0.0f, 0.0f, 0.0f));
@@ -147,12 +148,16 @@ static void push_rt_locked(void)
         update_odometer(odo_persist_get_km());
     }
 
+    const int battery_mode = settings_get_battery_calc_mode();
     if (!fresh) {
         /* A JK-BMS is an independent telemetry source: its SOC / remaining Ah
          * and the range derived from them stay meaningful while the ESC is
          * silent. Current, power and temperatures still need the VESC, so
          * those hold their last values behind the "ESC NOT CONNECTED" banner. */
-        if (settings_get_battery_calc_mode() == BATTERY_CALC_MODE_BMS) {
+        if (battery_mode == BATTERY_CALC_MODE_DIRECT) {
+            s_range_initialized = false;
+            update_range(vesc_rt_data_get_direct_range_km());
+        } else if (battery_mode == BATTERY_CALC_MODE_BMS) {
             if (battery_calc_bms_fresh()) {
                 update_battery_proc(battery_calc_display_percentage(0, 0, 0));
                 update_range(compute_range_km());
@@ -210,7 +215,12 @@ static void push_rt_locked(void)
      * the dashboard appear to jump backwards. trip_persist folds those
      * resets into a running offset. */
     if (!ble_src) update_trip(trip_persist_get_trip_km());
-    update_range(compute_range_km());
+    if (battery_mode == BATTERY_CALC_MODE_DIRECT) {
+        s_range_initialized = false; /* Recompute when switching back. */
+        update_range(vesc_rt_data_get_direct_range_km());
+    } else {
+        update_range(compute_range_km());
+    }
     update_temp_fet(rt->temp_mos);
     update_temp_motor(rt->temp_motor);
     update_amp_hours(battery_calc_display_amp_hours(rt->battery_level,

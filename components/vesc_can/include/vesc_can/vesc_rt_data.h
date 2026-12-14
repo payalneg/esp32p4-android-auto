@@ -63,6 +63,8 @@ bool                       vesc_rt_data_is_fresh(void);
 /* Convenience getters used by the dashboard. */
 float    vesc_rt_data_get_speed_kmh(void);
 float    vesc_rt_data_get_trip_km(void);
+/* Range from VESC setup telemetry; NAN until usable and fresh. */
+float vesc_rt_data_get_direct_range_km(void);
 float    vesc_rt_data_get_odometer_km(void);
 float    vesc_rt_data_get_efficiency_whkm(void);
 float    vesc_rt_data_get_amp_hours(void);

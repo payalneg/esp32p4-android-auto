@@ -218,7 +218,7 @@ static void sim_step(uint32_t uptime_ms)
     snap.fault_code        = 0;
     snap.vesc_id           = settings_get_target_vesc_id();
     snap.num_vescs         = 1;
-    snap.battery_wh        = capacity_ah * V_NOMINAL;
+    snap.battery_wh        = s_soc * capacity_ah * V_NOMINAL;
     snap.odometer          = s_odometer_m;
     snap.uptime_ms         = uptime_ms;
 

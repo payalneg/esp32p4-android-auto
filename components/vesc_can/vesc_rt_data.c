@@ -20,6 +20,7 @@
 #include "freertos/task.h"
 
 #include <string.h>
+#include <math.h>
 
 static const char *TAG = "vesc_rt";
 
@@ -47,6 +48,25 @@ static const char *TAG = "vesc_rt";
 #define MASK_ODOMETER           (1U << 20)
 #define MASK_UPTIME_MS          (1U << 21)
 
+#define RANGE_FIELDS (MASK_WATT_HOURS | MASK_WATT_HOURS_CHARGED | MASK_TACHOMETER_ABS | MASK_BATTERY_WH)
+#define RT_FRESH_MS 5000U
+
+static float s_direct_km = NAN;
+static uint32_t s_direct_rx_ms;
+
+static float direct_range_km(float left_wh, float used_wh, float regen_wh, float distance_m)
+{
+    /* VESC setup data contains remaining Wh, not remaining distance. Derive
+     * the estimate solely from the controller's same-session counters. */
+    if (!isfinite(left_wh) || left_wh < 0.0f ||
+        !isfinite(used_wh) || used_wh < 0.0f ||
+        !isfinite(regen_wh) || regen_wh < 0.0f ||
+        !isfinite(distance_m) || distance_m < 100.0f || used_wh <= regen_wh) {
+        return NAN;
+    }
+    return fminf(left_wh * (distance_m / 1000.0f) / (used_wh - regen_wh), 999.9f);
+}
+
 static vesc_setup_values_t s_rt_data;
 static bool                s_data_received      = false;
 static bool                s_active             = false;
@@ -63,6 +83,8 @@ static inline uint32_t millis_now(void)
 void vesc_rt_data_init(uint8_t target_vesc_id, uint32_t poll_interval_ms)
 {
     memset(&s_rt_data, 0, sizeof(s_rt_data));
+    s_direct_km = NAN;
+    s_direct_rx_ms = 0;
     s_data_received       = false;
     s_active              = false;
     s_target_vesc_id      = target_vesc_id;
@@ -186,6 +208,7 @@ void vesc_rt_data_process_response(const uint8_t *data, unsigned int len)
     }
 
     int32_t  ind  = 1;
+    uint32_t range_fields = 0;
     uint32_t mask = 0xFFFFFFFFu;
     if (cmd != COMM_GET_VALUES_SETUP) {
         if (len < 5) {
@@ -217,14 +240,20 @@ void vesc_rt_data_process_response(const uint8_t *data, unsigned int len)
         s_rt_data.amp_hours = buffer_get_float32(data, 1e4f, &ind);
     if ((mask & MASK_AMP_HOURS_CHARGED) && ind + 4 <= (int)len)
         s_rt_data.amp_hours_charged = buffer_get_float32(data, 1e4f, &ind);
-    if ((mask & MASK_WATT_HOURS) && ind + 4 <= (int)len)
+    if ((mask & MASK_WATT_HOURS) && ind + 4 <= (int)len) {
         s_rt_data.watt_hours = buffer_get_float32(data, 1e4f, &ind);
-    if ((mask & MASK_WATT_HOURS_CHARGED) && ind + 4 <= (int)len)
+        range_fields |= MASK_WATT_HOURS;
+    }
+    if ((mask & MASK_WATT_HOURS_CHARGED) && ind + 4 <= (int)len) {
         s_rt_data.watt_hours_charged = buffer_get_float32(data, 1e4f, &ind);
+        range_fields |= MASK_WATT_HOURS_CHARGED;
+    }
     if ((mask & MASK_TACHOMETER) && ind + 4 <= (int)len)
         s_rt_data.tachometer = buffer_get_float32(data, 1e3f, &ind);
-    if ((mask & MASK_TACHOMETER_ABS) && ind + 4 <= (int)len)
+    if ((mask & MASK_TACHOMETER_ABS) && ind + 4 <= (int)len) {
         s_rt_data.tachometer_abs = buffer_get_float32(data, 1e3f, &ind);
+        range_fields |= MASK_TACHOMETER_ABS;
+    }
     if ((mask & MASK_POSITION) && ind + 4 <= (int)len)
         s_rt_data.position = buffer_get_float32(data, 1e6f, &ind);
     if ((mask & MASK_FAULT_CODE) && ind + 1 <= (int)len)
@@ -233,8 +262,10 @@ void vesc_rt_data_process_response(const uint8_t *data, unsigned int len)
         s_rt_data.vesc_id = data[ind++];
     if ((mask & MASK_NUM_VESCS) && ind + 1 <= (int)len)
         s_rt_data.num_vescs = data[ind++];
-    if ((mask & MASK_BATTERY_WH) && ind + 4 <= (int)len)
+    if ((mask & MASK_BATTERY_WH) && ind + 4 <= (int)len) {
         s_rt_data.battery_wh = buffer_get_float32(data, 1e3f, &ind);
+        range_fields |= MASK_BATTERY_WH;
+    }
     if ((mask & MASK_ODOMETER) && ind + 4 <= (int)len)
         s_rt_data.odometer = buffer_get_uint32(data, &ind);
     if ((mask & MASK_UPTIME_MS) && ind + 4 <= (int)len)
@@ -242,6 +273,12 @@ void vesc_rt_data_process_response(const uint8_t *data, unsigned int len)
 
     s_rt_data.rx_time = millis_now();
     s_data_received   = true;
+
+    if (cmd != COMM_GET_VALUES_SELECTIVE && range_fields == RANGE_FIELDS) {
+        s_direct_km = direct_range_km(s_rt_data.battery_wh, s_rt_data.watt_hours,
+                                     s_rt_data.watt_hours_charged, s_rt_data.tachometer_abs);
+        s_direct_rx_ms = s_rt_data.rx_time;
+    }
 
     static uint32_t log_counter = 0;
     if (++log_counter >= 20) {
@@ -262,6 +299,9 @@ void vesc_rt_data_inject(const vesc_setup_values_t *src)
     if (!src) return;
     s_rt_data = *src;
     s_rt_data.rx_time = millis_now();
+    s_direct_km = direct_range_km(src->battery_wh, src->watt_hours,
+                                 src->watt_hours_charged, src->tachometer_abs);
+    s_direct_rx_ms = s_rt_data.rx_time;
     s_data_received   = true;
 }
 
@@ -271,7 +311,12 @@ bool vesc_rt_data_is_fresh(void)
 {
     if (!s_data_received) return false;
     uint32_t age = millis_now() - s_rt_data.rx_time;
-    return age < 5000;
+    return age < RT_FRESH_MS;
+}
+
+float vesc_rt_data_get_direct_range_km(void)
+{
+    return millis_now() - s_direct_rx_ms < RT_FRESH_MS ? s_direct_km : NAN;
 }
 
 float vesc_rt_data_get_speed_kmh(void)
