@@ -56,6 +56,9 @@ static int s_units_epoch = 0;
 #include "vesc_battery_calc.h"
 #include "vesc_head2.h"
 #include "app_fs.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "esp_partition.h"
+#endif
 #include "vesc_can/comm_can.h"
 #include "vesc_can/vesc_link.h"
 #endif
@@ -3700,7 +3703,16 @@ void settings_ui_init(lv_ui *ui) {
 #endif
     (void)fw_n;
     lv_obj_t *fw_label = lv_label_create(parent);
+#if CONFIG_IDF_TARGET_ESP32P4
+    /* Read the running board's partition table, not the build defaults:
+     * OTA updates can leave an older table without a coredump partition. */
+    const esp_partition_t *coredump = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+    lv_label_set_text_fmt(fw_label, "%s\n  Coredump : %s", fw_buf,
+                          coredump ? "present" : "missing");
+#else
     lv_label_set_text(fw_label, fw_buf);
+#endif
     lv_obj_set_pos(fw_label, 20, y_pos);
     lv_obj_set_style_text_color(fw_label, lv_color_hex(0xB6FF2E), 0);
     lv_obj_set_style_text_font(fw_label, &lv_font_montserrat_20, 0);

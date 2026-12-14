@@ -130,6 +130,7 @@ idf_component_register(
         lvgl__lvgl
     PRIV_REQUIRES
         esp_timer
+        esp_partition
         dev_settings
         qr_info
         vesc_config
