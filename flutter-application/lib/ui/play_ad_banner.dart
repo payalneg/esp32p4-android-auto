@@ -15,6 +15,13 @@ class PlayAdBanner extends StatefulWidget {
 
 class _PlayAdBannerState extends State<PlayAdBanner> {
   static const _channel = MethodChannel('vesc.display/ads');
+
+  /// Debug builds show a stub box instead of a real AdMob banner: nothing to
+  /// load on an emulator, no consent form to click through. Release builds
+  /// always use the real SDK. `--dart-define=REAL_ADS=true` disables the stub.
+  static const _realAdsInDebug = bool.fromEnvironment('REAL_ADS');
+  static bool get _stub => kDebugMode && !_realAdsInDebug;
+
   bool _eligible = false;
   bool _privacyOptions = false;
   bool _busy = false;
@@ -23,6 +30,9 @@ class _PlayAdBannerState extends State<PlayAdBanner> {
   @override
   void initState() {
     super.initState();
+    // Debug builds render a placeholder and never touch UMP or the ads SDK;
+    // --dart-define=REAL_ADS=true opts out to exercise the real flow.
+    if (_stub) return;
     _channel.setMethodCallHandler((call) async {
       if (mounted &&
           call.method == 'bannerUnavailable' &&
@@ -42,7 +52,7 @@ class _PlayAdBannerState extends State<PlayAdBanner> {
   }
 
   Future<void> _update(String method) async {
-    if (_busy) return;
+    if (_stub || _busy) return;
     _busy = true;
     if (method == 'privacy') setState(() => _eligible = false);
     try {
@@ -63,8 +73,45 @@ class _PlayAdBannerState extends State<PlayAdBanner> {
 
   @override
   Widget build(BuildContext context) {
-    if (defaultTargetPlatform != TargetPlatform.android ||
-        (!_eligible && !_privacyOptions)) {
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return const SizedBox.shrink();
+    }
+    if (_stub) {
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 4),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 320),
+              child: Container(
+                width: double.infinity,
+                height: 50,
+                margin: const EdgeInsets.symmetric(horizontal: 16),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outline,
+                    width: 1,
+                  ),
+                  borderRadius: BorderRadius.circular(4),
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerHighest
+                      .withValues(alpha: 0.4),
+                ),
+                child: Text(
+                  t(context, 'ads.stub'),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (!_eligible && !_privacyOptions) {
       return const SizedBox.shrink();
     }
     return SafeArea(

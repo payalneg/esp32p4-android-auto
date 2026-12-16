@@ -41,7 +41,12 @@ val keystoreProperties = Properties().apply {
     }
 }
 val hasReleaseKey = keystorePropertiesFile.exists()
-if (playStoreBuild) {
+// Only Play *release* builds need the upload key; a debug Play build signs
+// with the debug key and is just for testing UI/flows (see build_play.bat --debug).
+val buildingRelease = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+if (playStoreBuild && buildingRelease) {
     require(hasReleaseKey) {
         "Play Store build needs android/key.properties (upload key). See docs/PLAY_STORE.md."
     }
@@ -52,7 +57,12 @@ android {
         if (adsEnabled) "src/adsEnabled/kotlin" else "src/adsDisabled/kotlin"
     )
     if (playStoreBuild) {
-        sourceSets.getByName("release").manifest.srcFile(if (adsEnabled) "src/playAds/AndroidManifest.xml" else "src/playStore/AndroidManifest.xml")
+        // Both release and debug use the Play manifest overlay: release so the
+        // store build strips QUERY_ALL_PACKAGES / battery-optimisation, debug so
+        // `--debug --real-ads` has the AdMob APPLICATION_ID meta-data too.
+        val playManifest = if (adsEnabled) "src/playAds/AndroidManifest.xml" else "src/playStore/AndroidManifest.xml"
+        sourceSets.getByName("release").manifest.srcFile(playManifest)
+        sourceSets.getByName("debug").manifest.srcFile(playManifest)
     }
     namespace = "com.aabridge.aa_bridge"
     // flutter_tts 4.2.5 requires API 36 even when using Flutter 3.29's SDK 35 default.

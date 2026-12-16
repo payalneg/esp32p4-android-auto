@@ -18,6 +18,7 @@ const _en = <String, String>{
   'home.notif.disclosure.body': 'If you enable notification access, VESC Display Bridge can read notification titles, text, and media information while the app is in the background. Notifications from the apps you select are sent over Bluetooth to your paired display. The app does not upload those notifications to a server.',
   'home.notif.disclosure.continue': 'Continue to settings',
   'ads.privacy': 'Ad privacy options',
+  'ads.stub': 'Ad placeholder (debug build)',
 
   'home.status.connected': 'Connected',
   'home.status.disconnected': 'Not connected',
@@ -688,6 +689,7 @@ const _ru = <String, String>{
   'home.notif.disclosure.body': 'Если дать доступ, VESC Display Bridge сможет читать заголовки, текст уведомлений и данные о медиа, в том числе в фоне. Уведомления выбранных приложений передаются по Bluetooth на подключённый дисплей. Приложение не отправляет эти уведомления на сервер.',
   'home.notif.disclosure.continue': 'Перейти в настройки',
   'ads.privacy': 'Настройки конфиденциальности рекламы',
+  'ads.stub': 'Реклама: заглушка (debug)',
 
   'home.status.connected': 'Подключено',
   'home.status.disconnected': 'Не подключено',

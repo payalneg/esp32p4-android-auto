@@ -51,10 +51,19 @@ scripts\build_play.bat                  :: signed AAB -> flutter-application\bui
 scripts\build_play.bat --apk            :: same build as an APK, for testing on a phone
 scripts\build_play.bat --test-ads       :: Google sample AdMob IDs (no .env needed)
 scripts\build_play.bat --no-ads         :: Play build without the ads SDK
+scripts\build_play.bat --debug --test-ads            :: debug APK, ads are a stub placeholder, no upload key needed
+scripts\build_play.bat --debug --test-ads --real-ads :: debug APK with real AdMob test ads + UMP flow
 ```
 
 `--test-ads` sets `VESC_PLAY_ADMOB_TEST=true`; the Gradle script substitutes
 the official test app/banner unit IDs and the UMP test flow is used.
+
+`--debug` builds the Play flavor as a debug APK (`applicationId`
+`com.vescdisplay.bridge`, `PLAY_STORE=true`) without requiring the upload
+key — release signing is skipped for debug builds. On a debug build the
+Settings banner renders a dashed "Ad placeholder (debug build)" box and never
+initialises the AdMob SDK or UMP; pass `--real-ads` to load real (test) ads
+and exercise the consent flow.
 
 ## What the Play build changes
 
