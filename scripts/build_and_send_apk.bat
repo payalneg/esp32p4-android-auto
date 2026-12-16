@@ -54,7 +54,7 @@ if exist "C:\esp\python_env\idf5.5.6_py3.13_env\Scripts\python.exe" (
     set "PY=C:\esp\python_env\idf5.5.6_py3.13_env\Scripts\python.exe"
 )
 
-"%PY%" scripts\send_telegram.py "%APK%" --caption "VESC Display Lite, board %BOARD%"
+"%PY%" scripts\send_telegram.py "%APK%" --caption "VESC Display Bridge, board %BOARD%"
 if errorlevel 1 (
     echo build_and_send_apk: Telegram upload failed 1>&2
     call :maybe_pause

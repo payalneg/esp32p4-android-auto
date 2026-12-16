@@ -39,7 +39,7 @@ class _VescDisplayLiteAppState extends State<VescDisplayLiteApp> {
   Widget build(BuildContext context) {
     final locale = LocaleScope.of(context).locale;
     return MaterialApp(
-      title: 'VESC Display Lite',
+      title: 'VESC Display Bridge',
       debugShowCheckedModeBanner: false,
       locale: locale,
       supportedLocales: supportedLocales,

@@ -681,7 +681,7 @@ python scripts/check_build_paths.py --fix    # снести чужие build_*, 
 checked out, и **перезапускаются там**; на другой ветке релиз отказывается
 запускаться (никакого «релиза по доверенности»). Артефакты носят ветку в имени:
 `esp32p4_android_auto-<board>-<fw>_<branch>.bin`,
-`…_<branch>-merged.bin`, `vesc-display-lite-<app>_<branch>.apk`
+`…_<branch>-merged.bin`, `vesc-display-bridge-<app>_<branch>.apk`
 (`feat/lite-split` → `_feat_lite_split`, `main` → `_main`).
 
 ## Окружение сборки (Windows): почему APK падал «сам по себе»
@@ -733,4 +733,9 @@ scripts\build_app.bat                    :: APK, одна прошивка ак�
 scripts\build_and_send_apk.bat           :: то же + отправка в Telegram
 scripts\release.bat                      :: версии + плата из sdkconfig + APK + release\
 set RELEASE_BOARDS=all & scripts\release.bat   :: все платы (только для магазина)
+scripts\build_play.bat [--apk|--test-ads|--no-ads]  :: Google Play AAB (VESC Display Bridge, см. docs/PLAY_STORE.md)
 ```
+
+Приложение теперь называется **VESC Display Bridge** (sideload applicationId
+остался `com.vescdisplay.lite`, Play — `com.vescdisplay.bridge`); артефакты
+релиза — `vesc-display-bridge-<app>_<branch>.apk`.

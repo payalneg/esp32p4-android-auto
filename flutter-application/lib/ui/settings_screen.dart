@@ -24,6 +24,7 @@ import '../firmware/recovery.dart';
 import '../helper/helper_proxy.dart';
 import '../i18n/strings.dart';
 import 'about_screen.dart';
+import 'play_ad_banner.dart';
 import 'bike_battery_chip.dart';
 import 'crash_reports_screen.dart';
 import 'display_settings_screen.dart';
@@ -219,6 +220,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      bottomNavigationBar: const bool.fromEnvironment('PLAY_ADS')
+          ? const PlayAdBanner()
+          : null,
       appBar: AppBar(
         title: Text(t(context, 'settings.title')),
         actions: const [BikeBatteryChip(), SizedBox(width: 8)],

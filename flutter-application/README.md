@@ -1,4 +1,4 @@
-# VESC Display Settings
+# VESC Display Bridge
 
 Companion Android app for the [ESP32-P4 VESC / Android Auto head unit](../README.md).
 Talks to the head unit over Bluetooth Low Energy (the NotifBridge GATT

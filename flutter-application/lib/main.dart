@@ -36,7 +36,8 @@ Future<void> launchVescDisplayLiteApp() async {
     // (Xiaomi/Samsung/Huawei/OnePlus…) reap the foreground service after a
     // while in the background — the BLE link dies and never comes back. Prompt
     // for the exemption until it's granted.
-    if (!await Permission.ignoreBatteryOptimizations.isGranted) {
+    if (!const bool.fromEnvironment('PLAY_STORE') &&
+        !await Permission.ignoreBatteryOptimizations.isGranted) {
       await Permission.ignoreBatteryOptimizations.request();
     }
   }

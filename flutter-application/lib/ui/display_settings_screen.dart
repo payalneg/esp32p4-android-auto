@@ -46,7 +46,8 @@ class _DisplaySettingsScreenState extends State<DisplaySettingsScreen> {
   Future<void> _refresh() async {
     if (Platform.isAndroid) {
       final perm = await _notifBridge.hasPermission();
-      final batt = await Permission.ignoreBatteryOptimizations.isGranted;
+      final batt = !const bool.fromEnvironment('PLAY_STORE') &&
+          await Permission.ignoreBatteryOptimizations.isGranted;
       if (mounted) {
         setState(() {
           _notifPermission = perm;
@@ -144,27 +145,52 @@ class _DisplaySettingsScreenState extends State<DisplaySettingsScreen> {
                     : t(context, 'home.notif.denied')),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () async {
+                  if (const bool.fromEnvironment('PLAY_STORE')) {
+                    final alreadyGranted = await _notifBridge.hasPermission();
+                    if (!context.mounted) return;
+                    if (!alreadyGranted) {
+                      final accepted = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: Text(t(ctx, 'home.notif.disclosure.title')),
+                          content: Text(t(ctx, 'home.notif.disclosure.body')),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: Text(t(ctx, 'home.notif.disclosure.continue')),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (accepted != true) return;
+                    }
+                  }
                   await _notifBridge.openPermissionSettings();
                   Future.delayed(const Duration(seconds: 1), _refresh);
                 },
               ),
             ),
-            Card(
-              child: ListTile(
-                leading: Icon(
-                  _batteryUnrestricted
-                      ? Icons.check_circle
-                      : Icons.battery_alert,
-                  color: _batteryUnrestricted ? Colors.green : Colors.orange,
+            if (!const bool.fromEnvironment('PLAY_STORE'))
+              Card(
+                child: ListTile(
+                  leading: Icon(
+                    _batteryUnrestricted
+                        ? Icons.check_circle
+                        : Icons.battery_alert,
+                    color: _batteryUnrestricted ? Colors.green : Colors.orange,
+                  ),
+                  title: Text(t(context, 'home.batt.title')),
+                  subtitle: Text(_batteryUnrestricted
+                      ? t(context, 'home.batt.granted')
+                      : t(context, 'home.batt.denied')),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _requestBatteryOptOut,
                 ),
-                title: Text(t(context, 'home.batt.title')),
-                subtitle: Text(_batteryUnrestricted
-                    ? t(context, 'home.batt.granted')
-                    : t(context, 'home.batt.denied')),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _requestBatteryOptOut,
               ),
-            ),
           ] else
             Card(
               child: ListTile(

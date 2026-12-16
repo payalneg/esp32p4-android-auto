@@ -220,17 +220,17 @@ for %%B in (%BOARDS%) do (
     python -m esptool --chip !CHIP! merge_bin -o "release\esp32p4_android_auto-%%B-%FW_VER%%BRANCH_SLUG%-merged.bin" !PAIRS! >nul
     if !errorlevel! neq 0 exit /b !errorlevel!
 )
-copy /Y "%APK%" "release\vesc-display-lite-%APP_VER%%BRANCH_SLUG%.apk" >nul
+copy /Y "%APK%" "release\vesc-display-bridge-%APP_VER%%BRANCH_SLUG%.apk" >nul
 
 echo ==^> done.
 for %%B in (%BOARDS%) do (
     echo     firmware : release\esp32p4_android_auto-%%B-%FW_VER%%BRANCH_SLUG%.bin
     echo     flasher  : release\esp32p4_android_auto-%%B-%FW_VER%%BRANCH_SLUG%-merged.bin
 )
-echo     apk      : release\vesc-display-lite-%APP_VER%%BRANCH_SLUG%.apk
+echo     apk      : release\vesc-display-bridge-%APP_VER%%BRANCH_SLUG%.apk
 echo.
 if not defined RELEASE_NO_TELEGRAM (
-    python scripts\send_telegram.py "release\vesc-display-lite-%APP_VER%%BRANCH_SLUG%.apk" --caption "VESC Display Lite %APP_VER% (fw %FW_VER%, %TARGET_BRANCH%)"
+    python scripts\send_telegram.py "release\vesc-display-bridge-%APP_VER%%BRANCH_SLUG%.apk" --caption "VESC Display Bridge %APP_VER% (fw %FW_VER%, %TARGET_BRANCH%)"
     if !errorlevel! neq 0 echo release: telegram upload skipped/failed ^(non-fatal^)
 )
 echo Review, then commit:

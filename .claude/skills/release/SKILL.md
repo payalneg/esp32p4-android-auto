@@ -30,7 +30,7 @@ refuse to do anything else:
 
 Artifact names carry the branch slug: `esp32p4_android_auto-<board>-<fw>_main.bin`,
 `…_feat_lite_split.bin`, `…_feat_lite_split-merged.bin`,
-`vesc-display-lite-<app>_feat_lite_split.apk`.
+`vesc-display-bridge-<app>_feat_lite_split.apk`.
 
 Before a release, `python scripts/check_build_paths.py` reports build trees and
 caches that were configured through a different absolute path (the
