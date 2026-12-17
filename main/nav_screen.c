@@ -88,8 +88,8 @@ static lv_obj_t *s_recentre_btn;
 /* Set when the map becomes the screen being looked at, acted on by the
  * LVGL tick: coming back to the map means "where am I". */
 static atomic_bool s_recentre_req;
-/* The GPS button has been put above the charge plate. */
-static bool s_gps_placed;
+/* Battery stack and the GPS button need layout when visibility changes. */
+static bool s_battery_stack_placed;
 static nav_screen_search_cb_t s_search_cb;
 
 /* Typing on the panel. The keyboard and the results live in one overlay that
@@ -291,17 +291,16 @@ static void refresh_hud(void)
     }
 }
 
-/* The phone's charge, top-left: the phone is in a pocket, the pack is the
- * number on the right. Re-laid-out only when the app reports a new value, so
- * a parked phone does not repaint the plate every frame. */
+/* The phone's charge is secondary to both the bike pack and the turn cue. */
 static void refresh_phone_battery(void)
 {
     if (!s_phone_batt_box || !s_phone_batt_lbl) return;
     const int pct = atomic_load(&s_phone_batt_pct);
-    if (pct < 0 || pct > 100) {
-        set_hidden(s_phone_batt_box, true);
-        return;
-    }
+    const bool known = pct >= 0 && pct <= 100;
+    const bool hidden = lv_obj_has_flag(s_phone_batt_box, LV_OBJ_FLAG_HIDDEN);
+    if (known == hidden) s_battery_stack_placed = false;
+    set_hidden(s_phone_batt_box, !known);
+    if (!known) return;
     char buf[24];
     if (atomic_load(&s_phone_batt_chg)) {
         snprintf(buf, sizeof buf, "PHONE %d%% +", pct);
@@ -313,7 +312,6 @@ static void refresh_phone_battery(void)
     }
     lv_obj_set_style_text_color(s_phone_batt_lbl,
                                 lv_color_hex(pct <= 15 ? 0xFF7043 : 0xFFFFFF), 0);
-    set_hidden(s_phone_batt_box, false);
 }
 
 /* Turn arrows as line segments rather than glyphs: no font here carries them,
@@ -792,17 +790,15 @@ static void tick_cb(lv_timer_t *t)
      * the last picture is still the right one. */
     refresh_hud();
     refresh_labels();
-    /* The GPS button sits on top of the charge plate, and that plate is as
-     * tall as Antonio 64 makes it — a number this file cannot write down.
-     * The fixed offset it used to have was measured against an empty row,
-     * so on the panel the button's bottom edge lay over the digits. The
-     * row has its text by now, so its height is real; once is enough,
-     * since a different number does not change how tall the line is. */
-    if (!s_gps_placed && s_recentre_btn && s_batt_row) {
-        s_gps_placed = true;
+    /* Stack phone charge over bike charge, with the GPS button above both.
+     * Resolve actual font height once after each visibility change, not per tick. */
+    if (!s_battery_stack_placed && s_recentre_btn && s_batt_row && s_phone_batt_box) {
+        s_battery_stack_placed = true;
         lv_obj_update_layout(s_batt_row);
+        const bool phone_visible = !lv_obj_has_flag(s_phone_batt_box, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align_to(s_phone_batt_box, s_batt_row, LV_ALIGN_OUT_TOP_RIGHT, 0, -6);
         lv_obj_align_to(s_recentre_btn, s_batt_row, LV_ALIGN_OUT_TOP_RIGHT,
-                        -2, -10);
+                        -2, phone_visible ? -46 : -10);
     }
     refresh_guide();
     refresh_heading();
@@ -822,7 +818,7 @@ static void tick_cb(lv_timer_t *t)
     } else if (atomic_load(&s_map_missing)) {
         set_status("Loading map...");
     } else {
-        set_status(nav_route_count() >= 2 ? "Navigating" : "Map ready");
+        set_status(NULL);
     }
 }
 
@@ -925,12 +921,9 @@ esp_err_t nav_screen_init(void)
     lv_label_set_text(s_status_lbl, "No phone");
     s_status_text = "No phone";
 
-    /* The phone's charge, top-left. The right side is the control column and
-     * the bottom corners hold the speed and the bike pack, so this is the free
-     * corner. Hidden until the app says a percentage. */
+    /* Second, smaller battery readout. Leave the top left to the turn cue. */
     s_phone_batt_box = lv_obj_create(s_screen);
-    lv_obj_set_size(s_phone_batt_box, LV_SIZE_CONTENT, 38);
-    lv_obj_align(s_phone_batt_box, LV_ALIGN_TOP_LEFT, 12, 10);
+    lv_obj_set_size(s_phone_batt_box, LV_SIZE_CONTENT, 30);
     lv_obj_set_style_bg_color(s_phone_batt_box, lv_color_hex(0x1c2530), 0);
     lv_obj_set_style_bg_opa(s_phone_batt_box, LV_OPA_80, 0);
     lv_obj_set_style_border_width(s_phone_batt_box, 0, 0);
@@ -940,7 +933,7 @@ esp_err_t nav_screen_init(void)
     lv_obj_clear_flag(s_phone_batt_box, LV_OBJ_FLAG_SCROLLABLE);
     s_phone_batt_lbl = lv_label_create(s_phone_batt_box);
     lv_obj_set_style_text_color(s_phone_batt_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(s_phone_batt_lbl, &aabridge_font_24, 0);
+    lv_obj_set_style_text_font(s_phone_batt_lbl, &lv_font_montserrat_16, 0);
     lv_label_set_text(s_phone_batt_lbl, "");
     lv_obj_center(s_phone_batt_lbl);
     set_hidden(s_phone_batt_box, true);
