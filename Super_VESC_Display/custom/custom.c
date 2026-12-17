@@ -201,11 +201,10 @@ static int step_btn_steps(lv_event_t *e) {
 #define SETTINGS_OPEN_W       (SETTINGS_NARROW ? 150 : 190)
 #define SETTINGS_OPEN_X       (UI_W - SETTINGS_OPEN_W - 10)
 
-/* The three-across row at the bottom (Logs / QR / Reset, and Reset trip +
- * Files above it). */
-#define SETTINGS_TRI_GAP      16
-#define SETTINGS_TRI_W        ((SETTINGS_FULL_W - 2 * SETTINGS_TRI_GAP) / 3)
-#define SETTINGS_TRI_X(i)     (SETTINGS_MARGIN + (i) * (SETTINGS_TRI_W + SETTINGS_TRI_GAP))
+/* System actions stay in one row on wide and narrow layouts. */
+#define SETTINGS_ACTION_GAP   (SETTINGS_NARROW ? 8 : 16)
+#define SETTINGS_ACTION_W     ((SETTINGS_FULL_W - 3 * SETTINGS_ACTION_GAP) / 4)
+#define SETTINGS_ACTION_X(i)  (SETTINGS_MARGIN + (i) * (SETTINGS_ACTION_W + SETTINGS_ACTION_GAP))
 
 static lv_obj_t *settings_step_btn_create(lv_obj_t *parent, int x, int y,
                                           const char *glyph, uint32_t bg_color,
@@ -1749,17 +1748,8 @@ static void battery_calc_mode_dropdown_event_cb(lv_event_t *e) {
         lv_obj_t *dropdown = lv_event_get_target(e);
         uint16_t selected = lv_dropdown_get_selected(dropdown);
         
-        // Save to settings
+        /* The Bike tab already shows the selected battery source. */
         settings_wrapper_set_battery_calc_mode((uint8_t)selected);
-
-        // Update info label
-        if (selected == 2) {          // JK-BMS over BLE
-            lv_label_set_text(settings_info_label, "JK-BMS enabled - SOC and Ah from the pack (pair it under Battery)");
-        } else if (selected == 1) {   // Smart Calculation
-            lv_label_set_text(settings_info_label, "Smart calc enabled - will calibrate on next data!");
-        } else {
-            lv_label_set_text(settings_info_label, "Direct mode - using controller battery level");
-        }
     }
 }
 
@@ -3594,18 +3584,16 @@ void settings_ui_init(lv_ui *ui) {
 */
     SETTINGS_GROUP(SETTINGS_TAB_SYSTEM);
 
-    // ========== Reset trip (own row) ===================================
-    // Sometimes the trip doesn't auto-reset on battery swap — manual button.
-    // Orange (caution) and physically separated from the destructive "Reset"
-    // (all settings) below.
+    // ========== System actions ========================================
+    // Files and QR codes separate the manual trip reset from Reset all.
     y_pos += 10;
 
     settings_reset_trip_button = lv_btn_create(parent);
     lv_obj_t *reset_trip_label = lv_label_create(settings_reset_trip_button);
     lv_label_set_text(reset_trip_label, "Reset trip");
     lv_obj_align(reset_trip_label, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_pos(settings_reset_trip_button, 20, y_pos);
-    lv_obj_set_size(settings_reset_trip_button, SETTINGS_TRI_W, SETTINGS_CTRL_H);
+    lv_obj_set_pos(settings_reset_trip_button, SETTINGS_ACTION_X(0), y_pos);
+    lv_obj_set_size(settings_reset_trip_button, SETTINGS_ACTION_W, SETTINGS_CTRL_H);
     lv_obj_set_style_bg_color(settings_reset_trip_button, lv_color_hex(0xff8800), 0);
     lv_obj_set_style_text_color(settings_reset_trip_button, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(settings_reset_trip_button, UI_FONT_MENU, 0);
@@ -3619,8 +3607,8 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_t *files_lbl = lv_label_create(files_btn);
     lv_label_set_text(files_lbl, "Files");
     lv_obj_align(files_lbl, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_pos(files_btn, SETTINGS_TRI_X(1), y_pos);
-    lv_obj_set_size(files_btn, SETTINGS_TRI_W, SETTINGS_CTRL_H);
+    lv_obj_set_pos(files_btn, SETTINGS_ACTION_X(1), y_pos);
+    lv_obj_set_size(files_btn, SETTINGS_ACTION_W, SETTINGS_CTRL_H);
     lv_obj_set_style_bg_color(files_btn, lv_color_hex(0x2a3440), 0);
     lv_obj_set_style_text_color(files_btn, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(files_btn, UI_FONT_MENU, 0);
@@ -3629,17 +3617,12 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_add_event_cb(files_btn, settings_files_button_event_cb,
                         LV_EVENT_CLICKED, NULL);
 
-    y_pos += SETTINGS_ROW_H;
-
-    // ========== QR codes + Reset (two buttons aligned with row above) =====
-    y_pos += 10; // small visual break before the destructive action
-
     lv_obj_t *qr_btn = lv_btn_create(parent);
     lv_obj_t *qr_lbl = lv_label_create(qr_btn);
     lv_label_set_text(qr_lbl, "QR codes");
     lv_obj_align(qr_lbl, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_pos(qr_btn, 20, y_pos);
-    lv_obj_set_size(qr_btn, SETTINGS_TRI_W, SETTINGS_CTRL_H);
+    lv_obj_set_pos(qr_btn, SETTINGS_ACTION_X(2), y_pos);
+    lv_obj_set_size(qr_btn, SETTINGS_ACTION_W, SETTINGS_CTRL_H);
     lv_obj_set_style_bg_color(qr_btn, lv_color_hex(0x2a3440), 0);
     lv_obj_set_style_text_color(qr_btn, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(qr_btn, UI_FONT_MENU, 0);
@@ -3650,10 +3633,10 @@ void settings_ui_init(lv_ui *ui) {
 
     settings_reset_button = lv_btn_create(parent);
     lv_obj_t *reset_label = lv_label_create(settings_reset_button);
-    lv_label_set_text(reset_label, "Reset");
+    lv_label_set_text(reset_label, "Reset all");
     lv_obj_align(reset_label, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_pos(settings_reset_button, SETTINGS_TRI_X(1), y_pos);
-    lv_obj_set_size(settings_reset_button, SETTINGS_TRI_W, SETTINGS_CTRL_H);
+    lv_obj_set_pos(settings_reset_button, SETTINGS_ACTION_X(3), y_pos);
+    lv_obj_set_size(settings_reset_button, SETTINGS_ACTION_W, SETTINGS_CTRL_H);
     lv_obj_set_style_bg_color(settings_reset_button, lv_color_hex(0xff4444), 0);
     lv_obj_set_style_text_color(settings_reset_button, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(settings_reset_button, UI_FONT_MENU, 0);
@@ -3665,7 +3648,9 @@ void settings_ui_init(lv_ui *ui) {
 
     // ========== Info Label ==========
     settings_info_label = lv_label_create(parent);
-    lv_label_set_text(settings_info_label, "Settings saved automatically");
+    lv_label_set_text(settings_info_label, "");
+    lv_obj_set_width(settings_info_label, SETTINGS_FULL_W);
+    lv_label_set_long_mode(settings_info_label, LV_LABEL_LONG_DOT);
     lv_obj_set_pos(settings_info_label, 20, y_pos);
     lv_obj_set_style_text_color(settings_info_label, lv_color_hex(0x00ff00), 0);
     lv_obj_set_style_text_font(settings_info_label, UI_FONT_MENU, 0);
