@@ -22,8 +22,8 @@
 
 static const char *TAG = "can_scan";
 
-#define SCAN_PING_TIMEOUT_MS  6
-#define SCAN_FW_TIMEOUT_MS    100
+#define SCAN_PING_TIMEOUT_MS  25   /* ≥ two 100 Hz ticks — see comm_can's scan_ms_to_ticks */
+#define SCAN_FW_TIMEOUT_MS    150
 #define SCAN_ACK_ERROR_LIMIT  3
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -278,7 +278,7 @@ void can_scan_stop_wait(void)
     uint32_t t0 = (uint32_t)(esp_timer_get_time() / 1000);
     while (s_running &&
            (uint32_t)(esp_timer_get_time() / 1000 - t0) < 3000) {
-        vTaskDelay(pdMS_TO_TICKS(5));
+        vTaskDelay(1);   /* one tick; pdMS_TO_TICKS(5) is 0 at 100 Hz */
     }
 }
 

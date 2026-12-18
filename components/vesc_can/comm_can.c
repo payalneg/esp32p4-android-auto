@@ -678,6 +678,15 @@ static bool serve_request(const uint8_t *data, unsigned int len, uint8_t sender_
  * major/minor and the NUL-terminated hardware name in the VESC layout
  *   [cmd][major][minor][hw name NUL][uuid 12][...].
  * Returns true when the payload was consumed by the scan probe. */
+/* pdMS_TO_TICKS rounds down, and a 1-tick wait can expire almost at once
+ * when the call lands just before the next 100 Hz tick. Every bounded scan
+ * wait needs at least two ticks so a PONG has a full 10-20 ms to arrive. */
+static TickType_t scan_ms_to_ticks(uint32_t ms)
+{
+    TickType_t t = pdMS_TO_TICKS(ms);
+    return t < 2 ? 2 : t;
+}
+
 static bool scan_fw_capture(const uint8_t *data, unsigned int len,
                             uint8_t sender_id)
 {
@@ -730,7 +739,7 @@ bool comm_can_scan_ping(uint8_t controller_id, uint8_t *responder_id,
                                buffer, 1, true)) {
         return false;
     }
-    if (xSemaphoreTake(s_ping_sem, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+    if (xSemaphoreTake(s_ping_sem, scan_ms_to_ticks(timeout_ms)) != pdTRUE) {
         return false;
     }
     if (s_pong_id != controller_id) return false;   /* stale/foreign PONG */
@@ -757,7 +766,7 @@ bool comm_can_scan_fw(uint8_t controller_id, uint32_t timeout_ms,
     uint8_t cmd = COMM_FW_VERSION;
     comm_can_send_buffer(controller_id, &cmd, 1, 0);
 
-    bool got = xSemaphoreTake(s_scan_fw_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
+    bool got = xSemaphoreTake(s_scan_fw_sem, scan_ms_to_ticks(timeout_ms)) == pdTRUE;
     s_scan_fw_waiting = false;
     if (!got || !s_scan_fw_ok) return false;
 
