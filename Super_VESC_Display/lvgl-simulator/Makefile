@@ -57,7 +57,7 @@ endif
 # so the simulator shows what the device shows. Without ENABLE_WALL_CLOCK the
 # dashboard draws a clock the firmware hides, and every screenshot lies about
 # how crowded the status bar is.
-CFLAGS += -DLV_CONF_INCLUDE_SIMPLE=1 -DENABLE_WALL_CLOCK=0 -DSVD_WIDE_UI=1 $(EXTRA_CFLAGS)
+CFLAGS += -DLV_CONF_INCLUDE_SIMPLE=1 -DENABLE_WALL_CLOCK=0 $(EXTRA_CFLAGS)
 
 #Collect the files to compile
 -include $(LVGL_DIR)/$(LVGL_DIR_NAME)/lvgl.mk
@@ -78,6 +78,17 @@ VPATH := $(SCREENS_DIR)/generated:$(VPATH)
 CFLAGS := "-I$(SCREENS_DIR)/generated" $(CFLAGS)
 endif
 -include $(PRJ_DIR)/custom/custom.mk
+# The amber and twin-arc dashboards only exist in the 800x480 GUI Guider
+# project; the 480 project's gui_guider.h has no dashboard_Amber / dashboard_Arc
+# widgets, so their theme modules cannot compile there. Mirror the firmware's
+# filter (components/vesc_ui/CMakeLists.txt) for the 480 simulator target.
+ifneq ($(SCREENS_DIR),$(PRJ_DIR))
+GEN_CSRCS := $(filter-out theme_dashboard_amber.c theme_arc.c,$(GEN_CSRCS))
+else
+# The wide (800x480) project owns the amber/arc dashboards; the 480 project
+# must not compile their registration calls (mirror the firmware's SVD_WIDE_UI).
+CFLAGS += -DSVD_WIDE_UI=1
+endif
 
 # Real device screens on the host, with a fake backend (see sim_backend.mk).
 ifeq ($(SIM_SHIM),1)

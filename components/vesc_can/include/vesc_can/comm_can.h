@@ -14,6 +14,7 @@
 #include "vesc_can/vesc_datatypes.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -21,6 +22,36 @@ extern "C" {
 #endif
 
 #define CAN_STATUS_MSGS_TO_STORE 10
+#define CAN_FRAME_LOG_SIZE       64
+
+typedef struct {
+    uint32_t ms;        /* esp_timer uptime when the frame was seen */
+    uint32_t id;        /* arbitration id (extended for VESC-CAN) */
+    uint8_t  dlc;
+    bool     tx;        /* true = sent by us, false = received */
+    bool     extd;
+    bool     rtr;
+    uint8_t  data[8];
+} can_frame_t;
+
+/* Live TWAI health snapshot for the debug screen. twai_state is 0 = stopped,
+ * 1 = running, 2 = bus-off, 3 = recovering (values of twai_state_t). */
+typedef struct {
+    bool     running;         /* driver installed and started */
+    uint8_t  state;           /* twai_state_t */
+    uint8_t  controller_id;
+    uint16_t speed_kbps;
+    uint32_t bus_errors;
+    uint32_t recoveries;
+    uint32_t tx_error_counter;
+    uint32_t rx_error_counter;
+    uint32_t tx_failed;
+    uint32_t arb_lost;
+    uint32_t rx_missed;
+    uint32_t rx_overrun;
+    uint32_t rx_frames;
+    uint32_t tx_frames;
+} can_bus_stats_t;
 
 /* Init / teardown */
 esp_err_t comm_can_start(int pin_tx, int pin_rx,
@@ -82,6 +113,34 @@ void comm_can_send_buffer_from_phone(uint8_t controller_id, const uint8_t *data,
 bool comm_can_take_reply_from_bridge(void);
 
 bool comm_can_ping(uint8_t controller_id, HW_TYPE *hw_type);
+
+/* Scan probes used by can_scan.c. They are only meaningful while the caller
+ * owns the TWAI driver (the scan task suspends the pollers first).
+ *
+ * comm_can_scan_ping sends a single-shot CAN_PACKET_PING to `controller_id`
+ * and waits up to timeout_ms for a PONG. On success it reports which node
+ * answered (responder_id) and the HW_TYPE in the PONG payload.
+ *
+ * comm_can_scan_fw sends COMM_FW_VERSION to `controller_id` and parses the
+ * reply's firmware major/minor and NUL-terminated hardware name (e.g.
+ * "VESC 6 MkVI"). The reply is consumed here and not forwarded to the normal
+ * packet handler. */
+bool comm_can_scan_ping(uint8_t controller_id, uint8_t *responder_id,
+                        HW_TYPE *hw_type, uint32_t timeout_ms);
+bool comm_can_scan_fw(uint8_t controller_id, uint32_t timeout_ms,
+                      uint8_t *major, uint8_t *minor,
+                      char *name, size_t name_sz);
+
+/* Bus error/recovery counters and TWAI state for the CAN debug screen.
+ * Returns false when the driver is not installed. */
+bool comm_can_get_stats(can_bus_stats_t *out);
+
+/* Copy up to `max` newest logged frames in chronological order (oldest first)
+ * into `out`. Returns the number copied. The log is a ring of the last
+ * CAN_FRAME_LOG_SIZE frames; every TX frame (comm_can_transmit_eid) and every
+ * RX frame (including standard and remote frames) is recorded with a
+ * microsecond/ms timestamp. Safe to call from the LVGL task. */
+size_t comm_can_log_read(can_frame_t *out, size_t max);
 
 /* Live TWAI health snapshot for the Settings screen. bus_err is the driver's
  * cumulative bus-error counter since comm_can_start, recoveries the number of

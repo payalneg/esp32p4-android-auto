@@ -1,6 +1,6 @@
 # Head unit — User Guide
 
-**Applies to firmware 1.3.42 and later · companion app 0.3.51 and later**
+**Applies to firmware 1.4.2 and later · companion app 0.3.76 and later**
 ESP32-P4 head unit with an 800 × 480 touch display
 
 This guide describes every screen of the head unit, the elements on it, and
@@ -27,11 +27,13 @@ actual layout, typography and colours of each screen.
    - 4.2 Display
    - 4.3 Bike
    - 4.4 System
+   - 4.5 VESC link (CAN bus scan, Bluetooth)
 5. Vehicle tools
    - 5.1 VESC Config
    - 5.2 Realtime
    - 5.3 LISP editor
    - 5.4 Quick actions
+   - 5.5 Navigator (phone map)
 6. Rides and history
    - 6.1 Trip statistics — list
    - 6.2 Trip statistics — detail
@@ -42,7 +44,8 @@ actual layout, typography and colours of each screen.
    - 7.3 Battery monitor (JK-BMS)
 8. Utilities
    - 8.1 QR codes
-   - 8.2 Logs
+   - 8.2 CAN debug
+   - 8.3 Files
 9. Common tasks
 10. Troubleshooting
 11. Abbreviations and units
@@ -189,8 +192,8 @@ immediately.
 
 | Element | Description |
 | --- | --- |
-| `VESC link → Open` | Transport screen: CAN or Bluetooth to the controller, VESC Express pairing, live link state |
-| `Phone screen (3-finger)` | What the three-finger gesture shows: `Android Auto` (phone projection) or `Navigator` (the companion app's map over BLE) |
+| `VESC link → Open` | Transport screen (§4.5): CAN or Bluetooth to the controller, target controller, CAN bus scan and debug, VESC Express pairing, live link state |
+| `Phone screen (3-finger)` | What the three-finger gesture shows: `Android Auto` (phone projection) or `Navigator` (the companion app's map over BLE, §5.5) |
 | `AA Auto-Connect` | Let the BT agent page the last paired phone at power-on. **Off by default.** With it off, the connection is started from the phone or with the manual **Connect** button |
 
 Manual connection is always available regardless of this setting. Enabling it
@@ -207,6 +210,8 @@ only adds the automatic reconnection at boot.
 | `Flip screen 180` | For an upside-down installation; takes effect after a reboot |
 | `Power Max (kW)` | Full scale of the power bar and the `MAX` label |
 | `Brightness gesture` | Enables the invisible full-screen brightness slider (horizontal drag on the dashboard) |
+| `Music widget` | Show the now-playing card (album art, track title and artist) on the dashboard when the phone reports media |
+| `Music buttons` | Show the prev / play-pause / next buttons on the music card |
 | `Units (miles)` | `Off` = km and km/h; `On` = miles and mph. Applies live to the dashboard, trip history and odometer dialog |
 | `Temperature (F)` | `Off` = °C; `On` = °F |
 
@@ -232,14 +237,67 @@ only adds the automatic reconnection at boot.
 | --- | --- |
 | `Demo mode` | Drive the dashboard with synthetic values for demonstration |
 | `VESC Emulator` | Simulate a controller on the bus; requires a restart |
-| `Reset trip` | Same as the dashboard's `RESET` (§3.2) |
-| `Files` | On-device file browser for the internal flash and an SD card |
-| `Logs` | The firmware log viewer (§8.2) |
+| `Previous firmware: <version>` | The other OTA slot, when it holds bootable firmware. `Switch` arms on the first tap (`Tap to reboot`), then switches the boot slot and restarts on the second tap; the armed state expires after 5 s |
+| `Reset trip` | Same as the dashboard's `RESET` (§3.2): zeroes trip counters without touching settings |
+| `Files` | On-device file browser (§8.3) |
 | `QR codes` | Wi-Fi and firmware-OTA codes for the phone (§8.1) |
-| `Reset` | Restore all settings to defaults. The odometer, paired sensors and trip log survive by design |
+| `Reset all` | Restore all settings to defaults. The odometer, paired sensors and trip log survive by design |
 
-Below the buttons the screen reports the firmware versions (host, BT agent, C6
-Wi-Fi module) and CAN bus health.
+Below the buttons the screen reports the firmware versions (host; BT agent and C6
+Wi-Fi module on the P4 boards), whether the P4 coredump partition is present, and
+live CAN bus health (error count and bus-off recoveries).
+
+### 4.5 VESC link
+
+**To open:** Settings → Connection → `VESC link → Open`.
+
+Everything about reaching the motor controller lives on this screen: the
+transport, which controller node to poll, the CAN bus settings and scanning,
+and — in Bluetooth mode — adapter pairing and addressing.
+
+![VESC link](images/ui/vesc-link.png)
+
+| Element | Description |
+| --- | --- |
+| `Talk to the VESC over` | `CAN bus` — wired TWAI link; `Bluetooth` — BLE GATT central speaking the Nordic UART Service to a VESC Express or a controller with a BLE/UART module. Applies immediately |
+| `Target VESC ID` | Controller node polled for telemetry (1–254), stepped with `−` / `+`. All pollers re-point to this node and resume immediately |
+| `Second head` / `Second head ID` | Optional second controller; only adds its temperatures. With it on, the dashboard treats a silent second head as a dead link — leave it off unless there really are two controllers |
+
+#### CAN bus and device scan
+
+![VESC link — CAN scan](images/ui/vesc-link-scan.png)
+
+| Element | Description |
+| --- | --- |
+| `This display's CAN ID` | The head unit's own node id on the bus (1–254). It must be free — VESC Tool lists this node as "Super VESC Display" |
+| `Bus speed (kbps)` | `125`, `250`, `500` or `1000`; must match the controllers on the bus |
+| `Scan bus` | Sweeps 125 / 250 / 500 / 1000 kbps and CAN IDs 1–254 with VESC CAN-PING, then asks every answering node for `COMM_FW_VERSION`. While it runs, the button reads `Stop`; polling pauses and the configured bus speed is restored afterwards |
+| Scan results | One row per device: node id, hardware name (for example `VESC 6 MkVI`), firmware version and bitrate (`500k`). Tap a row to set it as **Target VESC ID** and **Bus speed** in one step. A node that does not answer the firmware query falls back to its hardware type (`VESC`, `VESC BMS`, `Custom module`) |
+| `CAN debug` | Opens the live CAN analyzer (§8.2): error counters and the raw frames going out and coming in |
+
+Scan only works while the link is set to `CAN bus`; in Bluetooth mode the
+status line asks to switch the transport first.
+
+#### Bluetooth adapter and addressing
+
+![VESC link — Bluetooth](images/ui/vesc-link-bluetooth.png)
+
+| Element | Description |
+| --- | --- |
+| `Status` | `Connected`, `Reconnecting...`, `Searching...` or `Not paired` |
+| `Answered / sent` | Requests answered vs. requests written to the adapter. A growing gap with `Connected` means the link carries nothing — check `Other end` and the addressing mode |
+| `Other end` | What the link found: the motor controller and its node id, an adapter forwarding over CAN, or a node that answers nothing |
+| `Round trip` | Last request-to-reply time in milliseconds |
+| `Drops / timeouts / stale` | Link drops / unanswered requests / stale motor setpoints dropped |
+| `Packet size (MTU)` | Negotiated ATT MTU |
+| `Search` | Scan for BLE VESC adapters advertising the Nordic UART Service; tap a result to pair |
+| `Forget` | Remove the paired adapter |
+| `Reach the controller` | `Automatic` asks the peer which CAN node it is, sends directly when it is the controller and wraps other targets in `COMM_FORWARD_CAN`; `Direct` and `Via the adapter` force the routing if the automatic answer is wrong |
+
+Only one device can hold a VESC Express link at a time — disconnect VESC Tool on
+the phone first. The quick-action drawer and the cruise/profile readout need the
+LISP script from this firmware's `lisp/main.lisp` (2026-09 or newer) on the
+controller; older scripts only answer over CAN.
 
 ---
 
@@ -324,6 +382,27 @@ changed. Tap anywhere outside it to close.
 The contents are **not hard-coded**: the drawer renders the UI descriptor
 declared by the master LISP script running on the VESC. Editing the script
 changes the controls that appear here.
+
+### 5.5 Navigator (phone map)
+
+**To open:** set **Settings → Connection → Phone screen (3-finger)** to
+`Navigator`, then use the three-finger tap (§4.1).
+
+The Navigator screen shows the map the companion app composes on the phone and
+streams over BLE, with the head unit's own speed and battery HUD on top. A short
+activity line reports waits and map activity (no phone, phone search, map
+upload, SD map loading, missing tiles, errors).
+
+| Element | Description |
+| --- | --- |
+| Map | Drag to pan; zoom with `+` / `−`; `AUTO` follows the GPS heading, tap to switch to `NORTH`-up |
+| `GPS` | Appears after the map was dragged away; brings the camera back to the rider |
+| `FIND` | Opens the search overlay: type a street or place (with `123` and Cyrillic layouts), tap a result to send it to the phone as a destination |
+| Turn cue and remaining distance | Top-left turn arrow with distance and the remaining route distance while a route is active |
+| Speed / battery / phone battery | Bottom HUD: current speed, bike pack charge and the phone's charge; `CC` badge when cruise control is active |
+
+Map tiles, route colours and the BLE protocol are described in
+[`navigation-display.md`](navigation-display.md).
 
 ---
 
@@ -429,7 +508,10 @@ and are kept on this display.
 **To open:** Settings → Bike → `Battery monitor (JK-BMS) → Open`, or tap the
 battery percentage on any dashboard.
 
-The screen reads a Jikong (JK-BMS) pack over Bluetooth LE.
+The screen reads a Jikong (JK-BMS) pack over Bluetooth LE. It has two tabs —
+`Pack` (summary) and `Cells` (individual cell voltages).
+
+**Pack tab**
 
 | Element | Description |
 | --- | --- |
@@ -440,6 +522,12 @@ The screen reads a Jikong (JK-BMS) pack over Bluetooth LE.
 | Temperatures | MOSFET, T1 and T2 probes |
 | Cell range | Lowest and highest cell voltage, and the delta between them |
 | `Cycles` / `MOSFETs` / `Model` | Cycle count, state of health, charge and discharge FET state, and the pack model string |
+
+![Battery monitor — Cells tab](images/ui/bms-cells.png)
+
+**Cells tab.** One tile per cell with its number and voltage. The header shows
+the cell count and the delta in millivolts; the lowest cell is highlighted amber
+and the highest blue, so an imbalance is visible at a glance.
 
 ![JK-BMS pairing](images/ui/bms-pairing.png)
 
@@ -470,18 +558,49 @@ Two codes for the phone:
 | Wi-Fi | The head unit's access point, so the companion app can join it and transfer firmware over HTTP. The caption states whether the access point is running |
 | Firmware OTA | The URL of the on-device OTA page. The caption states whether the HTTP server is running |
 
-### 8.2 Logs
+### 8.2 CAN debug
 
-![Logs](images/ui/logs.png)
+![CAN debug](images/ui/can-debug.png)
 
-**To open:** Settings → System → `Logs`.
+**To open:** Settings → Connection → `VESC link → Open` → `CAN debug`.
 
-The firmware's own log — the same lines that are written to the UART console —
-captured in a PSRAM ring buffer so it can be read on the panel. It is the first
-place to look when the device misbehaves away from a computer.
+A live monitor for the CAN side of the VESC link:
 
-New lines follow the tail while the view is at the bottom; scrolling up pins the
-view. `Back to settings` returns.
+| Element | Description |
+| --- | --- |
+| Status line | Bitrate, own CAN ID and TWAI state (`running`, `stopped`, `BUS-OFF`, `recovering`, `driver off`) |
+| `Errors: bus … / txerr … / rxerr … / recov …` | Cumulative bus errors, TX/RX error counters and completed bus-off recoveries |
+| `Failed … / arblost … / missed … / overrun …` | Failed transmissions, lost arbitration, RX queue misses and RX FIFO overruns |
+| `Frames: RX … / TX …` | Total frames received and sent since boot |
+| Traffic log | Newest first: inter-frame time in ms, direction (`TX` sent by the display, `RX` received), extended CAN ID in hex, DLC and raw data bytes. The id is VESC-CAN's `[packet type << 8 | node]`; the low byte is the node id (destination on TX, sender on broadcast STATUS frames) |
+
+The log keeps the last 64 frames and refreshes four times a second, so the
+screen also works as a quick CAN analyzer: watch which nodes answer, which
+commands go out and whether errors grow.
+
+### 8.3 Files
+
+![Files](images/ui/files.png)
+
+**To open:** Settings → System → `Files`.
+
+The on-device file browser. The root lists the two drives: `vescfs` (internal
+LittleFS) and `sdcard` when a microSD card is mounted.
+
+| Element | Description |
+| --- | --- |
+| Path line | The current directory (`/` at the drive list, then `/vescfs/...` or `/sdcard/...`) |
+| Rows | Folders first, then files with their size. `Up one level` goes back |
+| Tap a folder | Open it |
+| Tap a file | Opens the action sheet: for images `View image` and `Set as boot splash` (copies the file to `/vescfs/splash.gif`); for other files `Open as text` (text preview, or a hex view for binary). Every file also has `Rename`, `Move`, `Info` and `Delete` |
+| `Move` | Enters `Pick destination`: navigate to the target folder and tap `Move here`; `Close` cancels the move |
+| `Delete` | Confirms before permanently deleting |
+| `Close` | Returns to Settings |
+
+`/vescfs` holds the saved LISP scripts (`lisp/`), trip log data (`trips/`),
+the optional boot splash (`splash.gif`) and saved crash reports (`crashes/`,
+`.txt` plus a raw `.elf` coredump when present — also listed in the companion
+app's crash-reports screen).
 
 ---
 
@@ -506,6 +625,25 @@ view. `Back to settings` returns.
 3. Tap the required sensor to bind it.
 4. `Forget` removes the binding.
 
+### Find a controller on the CAN bus
+
+1. Open **Settings → Connection → VESC link → Open** (§4.5).
+2. Make sure `Talk to the VESC over` is `CAN bus`.
+3. Tap `Scan bus`; wait for the results to appear.
+4. Tap the controller row — `Target VESC ID` and `Bus speed` are set to the
+   device automatically. If nothing is found, open `CAN debug` (§8.2) and check
+   the error counters and bus speed.
+
+### Connect through a BLE VESC adapter
+
+1. Open **Settings → Connection → VESC link → Open** (§4.5).
+2. Set `Talk to the VESC over` to `Bluetooth`.
+3. In **Bluetooth adapter** tap `Search`, wait for the adapter to appear and tap
+   it to pair.
+4. Check `Status` is `Connected` and `Other end` identifies the controller or
+   adapter. Keep `Reach the controller` on `Automatic` unless that answer is
+   wrong.
+
 ### Set or re-base the odometer
 
 1. Open **Settings → Bike → Odometer → Set**.
@@ -527,7 +665,7 @@ Both apply immediately to the dashboard, trip history and dialogs.
 
 Use `RESET` on the Classic Max dashboard (§3.2), **Settings → System → Reset
 trip**, or `Reset trip counters` in Quick actions (§5.4). A factory reset
-(**Settings → System → Reset**) restores the settings but keeps the odometer,
+(**Settings → System → Reset all**) restores the settings but keeps the odometer,
 the paired sensors and the trip log.
 
 ---
@@ -536,8 +674,10 @@ the paired sensors and the trip log.
 
 | Symptom | What to check |
 | --- | --- |
-| The dashboard is blank or frozen | Confirm the firmware is 1.3.42 or later — earlier versions could freeze the Twin Arc dashboard after boot. Power-cycle the unit; if the screen stays blank, open **Settings → System → Logs** from a working screen and read the last lines |
-| The dashboard does not refresh after switching themes | Update to 1.3.42 or later; if it still happens, note the active theme and the last log lines |
+| The dashboard is blank or frozen | Confirm the firmware is 1.4.2 or later. Power-cycle the unit; if the screen stays blank, open **Settings → System → Files → `vescfs` → `crashes`** on a working screen for saved crash reports, or pull the logs over the debug bridge |
+| The dashboard does not refresh after switching themes | Update to 1.4.2 or later; if it still happens, note the active theme and check the crash reports in `vescfs/crashes` |
+| CAN scan finds no devices / the dashboard shows no data over CAN | Check the wiring and 120 Ω termination, that the controller is powered and that `This display's CAN ID` does not collide with it. Open `CAN debug` (§8.2): growing bus errors or `BUS-OFF` point to a speed mismatch or a physical bus problem; `Bus speed` must match the controller |
+| VESC link says `Connected` over Bluetooth but `Answered / sent` stays at zero | `Other end` shows what the peer is. If it is an adapter or a controller behind an adapter, leave `Reach the controller` on `Automatic`; if the probe got it wrong, try `Direct` or `Via the adapter` |
 | `N/A` instead of battery percentage, Ah and range | In `JK-BMS (BLE)` mode the selected pack is offline or its data is stale. Open **Battery monitor (JK-BMS)**, check the status and the pairing. Note that a VESC Express carries only one BLE link — if VESC Tool on the phone is using it, the display cannot connect to the controller. Alternatively select another **Battery Calculation** mode |
 | The battery, a sensor or the Lite app connects only now and then | That is the BLE link budget: the phone app, VESC Tool, cadence, wheel speed, the VESC-Express adapter and the JK-BMS share six links, and the phone cannot queue. Update to the firmware whose C6 image is built for six links (it reflashes the C6 on first boot, "Don't power off"). To see who holds what, run `blelinks` on the debug bridge |
 | A sensor is not found by `Search` | The sensor must be a BLE CSC (speed/cadence) device, awake, in range and not connected to another host |
@@ -545,7 +685,7 @@ the paired sensors and the trip log.
 | Android Auto does not connect at power-on | **AA Auto-Connect** is off by default (§4.1). Start the connection from the phone, or tap **Connect** on the idle screen |
 | The trip counters reset unexpectedly | They are reset by `RESET`, **Reset trip**, Quick actions or the demo/emulator modes. The odometer is not affected |
 | The display is upside down | Enable **Flip screen 180** in **Settings → Display** and reboot |
-| A setting was changed by mistake | **Settings → System → Reset** restores defaults. The odometer, paired sensors and trip log are preserved |
+| A setting was changed by mistake | **Settings → System → Reset all** restores defaults. The odometer, paired sensors and trip log are preserved |
 
 ---
 
@@ -558,6 +698,7 @@ the paired sensors and the trip log.
 | BLE | Bluetooth Low Energy |
 | BMS | Battery management system |
 | CAN | Controller Area Network — the wired link to the VESC |
+| TWAI | Two-Wire Automotive Interface — ESP32's CAN controller/driver |
 | CSC | Cycling Speed and Cadence — the standard BLE profile used by wheel and cadence sensors |
 | ERPM | Electrical RPM — the controller's raw speed value |
 | FET | Field-effect transistor — the switching devices inside the controller and the BMS |

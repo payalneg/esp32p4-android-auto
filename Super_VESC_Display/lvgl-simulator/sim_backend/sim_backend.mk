@@ -57,3 +57,9 @@ VESC_CAN_DIR := $(FW_ROOT)/components/vesc_can
 CSRCS += buffer.c crc.c
 DEPPATH += --dep-path $(VESC_CAN_DIR)
 VPATH += :$(VESC_CAN_DIR)
+
+# The Files browser is a real device screen too (main/files_screen.c); build it
+# with the BSP shim and a fake filesystem so the UI guide can show it.
+CSRCS += files_screen.c
+DEPPATH += --dep-path $(FW_ROOT)/main
+VPATH += :$(FW_ROOT)/main

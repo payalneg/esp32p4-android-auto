@@ -49,6 +49,7 @@
 #include "gui_guider.h"
 #include "custom.h"
 #include "dashboard_theme.h"
+#include "files_screen.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -671,6 +672,9 @@ static bool open_menu(const char *id)
     else if (strcmp(id, "lisp")     == 0) show_lisp_panel();
     else if (strcmp(id, "lispedit") == 0) show_lisp_editor();
     else if (strcmp(id, "rt")       == 0) show_realtime_viewer();
+    else if (strcmp(id, "vesclink") == 0) show_vesc_link_settings();
+    else if (strcmp(id, "candbg")   == 0) show_can_debug();
+    else if (strcmp(id, "files")    == 0) files_screen_show();
     else {
         fprintf(stderr, "drive: unknown menu \"%s\"\n", id);
         return false;
@@ -706,6 +710,8 @@ static void tour(void)
         { "lisp",     "lisppanel",1 },
         { "lispedit", "lispedit", 1 },
         { "rt",       "realtime", 1 },
+        { "vesclink", "vesclink", 3 },
+        { "candbg",   "candbg",   1 },
     };
 
     lv_coord_t w = lv_disp_get_hor_res(NULL), h = lv_disp_get_ver_res(NULL);

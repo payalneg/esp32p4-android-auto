@@ -42,6 +42,11 @@ void vesc_rt_data_register_aux_loop(vesc_rt_aux_loop_t fn);
 void vesc_rt_data_start(void);
 void vesc_rt_data_stop(void);
 
+/* Hold the whole poll task off the bus while bus ownership is being changed
+ * under it (the CAN scan sweeps bitrates/ids and re-installs the TWAI driver).
+ * Does not touch s_active: clearing the flag resumes the previous state. */
+void vesc_rt_data_set_suspended(bool suspended);
+
 /* Manual one-shot request. */
 void vesc_rt_data_request(void);
 

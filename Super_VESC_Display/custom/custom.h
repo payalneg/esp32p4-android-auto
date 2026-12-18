@@ -113,6 +113,11 @@ void settings_odometer_refresh(void);
  * Defined in custom/vesc_link_screen.c. */
 void show_vesc_link_settings(void);
 
+/* CAN bus debug screen: live TWAI error counters and a scrolling log of the
+ * raw frames going out and coming in (CAN analyzer). Opened from the VESC
+ * link screen's CAN section. Defined in custom/can_debug_screen.c. */
+void show_can_debug(void);
+
 void update_current(float current);
 void update_speed(float speed);
 void update_battery_proc(float battery_proc);

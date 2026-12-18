@@ -373,12 +373,21 @@ static void on_vesc_link_changed(bool ble)
  * we just re-init them and the next poll cycle hits the new node. */
 static void on_target_id_changed(uint8_t new_id)
 {
+    /* *_init() resets the pollers to inactive, so restore the running state
+     * after re-pointing them — otherwise picking a new target (e.g. one found
+     * by the CAN scan) leaves the dashboard polling nothing until reboot. */
+    bool io_was_active = vesc_io_data_is_active();
     vesc_rt_data_init(new_id, CONFIG_VESC_CAN_RT_INTERVAL_MS);
+    vesc_rt_data_start();
     vesc_lisp_poll_init(new_id, CONFIG_VESC_CAN_LISP_INTERVAL_MS);
+#if CONFIG_VESC_CAN_LISP_POLL_ENABLE
+    vesc_lisp_poll_start();
+#endif
     vesc_io_data_init(new_id, 150);
+    if (io_was_active) vesc_io_data_set_active(true);
     vesc_lisp_code_set_target(new_id);
     vesc_lisp_panel_set_target(new_id);
-    ESP_LOGI(TAG, "VESC target ID → %u", new_id);
+    ESP_LOGI(TAG, "VESC target ID -> %u (fresh poll scheduled)", new_id);
 }
 
 #if CONFIG_AA_ENABLE

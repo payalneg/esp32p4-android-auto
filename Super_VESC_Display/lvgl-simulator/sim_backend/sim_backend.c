@@ -21,6 +21,10 @@
 #include "app_fs.h"
 #include "ble_cadence_client.h"
 #include "ble_speed_client.h"
+#include "ble_vesc_client.h"
+#include "vesc_ble_link.h"
+#include "vesc_can/can_scan.h"
+#include "vesc_can/comm_can.h"
 #include "bms_battery.h"
 #include "pas.h"
 #include "speed_sensor.h"
@@ -84,7 +88,7 @@ static float wobble(float base, float amp, float period_s)
 void        app_fs_ensure(void) { }
 int         app_fs_state(void) { return 1; }        /* APP_FS_MOUNTED */
 bool        app_fs_ready(void) { return true; }
-const char *app_fs_base(void) { return "/tmp/vescfs"; }
+const char *app_fs_base(void) { return "/vescfs"; }
 
 /* ------------------------------------------------------- dev_settings slice */
 
@@ -683,4 +687,195 @@ vc_result_t vct_request_raw(uint8_t cmd, const uint8_t *body, unsigned int body_
     j->payload_len = (unsigned int)ind;
     sim_later(vct_finish_raw, j, 900);
     return VC_OK;
+}
+
+/* --------------------------------------------------------- BSP / files (fake) */
+
+esp_err_t bsp_sdcard_mount(void) { return ESP_OK; }
+esp_err_t bsp_display_lock(uint32_t timeout_ms) { (void)timeout_ms; return ESP_OK; }
+void bsp_display_unlock(void) { }
+
+size_t strlcpy(char *dst, const char *src, size_t sz)
+{
+    size_t len = strlen(src);
+    if (sz) {
+        size_t n = len >= sz ? sz - 1 : len;
+        memcpy(dst, src, n);
+        dst[n] = '\0';
+    }
+    return len;
+}
+
+size_t strlcat(char *dst, const char *src, size_t sz)
+{
+    size_t dlen = strnlen(dst, sz);
+    if (dlen == sz) return sz + strlen(src);
+    return dlen + strlcpy(dst + dlen, src, sz - dlen);
+}
+
+void files_screen_show(void);
+
+/* ------------------------------------------------------- VESC link (fake) */
+
+static ble_vesc_scan_cb_t s_vesc_scan_cb;
+static void vesc_scan_emit(void *unused)
+{
+    (void)unused;
+    static const uint8_t addr[6] = { 0xE1, 0x22, 0x33, 0x44, 0x55, 0x66 };
+    if (s_vesc_scan_cb) s_vesc_scan_cb(addr, 0, "VESC Express", -57);
+}
+
+void ble_vesc_set_scan_cb(ble_vesc_scan_cb_t cb) { s_vesc_scan_cb = cb; }
+void ble_vesc_scan_start(void) { sim_later(vesc_scan_emit, NULL, 700); }
+void ble_vesc_scan_stop(void) { }
+void vesc_ble_link_select(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
+void vesc_ble_link_forget(void) { }
+
+void vesc_ble_link_get_telem(vesc_ble_telem_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->bound = true;
+    out->connected = true;
+    out->ready = true;
+    out->mtu = 247;
+    out->last_rt_ms = 9;
+    out->requests = 412;
+    out->replies = 410;
+    out->peer = VESC_BLE_PEER_CONTROLLER;
+    out->peer_id = 10;
+}
+
+/* ------------------------------------------------------ CAN scan (fake) */
+
+static can_scan_status_t s_sim_scan;
+static bool s_sim_scan_inited;
+
+static void sim_scan_seed_devices(can_scan_status_t *st)
+{
+    st->done = true;
+    st->total_ids = 254;
+    st->devices = 3;
+    memset(st->dev, 0, sizeof st->dev);
+
+    st->dev[0].id = 10;
+    st->dev[0].hw_type = HW_TYPE_VESC;
+    st->dev[0].has_fw = true;
+    st->dev[0].fw_major = 6;
+    st->dev[0].fw_minor = 5;
+    st->dev[0].kbps = 500;
+    snprintf(st->dev[0].name, sizeof st->dev[0].name, "%s", "VESC 6 MkVI");
+
+    st->dev[1].id = 11;
+    st->dev[1].hw_type = HW_TYPE_VESC;
+    st->dev[1].has_fw = true;
+    st->dev[1].fw_major = 7;
+    st->dev[1].fw_minor = 0;
+    st->dev[1].kbps = 500;
+    snprintf(st->dev[1].name, sizeof st->dev[1].name, "%s",
+             "FSESC 6.6 Dual Mini (custom firmware)");
+
+    st->dev[2].id = 20;
+    st->dev[2].hw_type = HW_TYPE_VESC_BMS;
+    st->dev[2].has_fw = false;
+    st->dev[2].kbps = 250;
+    snprintf(st->dev[2].name, sizeof st->dev[2].name, "%s", "VESC BMS");
+}
+
+static void sim_scan_get(can_scan_status_t *out)
+{
+    if (!s_sim_scan_inited) {
+        memset(&s_sim_scan, 0, sizeof s_sim_scan);
+        s_sim_scan_inited = true;
+        sim_scan_seed_devices(&s_sim_scan);
+    }
+    *out = s_sim_scan;
+}
+
+static void sim_scan_finish(void *unused)
+{
+    (void)unused;
+    sim_scan_seed_devices(&s_sim_scan);
+    s_sim_scan.running = false;
+    s_sim_scan.progress = s_sim_scan.total_ids;
+}
+
+bool can_scan_start(uint16_t restore_kbps)
+{
+    if (s_sim_scan.running) return false;
+    memset(&s_sim_scan, 0, sizeof s_sim_scan);
+    s_sim_scan_inited = true;
+    s_sim_scan.running = true;
+    s_sim_scan.speed_kbps = restore_kbps;
+    s_sim_scan.total_ids = 254;
+    s_sim_scan.progress = 96;
+    sim_later(sim_scan_finish, NULL, 900);
+    return true;
+}
+void can_scan_stop(void)
+{
+    s_sim_scan.running = false;
+    s_sim_scan.done = true;
+    s_sim_scan.cancelled = true;
+}
+void can_scan_stop_wait(void) { can_scan_stop(); }
+bool can_scan_is_running(void) { return s_sim_scan.running; }
+void can_scan_get_status(can_scan_status_t *out)
+{
+    if (out) sim_scan_get(out);
+}
+
+/* ---------------------------------------------------- CAN debug (fake) */
+
+bool comm_can_is_running(void) { return true; }
+
+bool comm_can_get_stats(can_bus_stats_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    out->running = true;
+    out->state = 1;
+    out->controller_id = 2;
+    out->speed_kbps = 500;
+    out->bus_errors = 12;
+    out->recoveries = 1;
+    out->tx_error_counter = 0;
+    out->rx_error_counter = 0;
+    out->tx_failed = 4;
+    out->arb_lost = 0;
+    out->rx_missed = 0;
+    out->rx_overrun = 0;
+    out->rx_frames = 1280 + lv_tick_get() / 100;
+    out->tx_frames = 412 + lv_tick_get() / 400;
+    return true;
+}
+
+size_t comm_can_log_read(can_frame_t *out, size_t max)
+{
+    static const struct {
+        uint32_t id; uint8_t dlc; bool tx; uint8_t data[8];
+    } tmpl[] = {
+        { 0x0000080A, 8, true,  { 0x02, 0x00, 0x33, 0x00, 0x00, 0xFF, 0xFF, 0x07 } },
+        { 0x0000090A, 8, false, { 0x00, 0x00, 0x17, 0x70, 0x00, 0x00, 0x04, 0xD0 } },
+        { 0x00000702, 6, false, { 0x0A, 0x00, 0x00, 0x1E, 0x3B, 0x12 } },
+        { 0x0000080A, 8, true,  { 0x02, 0x00, 0x33, 0x00, 0x00, 0xFF, 0xFF, 0x07 } },
+        { 0x0000090A, 8, false, { 0x00, 0x01, 0x18, 0x40, 0x00, 0x00, 0x04, 0xD0 } },
+        { 0x00000802, 8, true,  { 0x02, 0x00, 0x33, 0x00, 0x00, 0xFF, 0xFF, 0x07 } },
+        { 0x00000702, 8, false, { 0x0A, 0x00, 0x00, 0x20, 0x99, 0xB1, 0x00, 0x00 } },
+        { 0x0000080A, 8, true,  { 0x02, 0x00, 0x33, 0x00, 0x00, 0xFF, 0xFF, 0x07 } },
+        { 0x0000090A, 8, false, { 0x00, 0x02, 0x19, 0x50, 0x00, 0x00, 0x04, 0xD0 } },
+    };
+    const size_t total = sizeof tmpl / sizeof tmpl[0];
+    size_t n = total < max ? total : max;
+    uint32_t base = lv_tick_get();
+    for (size_t i = 0; i < n; i++) {
+        memset(&out[i], 0, sizeof out[i]);
+        out[i].ms = base - (uint32_t)((n - i) * 37);
+        out[i].id = tmpl[i].id;
+        out[i].dlc = tmpl[i].dlc;
+        out[i].tx = tmpl[i].tx;
+        out[i].extd = true;
+        memcpy(out[i].data, tmpl[i].data, 8);
+    }
+    return n;
 }

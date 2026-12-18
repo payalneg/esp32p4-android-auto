@@ -445,8 +445,8 @@ slot.
 Power up. The dashboard comes up immediately on the screen showing whatever
 the VESC is reporting over CAN — battery, speed, temps, etc. Pick a dashboard
 theme in *Settings → Display*, and tap the battery percentage for the JK-BMS
-pack screen. Tap into Settings to change units, CAN bitrate, controller ID, or
-open the log viewer.
+pack screen. Transport, CAN bus speed, controller ID, device scanning and the
+CAN debug analyzer live in **Settings → Connection → VESC link**.
 
 While the dashboard is running, **VESC Tool can connect over Bluetooth LE**
 (NUS bridge) just like to any other VESC adapter.

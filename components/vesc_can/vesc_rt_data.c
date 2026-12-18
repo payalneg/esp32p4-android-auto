@@ -70,6 +70,7 @@ static float direct_range_km(float left_wh, float used_wh, float regen_wh, float
 static vesc_setup_values_t s_rt_data;
 static bool                s_data_received      = false;
 static bool                s_active             = false;
+static volatile bool       s_suspended          = false;
 static uint8_t             s_target_vesc_id     = 10;
 static uint32_t            s_request_interval_ms = 100;
 static uint32_t            s_last_request_ms    = 0;
@@ -105,6 +106,11 @@ void vesc_rt_data_stop(void)
 {
     s_active = false;
     ESP_LOGI(TAG, "polling stopped");
+}
+
+void vesc_rt_data_set_suspended(bool suspended)
+{
+    s_suspended = suspended;
 }
 
 void vesc_rt_data_request(void)
@@ -347,7 +353,7 @@ uint32_t vesc_rt_data_get_uptime_ms(void) { return s_rt_data.uptime_ms; }
 
 void vesc_rt_data_loop(void)
 {
-    if (!s_active) return;
+    if (!s_active || s_suspended) return;
     uint32_t now = millis_now();
     if (now - s_last_request_ms >= vesc_link_poll_ms(s_request_interval_ms)) {
         vesc_rt_data_request();
@@ -391,6 +397,10 @@ static void rt_task(void *arg)
     }
 #endif
     for (;;) {
+        if (s_suspended) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
         /* Nothing to poll until the transport can carry a request. Without
          * this a down BLE link would burn its full reply timeout on every
          * poll in the body below, several times per 20 ms tick. On CAN the

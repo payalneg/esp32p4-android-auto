@@ -35,12 +35,14 @@
 
 extern lv_ui guider_ui;
 
-#ifdef LV_REALDEVICE
+#if defined(LV_REALDEVICE) || defined(LV_SIMSHIM)
 
 #include "freertos/FreeRTOS.h"
 #include "ble_vesc_client.h"
 #include "vesc_ble_link.h"
 #include "settings_wrapper.h"
+#include "vesc_can/can_scan.h"
+#include "vesc_can/comm_can.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -108,6 +110,25 @@ static scanhit_t    s_hits[MAX_SCAN];
 static volatile int s_hit_count;
 static int          s_built_count;
 static lv_obj_t    *s_scan_list;
+
+/* ---- CAN bus scan UI ---- */
+static lv_obj_t *s_can_scan_status_lbl;
+static lv_obj_t *s_can_scan_btn_lbl;
+static lv_obj_t *s_can_scan_list;
+static lv_obj_t *s_can_speed_dd;
+static can_scan_device_t s_can_built_devs[CAN_SCAN_MAX_DEVICES];
+static uint8_t   s_can_built_n;
+
+static int can_kbps_to_index(uint16_t kbps)
+{
+    switch (kbps) {
+    case 125:  return 0;
+    case 250:  return 1;
+    case 500:  return 2;
+    case 1000: return 3;
+    default:   return -1;
+    }
+}
 
 /* ---- widget builders (same shapes as speed_screen.c) ---- */
 
@@ -248,6 +269,7 @@ static void apply_target_id(uint8_t v)
 
 static void apply_ctrl_id(uint8_t v)
 {
+    can_scan_stop_wait();
     settings_wrapper_set_controller_id_volatile(v);
     s_dirty_ctrl = true;
     persist_soon();
@@ -265,6 +287,7 @@ static void apply_head2_id(uint8_t v)
 static void link_dd_cb(lv_event_t *e)
 {
     lv_obj_t *dd = lv_event_get_target(e);
+    can_scan_stop_wait();
     settings_wrapper_set_vesc_link_ble(lv_dropdown_get_selected(dd) == 1);
 }
 
@@ -277,6 +300,7 @@ static void route_dd_cb(lv_event_t *e)
 static void can_speed_dd_cb(lv_event_t *e)
 {
     lv_obj_t *dd = lv_event_get_target(e);
+    can_scan_stop_wait();
     settings_wrapper_set_can_speed_index((uint8_t)lv_dropdown_get_selected(dd));
 }
 
@@ -361,6 +385,175 @@ static void search_cb(lv_event_t *e)
 }
 
 static void forget_cb(lv_event_t *e) { (void)e; vesc_ble_link_forget(); }
+
+/* ---- CAN bus scan ---- */
+
+static void can_hit_select_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= s_can_built_n) return;
+
+    can_scan_device_t d = s_can_built_devs[i];
+    can_scan_stop_wait();
+
+    s_target_row.value = d.id;
+    numrow_refresh(&s_target_row);
+    apply_target_id(d.id);
+
+    int idx = can_kbps_to_index(d.kbps);
+    if (idx >= 0) {
+        settings_wrapper_set_can_speed_index((uint8_t)idx);
+        if (s_can_speed_dd) lv_dropdown_set_selected(s_can_speed_dd, idx);
+    }
+
+    if (s_can_scan_status_lbl) {
+        char b[64];
+        snprintf(b, sizeof b, "Selected ID %u @ %u kbps", (unsigned)d.id,
+                 (unsigned)d.kbps);
+        lv_label_set_text(s_can_scan_status_lbl, b);
+        lv_obj_set_style_text_color(s_can_scan_status_lbl,
+                                    lv_color_hex(COL_ACCENT), 0);
+    }
+}
+
+static void rebuild_can_scan_list(void)
+{
+    if (!s_can_scan_list) return;
+    lv_obj_clean(s_can_scan_list);
+
+    for (int i = 0; i < s_can_built_n; i++) {
+        const can_scan_device_t *d = &s_can_built_devs[i];
+        lv_obj_t *b = lv_btn_create(s_can_scan_list);
+        lv_obj_set_width(b, lv_pct(100));
+        lv_obj_set_height(b, 44);
+        lv_obj_set_style_bg_color(b, lv_color_hex(COL_BTN), 0);
+        lv_obj_set_style_radius(b, 6, 0);
+
+        char buf[96];
+        if (d->name[0]) {
+            if (d->has_fw) {
+                snprintf(buf, sizeof buf, "%u  %s  %u.%02u  %uk",
+                         (unsigned)d->id, d->name, (unsigned)d->fw_major,
+                         (unsigned)d->fw_minor, (unsigned)d->kbps);
+            } else {
+                snprintf(buf, sizeof buf, "%u  %s  %uk",
+                         (unsigned)d->id, d->name, (unsigned)d->kbps);
+            }
+        } else {
+            snprintf(buf, sizeof buf, "%u  %uk",
+                     (unsigned)d->id, (unsigned)d->kbps);
+        }
+
+        lv_obj_t *l = lv_label_create(b);
+        lv_label_set_text(l, buf);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(l, lv_pct(100));
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 4, 0);
+        lv_obj_add_event_cb(b, can_hit_select_cb, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)i);
+    }
+}
+
+static void can_scan_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    if (can_scan_is_running()) {
+        can_scan_stop();
+        return;
+    }
+    if (settings_wrapper_get_vesc_link_ble()) {
+        if (s_can_scan_status_lbl) {
+            lv_label_set_text(s_can_scan_status_lbl,
+                              "Switch the link to CAN bus first");
+            lv_obj_set_style_text_color(s_can_scan_status_lbl,
+                                        lv_color_hex(COL_AMBER), 0);
+        }
+        return;
+    }
+    if (!comm_can_is_running()) {
+        if (s_can_scan_status_lbl) {
+            lv_label_set_text(s_can_scan_status_lbl,
+                              "CAN driver is not running");
+            lv_obj_set_style_text_color(s_can_scan_status_lbl,
+                                        lv_color_hex(COL_AMBER), 0);
+        }
+        return;
+    }
+    uint16_t kbps = (uint16_t)settings_wrapper_can_speed_to_kbps(
+                        settings_wrapper_get_can_speed_index());
+    if (!can_scan_start(kbps)) {
+        if (s_can_scan_status_lbl) {
+            lv_label_set_text(s_can_scan_status_lbl, "Scan could not start");
+            lv_obj_set_style_text_color(s_can_scan_status_lbl,
+                                        lv_color_hex(COL_AMBER), 0);
+        }
+    }
+}
+
+static void can_debug_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    show_can_debug();
+}
+
+static void update_can_scan_ui(void)
+{
+    if (!s_alive) return;
+
+    can_scan_status_t st;
+    can_scan_get_status(&st);
+
+    if (s_can_scan_btn_lbl) {
+        lv_label_set_text(s_can_scan_btn_lbl, st.running ? "Stop" : "Scan bus");
+    }
+
+    if (s_can_scan_status_lbl) {
+        char b[64];
+        uint32_t col = COL_DIM;
+        if (st.running) {
+            snprintf(b, sizeof b, "Scanning %u kbps... %u/254  (%u found)",
+                     (unsigned)st.speed_kbps, (unsigned)st.progress,
+                     (unsigned)st.devices);
+            col = COL_CYAN;
+        } else if (st.done) {
+            if (st.cancelled) {
+                snprintf(b, sizeof b, "Stopped - %u found",
+                         (unsigned)st.devices);
+                col = COL_DIM;
+            } else if (st.devices == 0) {
+                snprintf(b, sizeof b, "No devices found");
+                col = COL_AMBER;
+            } else {
+                snprintf(b, sizeof b, "Found %u device%s",
+                         (unsigned)st.devices, st.devices == 1 ? "" : "s");
+                col = COL_ACCENT;
+            }
+        } else if (settings_wrapper_get_vesc_link_ble()) {
+            snprintf(b, sizeof b, "CAN bus is not selected");
+        } else {
+            snprintf(b, sizeof b, "Scan 125/250/500/1000 kbps, IDs 1-254");
+        }
+        lv_label_set_text(s_can_scan_status_lbl, b);
+        lv_obj_set_style_text_color(s_can_scan_status_lbl,
+                                    lv_color_hex(col), 0);
+    }
+
+    if (s_can_scan_list) {
+        bool changed = (st.devices != s_can_built_n);
+        if (!changed && st.devices) {
+            changed = memcmp(st.dev, s_can_built_devs,
+                             st.devices * sizeof(st.dev[0])) != 0;
+        }
+        if (changed) {
+            s_can_built_n = st.devices;
+            if (st.devices) {
+                memcpy(s_can_built_devs, st.dev,
+                       st.devices * sizeof(st.dev[0]));
+            }
+            rebuild_can_scan_list();
+        }
+    }
+}
 
 /* ---- live updater ---- */
 
@@ -460,6 +653,8 @@ static void update_cb(lv_timer_t *t)
         lv_label_set_text(s_peer_lbl, pbuf);
         lv_obj_set_style_text_color(s_peer_lbl, lv_color_hex(c), 0);
     }
+
+    update_can_scan_ui();
 }
 
 /* ---- screen ---- */
@@ -474,6 +669,7 @@ static void screen_unloaded_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_SCREEN_UNLOADED) return;
     s_alive = false;
+    can_scan_stop();
     ble_vesc_set_scan_cb(NULL);
     if (s_timer) { lv_timer_del(s_timer); s_timer = NULL; }
     /* Flush before the debounce timer dies with the screen, or the last few
@@ -491,6 +687,11 @@ static void screen_unloaded_cb(lv_event_t *e)
     s_target_row.val = NULL;
     s_ctrl_row.val   = NULL;
     s_head2_row.val  = NULL;
+    s_can_scan_status_lbl = NULL;
+    s_can_scan_btn_lbl    = NULL;
+    s_can_scan_list       = NULL;
+    s_can_speed_dd        = NULL;
+    s_can_built_n         = 0;
 }
 
 void show_vesc_link_settings(void)
@@ -499,6 +700,7 @@ void show_vesc_link_settings(void)
 
     s_built_count = 0;
     s_hit_count = 0;
+    s_can_built_n = 0;
 
     s_screen = lv_obj_create(NULL);
     lv_obj_set_size(s_screen, UI_W, UI_H);
@@ -581,9 +783,58 @@ void show_vesc_link_settings(void)
     lv_obj_align(csdd, LV_ALIGN_RIGHT_MID, -8, 0);
     lv_dropdown_set_selected(csdd, settings_wrapper_get_can_speed_index());
     lv_obj_add_event_cb(csdd, can_speed_dd_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    s_can_speed_dd = csdd;
     add_hint(list, "Used only in CAN mode. The display's own ID has to be free "
                    "on the bus - VESC Tool lists it there as "
                    "'Super VESC Display'.");
+
+    /* ---- CAN bus scan ---- */
+    add_section(list, "CAN bus scan");
+    {
+        lv_obj_t *scanrow = row_base(list, NULL, 52);
+
+        lv_obj_t *scan = lv_btn_create(scanrow);
+        lv_obj_set_size(scan, 150, 44);
+        lv_obj_align(scan, LV_ALIGN_LEFT_MID, 4, 0);
+        lv_obj_set_style_bg_color(scan, lv_color_hex(COL_CYAN), 0);
+        lv_obj_set_style_radius(scan, 8, 0);
+        s_can_scan_btn_lbl = lv_label_create(scan);
+        lv_label_set_text(s_can_scan_btn_lbl, "Scan bus");
+        lv_obj_center(s_can_scan_btn_lbl);
+        lv_obj_add_event_cb(scan, can_scan_btn_cb, LV_EVENT_CLICKED, NULL);
+
+        lv_obj_t *dbg = lv_btn_create(scanrow);
+        lv_obj_set_size(dbg, 150, 44);
+        lv_obj_align(dbg, LV_ALIGN_LEFT_MID, 168, 0);
+        lv_obj_set_style_bg_color(dbg, lv_color_hex(COL_BTN), 0);
+        lv_obj_set_style_radius(dbg, 8, 0);
+        lv_obj_t *dl = lv_label_create(dbg);
+        lv_label_set_text(dl, "CAN debug");
+        lv_obj_center(dl);
+        lv_obj_add_event_cb(dbg, can_debug_btn_cb, LV_EVENT_CLICKED, NULL);
+
+        s_can_scan_status_lbl = lv_label_create(list);
+        lv_obj_set_width(s_can_scan_status_lbl, lv_pct(100));
+        lv_label_set_long_mode(s_can_scan_status_lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_color(s_can_scan_status_lbl,
+                                    lv_color_hex(COL_DIM), 0);
+        lv_label_set_text(s_can_scan_status_lbl,
+                          "Scan 125/250/500/1000 kbps, IDs 1-254");
+
+        s_can_scan_list = lv_obj_create(list);
+        lv_obj_set_width(s_can_scan_list, lv_pct(100));
+        lv_obj_set_height(s_can_scan_list, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_opa(s_can_scan_list, 0, 0);
+        lv_obj_set_style_border_width(s_can_scan_list, 0, 0);
+        lv_obj_set_style_pad_all(s_can_scan_list, 2, 0);
+        lv_obj_set_flex_flow(s_can_scan_list, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_scroll_dir(s_can_scan_list, LV_DIR_VER);
+
+        add_hint(list, "Sweeps every bitrate and every CAN ID, then asks "
+                       "each node for its name and firmware. Rows show ID, "
+                       "name, FW and bus speed - tap one to use it as Target "
+                       "VESC ID and bus speed.");
+    }
 
     /* ---- Adapter ---- */
     add_section(list, "Bluetooth adapter");
@@ -667,7 +918,7 @@ void show_vesc_link_settings(void)
     lv_scr_load_anim(s_screen, LV_SCR_LOAD_ANIM_MOVE_LEFT, 200, 0, false);
 }
 
-#else  /* !LV_REALDEVICE — desktop simulator stub */
+#else  /* !LV_REALDEVICE && !LV_SIMSHIM — desktop simulator stub */
 
 static lv_obj_t *s_sim_screen;
 

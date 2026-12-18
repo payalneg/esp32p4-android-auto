@@ -47,6 +47,22 @@ static volatile bool s_init_done     = false;
 static volatile bool s_sem_init_done = false;
 static volatile bool s_stop_rx       = false;
 static volatile bool s_rx_running    = false;
+static volatile uint32_t s_recoveries; /* completed bus-off recoveries, see can_health_check */
+
+/* Raw frame log for the CAN debug screen (see comm_can_log_read). Written
+ * from rx_task and from any caller of comm_can_transmit_eid, so the ring is
+ * guarded by a spinlock; reads copy out under the same lock. */
+static portMUX_TYPE s_log_mux = portMUX_INITIALIZER_UNLOCKED;
+static can_frame_t  s_frame_log[CAN_FRAME_LOG_SIZE];
+static uint32_t     s_frame_log_head;
+static uint32_t     s_frame_log_count;
+static uint32_t     s_rx_frames;
+static uint32_t     s_tx_frames;
+
+static void log_frame(bool tx, uint32_t id, bool extd, bool rtr,
+                      const uint8_t *data, uint8_t dlc);
+static bool transmit_eid_internal(uint32_t id, const uint8_t *data,
+                                  uint8_t len, bool single_shot);
 
 static SemaphoreHandle_t s_ping_sem;
 static SemaphoreHandle_t s_send_mutex;
@@ -96,6 +112,19 @@ static portMUX_TYPE      s_bridge_mux = portMUX_INITIALIZER_UNLOCKED;
  * comm_can_take_reply_from_bridge() from inside it. */
 static volatile bool     s_delivering_bridge_reply;
 static volatile HW_TYPE  s_ping_hw_last = HW_TYPE_VESC;
+static volatile uint8_t  s_pong_id;
+
+/* Exact-match COMM_FW_VERSION capture for comm_can_scan_fw(). The scan task
+ * arms the target id and waits on s_scan_fw_sem; deliver_payload() consumes a
+ * reply beginning with COMM_FW_VERSION from that sender so it never reaches
+ * the normal packet handler (which would treat it as an unsolicited reply). */
+static SemaphoreHandle_t s_scan_fw_sem;
+static volatile bool     s_scan_fw_waiting;
+static volatile bool     s_scan_fw_ok;
+static volatile uint8_t  s_scan_fw_target;
+static volatile uint8_t  s_scan_fw_major;
+static volatile uint8_t  s_scan_fw_minor;
+static char              s_scan_fw_name[32];
 
 /* Identity served to a COMM_FW_VERSION request from the bus (VESC Tool's CAN
  * scan). Defaults keep the answer sane even if the app never calls
@@ -209,6 +238,9 @@ esp_err_t comm_can_start(int pin_tx, int pin_rx,
         s_send_mutex  = xSemaphoreCreateMutex();
         s_rx_done_sem = xSemaphoreCreateBinary();
         s_req_mutex   = xSemaphoreCreateMutex();
+        s_scan_fw_sem = xSemaphoreCreateBinary();
+        s_scan_fw_waiting = false;
+        s_pong_id = 0;
         /* 4096: the dispatch chain fans out to every *_process_response handler
          * (RT data, LISP stats, IO, config, LISP code, quick-action panel); a
          * couple of them parse multi-hundred-byte frames. 3072 was marginal. */
@@ -282,6 +314,9 @@ esp_err_t comm_can_reinit(uint8_t controller_id, int can_speed_kbps)
     comm_can_stop();
     vTaskDelay(pdMS_TO_TICKS(100));
 
+    for (int i = 0; i < RX_BUFFER_NUM; i++) {
+        s_rx_buffer_device_id[i] = -1;
+    }
     s_can_config.controller_id      = controller_id;
     s_can_config.can_baud_rate_kbps = can_speed_kbps;
     set_timing_for_speed(can_speed_kbps);
@@ -313,22 +348,98 @@ bool comm_can_is_running(void)
 
 void comm_can_transmit_eid(uint32_t id, const uint8_t *data, uint8_t len)
 {
-    if (!s_init_done) return;
+    (void)transmit_eid_internal(id, data, len, false);
+}
+
+static bool transmit_eid_internal(uint32_t id, const uint8_t *data,
+                                  uint8_t len, bool single_shot)
+{
+    if (!s_init_done) return false;
     if (len > 8) len = 8;
 
     twai_message_t tx_msg = {0};
     tx_msg.extd            = 1;
+    tx_msg.ss              = single_shot ? 1 : 0;
     tx_msg.identifier      = id;
     tx_msg.data_length_code = len;
-    memcpy(tx_msg.data, data, len);
+    if (len) memcpy(tx_msg.data, data, len);
 
     xSemaphoreTake(s_send_mutex, portMAX_DELAY);
     if (!s_init_done) {
         xSemaphoreGive(s_send_mutex);
-        return;
+        return false;
     }
-    twai_transmit(&tx_msg, pdMS_TO_TICKS(5));
+    esp_err_t err = twai_transmit(&tx_msg, pdMS_TO_TICKS(5));
     xSemaphoreGive(s_send_mutex);
+    if (err == ESP_OK) {
+        log_frame(true, id, true, false, data, len);
+        return true;
+    }
+    return false;
+}
+
+static void log_frame(bool tx, uint32_t id, bool extd, bool rtr,
+                      const uint8_t *data, uint8_t dlc)
+{
+    if (dlc > 8) dlc = 8;
+    can_frame_t e;
+    e.ms = (uint32_t)(esp_timer_get_time() / 1000);
+    e.id = id;
+    e.dlc = dlc;
+    e.tx = tx;
+    e.extd = extd;
+    e.rtr = rtr;
+    memset(e.data, 0, sizeof(e.data));
+    if (data && dlc) memcpy(e.data, data, dlc);
+
+    portENTER_CRITICAL(&s_log_mux);
+    s_frame_log[s_frame_log_head] = e;
+    s_frame_log_head = (s_frame_log_head + 1) % CAN_FRAME_LOG_SIZE;
+    if (s_frame_log_count < CAN_FRAME_LOG_SIZE) s_frame_log_count++;
+    if (tx) s_tx_frames++; else s_rx_frames++;
+    portEXIT_CRITICAL(&s_log_mux);
+}
+
+size_t comm_can_log_read(can_frame_t *out, size_t max)
+{
+    if (!out || max == 0) return 0;
+    portENTER_CRITICAL(&s_log_mux);
+    size_t n = s_frame_log_count;
+    if (n > max) n = max;
+    uint32_t start = (s_frame_log_head + CAN_FRAME_LOG_SIZE - (uint32_t)n)
+                     % CAN_FRAME_LOG_SIZE;
+    for (size_t i = 0; i < n; i++) {
+        out[i] = s_frame_log[(start + i) % CAN_FRAME_LOG_SIZE];
+    }
+    portEXIT_CRITICAL(&s_log_mux);
+    return n;
+}
+
+bool comm_can_get_stats(can_bus_stats_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->running       = s_init_done;
+    out->controller_id = s_can_config.controller_id;
+    out->speed_kbps    = (uint16_t)s_can_config.can_baud_rate_kbps;
+    out->recoveries    = s_recoveries;
+    portENTER_CRITICAL(&s_log_mux);
+    out->rx_frames = s_rx_frames;
+    out->tx_frames = s_tx_frames;
+    portEXIT_CRITICAL(&s_log_mux);
+    if (!s_init_done) return false;
+
+    twai_status_info_t st;
+    if (twai_get_status_info(&st) != ESP_OK) return false;
+    out->state            = (uint8_t)st.state;
+    out->bus_errors       = st.bus_error_count;
+    out->tx_error_counter = st.tx_error_counter;
+    out->rx_error_counter = st.rx_error_counter;
+    out->tx_failed        = st.tx_failed_count;
+    out->arb_lost         = st.arb_lost_count;
+    out->rx_missed        = st.rx_missed_count;
+    out->rx_overrun       = st.rx_overrun_count;
+    return true;
 }
 
 void comm_can_send_buffer(uint8_t controller_id, const uint8_t *data,
@@ -562,12 +673,42 @@ static bool serve_request(const uint8_t *data, unsigned int len, uint8_t sender_
     return true;
 }
 
+/* Capture the reply to comm_can_scan_fw(): a payload beginning with
+ * COMM_FW_VERSION that arrived from the armed target id. Parses firmware
+ * major/minor and the NUL-terminated hardware name in the VESC layout
+ *   [cmd][major][minor][hw name NUL][uuid 12][...].
+ * Returns true when the payload was consumed by the scan probe. */
+static bool scan_fw_capture(const uint8_t *data, unsigned int len,
+                            uint8_t sender_id)
+{
+    if (!s_scan_fw_waiting) return false;
+    if (len < 1 || data[0] != COMM_FW_VERSION) return false;
+    if (sender_id != s_scan_fw_target) return false;
+
+    if (len >= 3) {
+        s_scan_fw_major = data[1];
+        s_scan_fw_minor = data[2];
+        size_t o = 0;
+        for (unsigned int i = 3; i < len && data[i] != 0; i++) {
+            if (o + 1 >= sizeof(s_scan_fw_name)) break;
+            char c = (char)data[i];
+            s_scan_fw_name[o++] = (c >= 0x20 && c < 0x7f) ? c : '?';
+        }
+        s_scan_fw_name[o] = '\0';
+        s_scan_fw_ok = true;
+    }
+    s_scan_fw_waiting = false;
+    xSemaphoreGive(s_scan_fw_sem);
+    return true;
+}
+
 /* Hand a reassembled payload to the packet handler, tagging it when it is the
  * answer to the phone bridge's request. Requests addressed to us (the CAN-scan
  * FW_VERSION probe) are served here and never reach the handler. */
 static void deliver_payload(const uint8_t *data, unsigned int len,
                             uint8_t sender_id)
 {
+    if (scan_fw_capture(data, len, sender_id)) return;
     if (serve_request(data, len, sender_id)) return;
 
     s_delivering_bridge_reply = bridge_take_if_match(data, len);
@@ -575,18 +716,63 @@ static void deliver_payload(const uint8_t *data, unsigned int len,
     s_delivering_bridge_reply = false;
 }
 
+bool comm_can_scan_ping(uint8_t controller_id, uint8_t *responder_id,
+                        HW_TYPE *hw_type, uint32_t timeout_ms)
+{
+    if (!s_init_done || !s_ping_sem) return false;
+
+    /* Single-shot: on a bus segment where nobody ACKs (wrong bitrate, loose
+     * wire) a normal frame would be retried forever and fill the TX queue. */
+    uint8_t buffer[1] = { s_can_config.controller_id };
+    xSemaphoreTake(s_ping_sem, 0);
+    if (!transmit_eid_internal(controller_id |
+                               ((uint32_t)CAN_PACKET_PING << 8),
+                               buffer, 1, true)) {
+        return false;
+    }
+    if (xSemaphoreTake(s_ping_sem, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+        return false;
+    }
+    if (s_pong_id != controller_id) return false;   /* stale/foreign PONG */
+    if (responder_id) *responder_id = s_pong_id;
+    if (hw_type) *hw_type = s_ping_hw_last;
+    return true;
+}
+
+bool comm_can_scan_fw(uint8_t controller_id, uint32_t timeout_ms,
+                      uint8_t *major, uint8_t *minor,
+                      char *name, size_t name_sz)
+{
+    if (!s_init_done || !s_scan_fw_sem) return false;
+
+    xSemaphoreTake(s_scan_fw_sem, 0);
+    s_scan_fw_ok = false;
+    s_scan_fw_major = 0;
+    s_scan_fw_minor = 0;
+    s_scan_fw_name[0] = '\0';
+    s_scan_fw_target = controller_id;
+    __sync_synchronize();
+    s_scan_fw_waiting = true;
+
+    uint8_t cmd = COMM_FW_VERSION;
+    comm_can_send_buffer(controller_id, &cmd, 1, 0);
+
+    bool got = xSemaphoreTake(s_scan_fw_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
+    s_scan_fw_waiting = false;
+    if (!got || !s_scan_fw_ok) return false;
+
+    if (major) *major = s_scan_fw_major;
+    if (minor) *minor = s_scan_fw_minor;
+    if (name && name_sz) {
+        strncpy(name, s_scan_fw_name, name_sz - 1);
+        name[name_sz - 1] = '\0';
+    }
+    return true;
+}
+
 bool comm_can_ping(uint8_t controller_id, HW_TYPE *hw_type)
 {
-    if (!s_init_done) return false;
-
-    uint8_t buffer[1];
-    buffer[0] = s_can_config.controller_id;
-    comm_can_transmit_eid(controller_id |
-                          ((uint32_t)CAN_PACKET_PING << 8), buffer, 1);
-
-    bool ret = xSemaphoreTake(s_ping_sem, pdMS_TO_TICKS(10)) == pdTRUE;
-    if (ret && hw_type) *hw_type = s_ping_hw_last;
-    return ret;
+    return comm_can_scan_ping(controller_id, NULL, hw_type, 10);
 }
 
 void comm_can_set_duty(uint8_t controller_id, float duty)
@@ -789,8 +975,9 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len)
         } break;
 
         case CAN_PACKET_PONG:
-            xSemaphoreGive(s_ping_sem);
+            s_pong_id = (len >= 1) ? data8[0] : 0;
             s_ping_hw_last = (len >= 2) ? (HW_TYPE)data8[1] : HW_TYPE_VESC_BMS;
+            xSemaphoreGive(s_ping_sem);
             break;
 
         default:
@@ -900,8 +1087,6 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len)
  * Real on this hardware: 1 Mbit/s, three nodes, tens of thousands of bus errors
  * — the mill that grinds a node down to bus-off. Recovering does not remove the
  * errors, it removes the permanent death that follows them. */
-static uint32_t s_recoveries;   /* completed bus-off recoveries, see below */
-
 static void can_health_check(void)
 {
     static uint32_t s_last_ms;
@@ -949,6 +1134,8 @@ static void rx_task(void *arg)
         can_health_check();
         twai_message_t msg;
         if (twai_receive(&msg, pdMS_TO_TICKS(10)) == ESP_OK) {
+            log_frame(false, msg.identifier, msg.extd != 0, msg.rtr != 0,
+                      msg.data, msg.data_length_code);
             int next_write = s_rx_write + 1;
             if (next_write >= RXBUF_LEN) next_write = 0;
             if (next_write != s_rx_read) {
