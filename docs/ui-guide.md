@@ -1,6 +1,6 @@
 # Head unit — User Guide
 
-**Applies to firmware 1.4.2 and later · companion app 0.3.76 and later**
+**Applies to firmware 1.4.3 and later · companion app 0.3.77 and later**
 ESP32-P4 head unit with an 800 × 480 touch display
 
 This guide describes every screen of the head unit, the elements on it, and

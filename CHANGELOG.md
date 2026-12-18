@@ -9,9 +9,51 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
-## Unreleased
+## 1.4.3 — 2026-12-18 (VESC Display Bridge 0.3.77)
 
-### Range no longer borrows a gauge that is not being read
+### CAN bus scan and CAN debug screen
+
+- **Settings → Connection → VESC link** now owns the transport, target VESC ID,
+  CAN bus speed, own CAN ID, device scanning and the CAN analyzer.
+- **Scan bus** sweeps 125 / 250 / 500 / 1000 kbps and controller IDs 1–254 with
+  VESC `CAN_PING`, then asks every answering node for `COMM_FW_VERSION`. Results
+  show node ID, hardware name (`VESC 6 MkVI`, `VESC BMS`, ...), firmware and
+  bitrate; tapping a row sets both the target ID and bus speed. Pollers are
+  suspended during the scan and resume with fresh polling afterwards.
+- **CAN debug** shows live TWAI state, bus/TX/RX error counters, recoveries,
+  failed transmissions, arbitration losses, RX misses/overruns and the last 64
+  TX/RX frames with timestamps, ID, DLC and raw bytes.
+- 1.4.3 fixes scan timing on the 100 Hz FreeRTOS tick: every bounded wait is at
+  least two ticks (ping 25 ms, firmware query 150 ms) so a valid PONG is not
+  missed; `can_scan_stop_wait()` waits one real tick instead of a rounded-down
+  0-tick delay.
+- `on_target_id_changed()` restarts the RT/LISP pollers and restores IO polling
+  after picking a new target, so the dashboard no longer goes silent until the
+  next reboot.
+
+### Companion app: VESC Display Bridge
+
+- The phone app is renamed **VESC Display Bridge** (launcher label, window
+  title, notification/FGS labels, iOS plist, release artifact names). The
+  sideload application ID stays `com.vescdisplay.lite`; mapping moved to the
+  separate **VESC Display Navigator** app.
+- New Google Play build (`scripts/build_play.bat`, package
+  `com.vescdisplay.bridge`): upload-key signing, notification-access
+  disclosure dialog, stripped background/package permissions, optional AdMob
+  banner with UMP consent behind `PLAY_ADS`; the sideload APK carries no ads
+  SDK. Debug Play builds use a placeholder ad card and require no upload key.
+- **Crash reports** card in Settings shows `Reports: N · coredump: yes/no`; the
+  app proactively prompts to share saved crash dumps on connect. The head unit
+  saves `.txt` reports and raw `.elf` coredumps to `/vescfs/crashes/`, and
+  Settings reports whether the P4 coredump partition is present.
+- Clock/console timers stop on BLE disconnect for idle sleep; Settings system
+  actions are folded into one row.
+
+### Range and telemetry: no range from a gauge that is not being read
+
+- In Direct mode the estimate uses the controller's own same-session
+  `battery_wh`, `watt_hours`, `watt_hours_charged` and `tachometer_abs`
+  counters instead of a local gauge.
 
 - `battery_calc_get_remaining_ah()` fell back to the internal Smart integrator
   when the BMS snapshot was stale — but that integrator is not fed in BMS mode,

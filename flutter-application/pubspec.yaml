@@ -1,7 +1,7 @@
 name: vesc_display_lite
 description: "VESC Display Bridge: phone-to-dashboard bridge for setup, notifications, and firmware updates."
 publish_to: 'none'
-version: 0.3.76+142
+version: 0.3.77+143
 
 environment:
   sdk: ^3.7.2
