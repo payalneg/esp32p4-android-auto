@@ -5,6 +5,11 @@ The APK carries all four P4 OTA images: `waveshare`, `waveshare-rev3`,
 `jc4880` and `jc4880-rev3`. S3 remains paused and is not included in this
 release or the app bundle.
 
+The release also ships the separate **VESC Display Navigator** app
+(`vesc-display-navigator-26121101.apk`, package `com.vescdisplay.navigator`,
+version `2026.12.11-1-FDroid`) for offline maps, routing and streaming
+navigation to the head unit over BLE.
+
 This release collects everything published since v1.3.57 — firmware 1.3.58
 through 1.4.3 and companion app 0.3.71 through 0.3.77.
 
@@ -168,8 +173,10 @@ All four P4 images were rebuilt in this release; the version string embedded
 in each image is 1.4.3. The APK was built from app sources 0.3.77 (build 143)
 and carries all four images plus their 0x20000-byte USB recovery heads and the
 ESP32-C3 BLE helper. The merged USB images were generated from each board's
-`flasher_args.json`. `release/SHA256SUMS.txt` is regenerated from the nine
-published binary artifacts. Release builds keep the debug bridges off.
+`flasher_args.json`. The VESC Display Navigator APK was built from the
+`vesc-display-navigator` branch of `payalneg/cycleway` (commit `7949bd8a`).
+`release/SHA256SUMS.txt` is regenerated from the ten published binary
+artifacts. Release builds keep the debug bridges off.
 
 The app keeps the same signing certificate (see below), so sideload updates
 install over existing builds; no signing keys are distributed.
@@ -189,7 +196,10 @@ install over existing builds; no signing keys are distributed.
   complete USB image, written at **0x0**.
 - `vesc-display-bridge-0.3.77_main.apk`: companion app, no embedded LLM API
   key; firmware is selected by the board profile reported by the head unit.
-- `SHA256SUMS.txt`: SHA-256 checksums of the nine binary artifacts.
+- `vesc-display-navigator-26121101.apk`: separate VESC Display Navigator app
+  (Organic Maps fork, `com.vescdisplay.navigator`) for offline maps and
+  streaming navigation to the head unit.
+- `SHA256SUMS.txt`: SHA-256 checksums of the ten binary artifacts.
 
 For USB recovery use `flash.bat` (Windows) or `flash.command` (macOS), with
 `flash.py` alongside the images. Stable esptool 4.12+ or 5.3+ is required.
