@@ -1328,6 +1328,7 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
     camera_axes(&hc, &hs);
     collect_labels(w, h, wx, wy, hc, hs, heading);
     draw_labels_on_fb(dst, w, h);
+    nav_route_draw_end(dst, w, h);
 
     /* Centred on the rider, the marker belongs in the middle by construction.
      * Dragged away from them it does not, so place it the same way the route

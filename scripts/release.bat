@@ -13,15 +13,11 @@ set PYTHONIOENCODING=utf-8
 for %%D in ("%~dp0..") do set "ROOT=%%~fD"
 cd /d "%ROOT%" || exit /b 1
 
-:: Which board(s) to build. Default: the one this checkout is configured for
-:: (CONFIG_BOARD_* in sdkconfig) - a release for the bike does not need four
-:: images, and every extra board is another 4.8 MB in the APK and another full
-:: firmware build. Set RELEASE_BOARDS to override:
-::   set RELEASE_BOARDS=all                       every board (store release)
-::   set RELEASE_BOARDS=jc4880 waveshare-rev3     an explicit list
-set BOARDS=%RELEASE_BOARDS%
-if /i "%BOARDS%"=="all" set BOARDS=waveshare waveshare-rev3 jc4880 jc4880-rev3
-if not defined BOARDS call :detect_board
+:: A release always builds every P4 board and bundles all their firmwares:
+:: an older head unit that does not report its board model makes the app fall
+:: back to waveshare, so a release with only one board image fails OTA with
+:: "Unable to load asset: assets/firmware/esp32p4_android_auto-waveshare.bin".
+set BOARDS=waveshare waveshare-rev3 jc4880 jc4880-rev3
 
 :: ---------------------------------------------------------------------------
 :: Run from the right branch, at the right path.
@@ -237,23 +233,3 @@ echo Review, then commit:
 echo     git add -A version.txt flutter-application/pubspec.yaml release/
 echo     git commit -m "release: fw %FW_VER% + app %APP_VER%"
 exit /b 0
-
-:: Board of THIS checkout: the sdkconfig that idf.py would build right now.
-:detect_board
-set "SDKCFG=%ROOT%\sdkconfig"
-if not exist "%SDKCFG%" (
-    set "BOARDS=waveshare"
-    goto :eof
-)
-set "IS_REV3="
-findstr /c:"CONFIG_ESP32P4_REV_MIN_300=y" "%SDKCFG%" >nul 2>nul && set "IS_REV3=1"
-findstr /c:"CONFIG_BOARD_JC4880P443C=y" "%SDKCFG%" >nul 2>nul && (
-    if defined IS_REV3 (set "BOARDS=jc4880-rev3") else (set "BOARDS=jc4880")
-    goto :eof
-)
-findstr /c:"CONFIG_BOARD_S3_TOUCH_LCD_4=y" "%SDKCFG%" >nul 2>nul && (
-    set "BOARDS=s3touch4"
-    goto :eof
-)
-if defined IS_REV3 (set "BOARDS=waveshare-rev3") else (set "BOARDS=waveshare")
-goto :eof

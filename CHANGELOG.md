@@ -25,6 +25,9 @@ the one recorded in the release commit.
   labels, rider marker, missing-tile background and the LVGL HUD switch at once.
 - Neon and Roadster use coloured route casings as a glow, dark-halo labels and
   palette-matched HUD plates, digits and turn arrows.
+- The map draws a checkered finish flag at the route's destination; when the
+  destination is off-screen the flag is clamped just inside the panel edge so
+  the end of the route stays visible.
 
 ### Display voltage multiplier
 

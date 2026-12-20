@@ -51,6 +51,9 @@ typedef struct {
     uint16_t route_casing;
     uint8_t  route_casing_extra;   /* px added to the 3 px half-width */
 
+    /* finish flag drawn at the route's destination (RGB565) */
+    uint16_t dest_fill, dest_alt, dest_pole;
+
     /* upright labels drawn into the map framebuffer (RGB, 0..255) */
     uint8_t label_halo[3];
     uint8_t label_text[5][3];      /* index = NAV_V_LABEL_* */

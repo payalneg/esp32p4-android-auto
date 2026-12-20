@@ -247,3 +247,53 @@ void nav_route_draw(uint16_t *dst, int w, int h)
         }
     }
 }
+
+static void fill_rect(uint16_t *dst, int w, int h,
+                      int x0, int y0, int x1, int y1, uint16_t c)
+{
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > w) x1 = w;
+    if (y1 > h) y1 = h;
+    for (int y = y0; y < y1; y++) {
+        uint16_t *row = dst + (size_t)y * w;
+        for (int x = x0; x < x1; x++) row[x] = c;
+    }
+}
+
+/* Checkered finish flag at the route's destination. Anchored at the last
+ * route point (pole foot), clamped just inside the panel so the whole flag
+ * stays visible even when the destination is off-screen. */
+void nav_route_draw_end(uint16_t *dst, int w, int h)
+{
+    if (!dst || w <= 0 || h <= 0 || s_count < 2 || !s_pts) return;
+    nav_map_proj_t proj;
+    if (!nav_map_get_proj(&proj, w, h)) return;
+
+    int x, y;
+    nav_map_project(&proj, s_pts[(s_count - 1) * 2],
+                    s_pts[(s_count - 1) * 2 + 1], &x, &y);
+    if (x < 4) x = 4;
+    if (x > w - 28) x = w - 28;
+    if (y < 38) y = 38;
+    if (y > h - 6) y = h - 6;
+
+    const nav_style_palette_t *st = nav_style_palette();
+    const int top = y - 32;
+
+    /* Foot, pole and flag frame in the contrasting pole colour. */
+    fill_rect(dst, w, h, x - 6, y - 2, x + 7, y + 1, st->dest_pole);
+    fill_rect(dst, w, h, x - 1, top, x + 2, y - 1, st->dest_pole);
+    const int fx = x + 2, fy = top;
+    fill_rect(dst, w, h, fx, fy, fx + 22, fy + 17, st->dest_pole);
+
+    /* 4 x 3 checker cells, 5 px each, inside a 1 px frame. */
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 4; c++) {
+            const uint16_t col = ((r + c) & 1) ? st->dest_alt : st->dest_fill;
+            fill_rect(dst, w, h,
+                      fx + 1 + c * 5, fy + 1 + r * 5,
+                      fx + 1 + (c + 1) * 5, fy + 1 + (r + 1) * 5, col);
+        }
+    }
+}

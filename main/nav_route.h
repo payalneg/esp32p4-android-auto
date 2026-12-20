@@ -57,6 +57,11 @@ void nav_route_get_guide(nav_guide_t *out);
  * underneath without being told where they are. */
 void nav_route_draw(uint16_t *dst, int w, int h);
 
+/* Draw the checkered finish flag at the route's last point (clamped to the
+ * screen edge when the destination is off-screen). Call after labels and
+ * before the rider's arrow. */
+void nav_route_draw_end(uint16_t *dst, int w, int h);
+
 #ifdef __cplusplus
 }
 #endif
