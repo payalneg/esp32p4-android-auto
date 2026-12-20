@@ -53,6 +53,8 @@ static struct {
     uint8_t              phone_screen;     /* 0 = Android Auto, 1 = Navigator */
     /* Volts subtracted from the displayed pack voltage; 0 = show the truth. */
     float                voltage_offset;
+    /* Multiplier applied to the displayed pack voltage; 1.0 = unscaled. */
+    float                voltage_multiplier;
 } s_cache;
 
 /* The BLE backend lives in main/ and re-runs its adapter probe when the route
@@ -89,6 +91,18 @@ static float sanitize_voltage_offset(float v) {
     if (!isfinite(v) || v < 0.0f) return 0.0f;
     if (v > 100.0f) return 100.0f;
     return v;
+}
+
+/* 1.0 is the off/default value; the UI steps in 0.01 and allows 0.10..10.00.
+ * Reject non-finite values before they can poison the displayed voltage. */
+#define VOLTAGE_MULTIPLIER_MIN 0.10f
+#define VOLTAGE_MULTIPLIER_MAX 10.0f
+
+static float sanitize_voltage_multiplier(float m) {
+    if (!isfinite(m)) return 1.0f;
+    if (m < VOLTAGE_MULTIPLIER_MIN) return VOLTAGE_MULTIPLIER_MIN;
+    if (m > VOLTAGE_MULTIPLIER_MAX) return VOLTAGE_MULTIPLIER_MAX;
+    return m;
 }
 
 static void load_from_nvs(void) {
@@ -153,6 +167,11 @@ static void load_from_nvs(void) {
     if (nvs_get_blob(h, "volt_off", &fv, &sz) == ESP_OK && sz == sizeof(float) &&
         isfinite(fv) && fv >= 0.0f && fv <= 100.0f) {
         s_cache.voltage_offset = fv;
+    }
+    sz = sizeof(float);
+    if (nvs_get_blob(h, "volt_mul", &fv, &sz) == ESP_OK && sz == sizeof(float) &&
+        isfinite(fv) && fv >= VOLTAGE_MULTIPLIER_MIN && fv <= VOLTAGE_MULTIPLIER_MAX) {
+        s_cache.voltage_multiplier = fv;
     }
 
     nvs_close(h);
@@ -266,6 +285,7 @@ void settings_init(void) {
     s_cache.display_flip      = false;
     s_cache.phone_screen      = 0;   /* the 3-finger gesture shows Android Auto */
     s_cache.voltage_offset    = 0.0f; /* display the real pack voltage */
+    s_cache.voltage_multiplier = 1.0f; /* unscaled */
 
     /* Off-thread NVS commits — see the writer block above. */
     s_nvs_lock = xSemaphoreCreateMutex();
@@ -315,6 +335,7 @@ uint8_t             settings_get_splash_loops(void)       { return s_cache.splas
 bool                settings_get_display_flip(void)       { return s_cache.display_flip; }
 uint8_t             settings_get_phone_screen(void)       { return s_cache.phone_screen; }
 float               settings_get_voltage_offset(void)     { return s_cache.voltage_offset; }
+float               settings_get_voltage_multiplier(void) { return s_cache.voltage_multiplier; }
 
 /* ---------------- setters ---------------- */
 
@@ -503,6 +524,16 @@ void settings_set_voltage_offset(float volts) {
     nvs_handle_t h;
     if (!nvs_begin(&h)) return;
     nvs_set_blob(h, "volt_off", &volts, sizeof(volts));
+    nvs_end(h);
+}
+
+void settings_set_voltage_multiplier(float multiplier) {
+    multiplier = sanitize_voltage_multiplier(multiplier);
+    if (fabsf(s_cache.voltage_multiplier - multiplier) < 1e-6f) return;
+    s_cache.voltage_multiplier = multiplier;
+    nvs_handle_t h;
+    if (!nvs_begin(&h)) return;
+    nvs_set_blob(h, "volt_mul", &multiplier, sizeof(multiplier));
     nvs_end(h);
 }
 
@@ -742,6 +773,20 @@ void settings_persist_voltage_offset(void) {
     if (!nvs_begin(&h)) return;
     float v = s_cache.voltage_offset;
     nvs_set_blob(h, "volt_off", &v, sizeof(v));
+    nvs_end(h);
+}
+
+void settings_set_voltage_multiplier_volatile(float multiplier) {
+    float m = sanitize_voltage_multiplier(multiplier);
+    if (fabsf(s_cache.voltage_multiplier - m) < 1e-6f) return;
+    s_cache.voltage_multiplier = m;
+}
+
+void settings_persist_voltage_multiplier(void) {
+    nvs_handle_t h;
+    if (!nvs_begin(&h)) return;
+    float m = s_cache.voltage_multiplier;
+    nvs_set_blob(h, "volt_mul", &m, sizeof(m));
     nvs_end(h);
 }
 

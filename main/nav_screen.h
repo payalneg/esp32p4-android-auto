@@ -23,6 +23,7 @@
 
 #include "esp_err.h"
 #include "lvgl.h"
+#include "nav_style.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -120,6 +121,16 @@ void nav_screen_set_pan_cb(nav_screen_pan_cb_t cb);
  * only asks the worker for a fresh frame. */
 typedef void (*nav_screen_heading_cb_t)(int degrees);
 void nav_screen_set_heading_cb(nav_screen_heading_cb_t cb);
+
+/* Map style (PopkaMaps' Neon Blue / Roadster / the original Organic Maps
+ * light). The palette itself lives in nav_style.c; this part also restyles
+ * the LVGL HUD on its next tick and calls the style callback so the worker
+ * can drop its vector tiles and draw the map again. Safe from any task. */
+typedef void (*nav_screen_style_cb_t)(void);
+void nav_screen_set_style_cb(nav_screen_style_cb_t cb);
+bool nav_screen_set_style(nav_style_t style);
+nav_style_t nav_screen_next_style(void);
+nav_style_t nav_screen_style(void);
 
 /* Link/stream state, for the placeholder text. */
 void nav_screen_set_phone(bool connected);

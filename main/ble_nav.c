@@ -122,7 +122,7 @@ typedef enum { RX_FRAME, RX_PATCH, RX_H264, RX_TILE, RX_ROUTE, RX_FOUND } rx_kin
 
 typedef enum { EV_FRAME, EV_PATCH, EV_H264, EV_TILE, EV_VIEW, EV_CAMERA, EV_STATE, EV_STOP, EV_REJECT,
                EV_DEST, EV_ROUTE, EV_ZOOM, EV_LOOK, EV_SEARCH,
-               EV_FOUND, EV_REDRAW, EV_PAN } ev_kind_t;
+               EV_FOUND, EV_REDRAW, EV_RESTYLE, EV_PAN } ev_kind_t;
 typedef struct {
     ev_kind_t kind;
     uint16_t  seq;
@@ -351,6 +351,15 @@ static void on_heading_changed(int degrees)
     nav_evt_t ev = { .kind = EV_REDRAW, .heading = (degrees < 0) ? 1 : 0 };
     xQueueSend(s_q, &ev, 0);
     ESP_LOGI(TAG, "camera %s", degrees < 0 ? "heading-up" : "north-up");
+}
+
+/* Coalesce rapid taps. A full queue already wakes the worker. */
+static atomic_bool s_restyle_pending;
+static void on_restyle_changed(void)
+{
+    if (!s_q || atomic_exchange(&s_restyle_pending, true)) return;
+    nav_evt_t ev = { .kind = EV_RESTYLE };
+    xQueueSend(s_q, &ev, 0);
 }
 
 /* From the LVGL task when the rider has typed enough to look for. */
@@ -1134,6 +1143,10 @@ static void worker(void *arg)
         /* Yield even when composition overruns; never spin ahead of LVGL. */
         if (wait == 0) wait = 1;
         const BaseType_t received = xQueueReceive(s_q, &ev, wait);
+        if (atomic_exchange(&s_restyle_pending, false)) {
+            nav_tiles_restyle();
+            render_view();
+        }
         apply_latest_view();
         if (received != pdTRUE) {
             const int64_t now = esp_timer_get_time();
@@ -1271,6 +1284,8 @@ static void worker(void *arg)
                 notify(NAV_ST_HEADING, ev.heading, 0, 0);
                 render_view();
                 break;
+            case EV_RESTYLE: /* Wake-up only, handled before apply_latest_view. */
+                break;
             case EV_PAN:
 #if CONFIG_IDF_TARGET_ESP32P4
                 if (s_picture_mode) shift_canvas(ev.dx, ev.dy);
@@ -1307,6 +1322,7 @@ void ble_nav_init(void)
     nav_screen_set_zoom_cb(on_zoom_picked);
     nav_screen_set_pan_cb(on_pan);
     nav_screen_set_heading_cb(on_heading_changed);
+    nav_screen_set_style_cb(on_restyle_changed);
     nav_screen_set_look_cb(on_look_changed);
     nav_screen_set_search_cb(on_search_typed);
     nav_tiles_set_evict_cb(on_tile_evicted);

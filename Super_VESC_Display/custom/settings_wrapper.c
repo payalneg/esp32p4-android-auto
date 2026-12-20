@@ -51,6 +51,7 @@ static struct {
     bool vesc_link_ble;
     uint8_t vesc_ble_route;
     float voltage_offset;
+    float voltage_multiplier;
 } sim_settings = {
     .target_vesc_id = 10,
     .can_speed_index = 3,  // 1000 kbps
@@ -78,6 +79,7 @@ static struct {
     .display_flip = false,
     .phone_screen = 0,
     .voltage_offset = 0.0f,
+    .voltage_multiplier = 1.0f,
 };
 #endif
 
@@ -656,6 +658,36 @@ void settings_wrapper_set_voltage_offset_volatile(float volts) {
 void settings_wrapper_persist_voltage_offset(void) {
 #if !SIMULATOR_MODE
     settings_persist_voltage_offset();
+#endif
+}
+
+float settings_wrapper_get_voltage_multiplier(void) {
+#if SIMULATOR_MODE
+    return sim_settings.voltage_multiplier;
+#else
+    return settings_get_voltage_multiplier();
+#endif
+}
+
+void settings_wrapper_set_voltage_multiplier(float multiplier) {
+#if SIMULATOR_MODE
+    sim_settings.voltage_multiplier = multiplier;
+#else
+    settings_set_voltage_multiplier(multiplier);
+#endif
+}
+
+void settings_wrapper_set_voltage_multiplier_volatile(float multiplier) {
+#if SIMULATOR_MODE
+    sim_settings.voltage_multiplier = multiplier;
+#else
+    settings_set_voltage_multiplier_volatile(multiplier);
+#endif
+}
+
+void settings_wrapper_persist_voltage_multiplier(void) {
+#if !SIMULATOR_MODE
+    settings_persist_voltage_multiplier();
 #endif
 }
 

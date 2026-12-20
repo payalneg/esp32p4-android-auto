@@ -1,7 +1,7 @@
 /* Map tiles the head unit draws, kept in PSRAM.
  *
  * A tile arrives either as a PNG the phone forwarded, or as an NVT1 vector
- * tile read from the microSD card (nav_vector.c). Both are held as RGB565, so
+ * tile from BLE or microSD (nav_vector.c). Both are held as RGB565, so
  * a redraw is a plain copy and the compositor does not care which kind of
  * ground it is drawing. At 256x256 that is 128 KB each, which is why the
  * store is a least-recently-used ring rather than everything the card or the
@@ -21,16 +21,7 @@ extern "C" {
 /* Slippy tiles are 256 px square. */
 #define NAV_TILE_PX 256
 
-/* Wire formats a tile can arrive in, as the protocol defines them, plus the
- * local vector format read from the card.
- *
- * Only PNG is decoded from the wire. The JPEG value stays here because it is
- * part of the wire format, but the hardware decoder behind it was a P4 part
- * and a path nothing exercised, so a tile that arrives as JPEG is refused.
- *
- * VECTOR is not a wire format at all: it is the NVT1 tile the microSD package
- * holds (nav_vector.h). It is rasterized here into the same RGB565 slot, so
- * the compositor does not know or care which kind of ground it is drawing. */
+/* BLE and SD share PNG and NVT1. JPEG is reserved and rejected. */
 #define NAV_TILE_FMT_PNG    0
 #define NAV_TILE_FMT_JPEG   1
 #define NAV_TILE_FMT_VECTOR 2
@@ -121,6 +112,9 @@ uint8_t nav_tiles_get_labels(uint8_t z, uint32_t x, uint32_t y,
 /* Forget everything — a new region, or a link that came back after long
  * enough that the phone will resend. */
 void nav_tiles_clear(void);
+
+/* Redraw cached vectors on first use in the new palette. Worker task. */
+void nav_tiles_restyle(void);
 
 /* The zoom the map is drawing, so the cache knows which tiles are the blurred
  * fallback layers and keeps a reserve of them against a drag. */

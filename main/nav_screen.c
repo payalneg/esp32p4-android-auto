@@ -3,6 +3,7 @@
 
 #include "nav_map.h"
 #include "nav_route.h"
+#include "nav_style.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -53,6 +54,7 @@ static int16_t   s_label_py[NAV_MAP_LABELS_MAX];
 static int16_t   s_label_angle[NAV_MAP_LABELS_MAX];
 static lv_obj_t *s_status_box;
 static lv_obj_t *s_status_lbl;
+static lv_obj_t *s_speed_row;
 static lv_obj_t *s_speed_lbl;
 static lv_obj_t *s_speed_unit;
 static lv_obj_t *s_batt_lbl;
@@ -109,9 +111,21 @@ static nav_search_hit_t s_hits[NAV_SEARCH_MAX];
 static atomic_int  s_nhits;
 static atomic_bool s_hits_fresh;
 static lv_obj_t *s_rot_lbl;
+static lv_obj_t *s_btn_rot;
+static lv_obj_t *s_btn_find, *s_find_lbl;
+static lv_obj_t *s_btn_zoom[2], *s_zoom_bar[3];
+static lv_obj_t *s_style_btn, *s_style_lbl;
+static lv_obj_t *s_recentre_lbl;
+static lv_obj_t *s_btn_find_x, *s_find_x_lbl;
+static lv_obj_t *s_btn_num, *s_num_lbl;
+static lv_obj_t *s_btn_lang;
 static nav_screen_heading_cb_t s_heading_cb;
+static nav_screen_style_cb_t s_style_cb;
+static atomic_bool s_style_dirty;
 /* -1 follows GPS, otherwise the fixed camera heading the rider stepped to. */
 static int s_heading_step = -1;
+static int s_batt_style_known = -1;
+static int s_guide_off_route = -1;
 static lv_timer_t *s_tick;
 
 /* What the panel actually is, read from LVGL once the screen is built.
@@ -185,6 +199,7 @@ LV_IMG_DECLARE(_cruise_control_alpha_38x38);
  * just "big number" + "small unit" without any arithmetic. */
 static lv_obj_t *hud_row_create(lv_obj_t *parent, lv_align_t align, int x, int y)
 {
+    const nav_style_palette_t *st = nav_style_palette();
     lv_obj_t *row = lv_obj_create(parent);
     lv_obj_remove_style_all(row);
     lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -192,9 +207,13 @@ static lv_obj_t *hud_row_create(lv_obj_t *parent, lv_align_t align, int x, int y
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
                           LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_bg_color(row, lv_color_hex(HUD_PLATE), 0);
-    lv_obj_set_style_bg_opa(row, LV_OPA_60, 0);
-    lv_obj_set_style_radius(row, 10, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(st->hud_plate), 0);
+    lv_obj_set_style_bg_opa(row, (lv_opa_t)st->hud_opa_plate, 0);
+    lv_obj_set_style_radius(row, st->hud_radius, 0);
+    lv_obj_set_style_border_width(row, st->hud_border_w, 0);
+    if (st->hud_border_w) {
+        lv_obj_set_style_border_color(row, lv_color_hex(st->hud_border), 0);
+    }
     lv_obj_set_style_pad_hor(row, 10, 0);
     /* The grey has to clear the glyphs, not sit on them: Antonio's digits
      * reach the top of their line box, so a two-pixel pad looked like the
@@ -266,15 +285,15 @@ static void refresh_hud(void)
     }
     /* LVGL refreshes style/layout even when a setter receives the same value.
      * Doing this every 25 ms kept repainting the HUD over a parked map. */
-    static int batt_style_known = -1;
-    if (batt_style_known != (int)batt_known) {
-        batt_style_known = batt_known;
+    const nav_style_palette_t *st = nav_style_palette();
+    if (s_batt_style_known != (int)batt_known) {
+        s_batt_style_known = (int)batt_known;
         /* Antonio 64 is digit-subsetted; N/A needs a full-ASCII face. */
         lv_obj_set_style_text_font(s_batt_lbl,
                                    batt_known ? &lv_font_Antonio_Regular_64
                                               : &lv_font_montserrat_48, 0);
         lv_obj_set_style_text_color(s_batt_lbl,
-                                    lv_color_hex(batt_known ? 0xFFFFFF : 0x8A9499), 0);
+                                    lv_color_hex(batt_known ? st->hud_ink : st->hud_dim), 0);
     }
     if (s_batt_unit) {
         if (batt_known) set_hidden(s_batt_unit, false);
@@ -310,8 +329,9 @@ static void refresh_phone_battery(void)
     if (strcmp(buf, lv_label_get_text(s_phone_batt_lbl)) != 0) {
         lv_label_set_text(s_phone_batt_lbl, buf);
     }
+    const nav_style_palette_t *st = nav_style_palette();
     lv_obj_set_style_text_color(s_phone_batt_lbl,
-                                lv_color_hex(pct <= 15 ? 0xFF7043 : 0xFFFFFF), 0);
+                                lv_color_hex(pct <= 15 ? st->hud_warn : st->hud_ink), 0);
 }
 
 /* Turn arrows as line segments rather than glyphs: no font here carries them,
@@ -485,17 +505,24 @@ static void refresh_results(void)
         return;
     }
     set_hidden(s_find_hint, true);
+    const nav_style_palette_t *st = nav_style_palette();
     for (int i = 0; i < n; i++) {
         lv_obj_t *b = lv_btn_create(s_find_list);
         lv_obj_set_size(b, lv_pct(100), 46);
-        lv_obj_set_style_bg_color(b, lv_color_hex(0x1c2530), 0);
-        lv_obj_set_style_radius(b, 8, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(st->hud_button), 0);
+        lv_obj_set_style_bg_opa(b, (lv_opa_t)st->hud_opa_btn, 0);
+        lv_obj_set_style_radius(b, st->hud_radius_btn, 0);
+        lv_obj_set_style_border_width(b, st->hud_border_w, 0);
+        if (st->hud_border_w) {
+            lv_obj_set_style_border_color(b, lv_color_hex(st->hud_border), 0);
+        }
         lv_obj_add_event_cb(b, hit_pressed_cb, LV_EVENT_CLICKED,
                             (void *)(intptr_t)i);
         lv_obj_t *l = lv_label_create(b);
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         lv_obj_set_width(l, lv_pct(100));
         lv_obj_set_style_text_font(l, &aabridge_font_24, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(st->hud_ink), 0);
         lv_label_set_text(l, s_hits[i].name);
         lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
     }
@@ -656,12 +683,13 @@ static void refresh_guide(void)
     set_hidden(s_remain_lbl, false);
 
     /* Off the route is the one state worth shouting about. */
-    static int shown_off_route = -1;
-    if (shown_off_route != (int)g.off_route) {
-        shown_off_route = g.off_route;
+    if (s_guide_off_route != (int)g.off_route) {
+        s_guide_off_route = (int)g.off_route;
+        const nav_style_palette_t *st = nav_style_palette();
         lv_obj_set_style_bg_color(s_turn_box,
-                                  lv_color_hex(g.off_route ? 0xB3261E : HUD_PLATE), 0);
-        lv_obj_set_style_bg_opa(s_turn_box, g.off_route ? LV_OPA_90 : LV_OPA_70, 0);
+                                  lv_color_hex(g.off_route ? st->hud_off : st->hud_plate), 0);
+        lv_obj_set_style_bg_opa(s_turn_box,
+                                (lv_opa_t)(g.off_route ? st->hud_opa_off : st->hud_opa_btn), 0);
     }
 
     char buf[32];
@@ -748,6 +776,134 @@ static void refresh_labels(void)
     set_hidden(s_label_layer, true);
 }
 
+/* ---- map style (nav_style.c) ------------------------------------------- */
+
+static void style_plate(lv_obj_t *obj, uint32_t bg, uint8_t opa, uint8_t radius,
+                        const nav_style_palette_t *st)
+{
+    if (!obj) return;
+    lv_obj_set_style_bg_color(obj, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(obj, (lv_opa_t)opa, 0);
+    lv_obj_set_style_radius(obj, radius, 0);
+    lv_obj_set_style_border_width(obj, st->hud_border_w, 0);
+    if (st->hud_border_w) {
+        lv_obj_set_style_border_color(obj, lv_color_hex(st->hud_border), 0);
+    }
+}
+
+static void label_ink(lv_obj_t *lbl, uint32_t colour)
+{
+    if (!lbl) return;
+    lv_obj_set_style_text_color(lbl, lv_color_hex(colour), 0);
+}
+
+/* Restyle every LVGL object of the navigator screen to the active palette.
+ * Runs on the LVGL task (tick_cb, or init before the timer starts). */
+static void apply_style(void)
+{
+    if (!s_screen) return;
+    const nav_style_palette_t *st = nav_style_palette();
+
+    lv_obj_set_style_bg_color(s_screen, lv_color_hex(st->hud_screen_bg), 0);
+
+    style_plate(s_speed_row, st->hud_plate, st->hud_opa_plate, st->hud_radius, st);
+    style_plate(s_batt_row, st->hud_plate, st->hud_opa_plate, st->hud_radius, st);
+    style_plate(s_turn_box, st->hud_plate, st->hud_opa_btn, st->hud_radius, st);
+    style_plate(s_remain_lbl, st->hud_plate, st->hud_opa_btn,
+                st->hud_radius_small, st);
+    style_plate(s_status_box, st->hud_plate, st->hud_opa_box,
+                st->hud_radius_btn, st);
+    style_plate(s_phone_batt_box, st->hud_plate, st->hud_opa_box,
+                st->hud_radius_btn, st);
+
+    lv_obj_t *plates[] = {
+        s_btn_find, s_btn_rot, s_btn_zoom[0], s_btn_zoom[1],
+        s_style_btn, s_recentre_btn,
+    };
+    const lv_color_t accent = lv_color_hex(st->hud_accent);
+    const lv_color_t surface = lv_color_hex(st->hud_button);
+    for (unsigned i = 0; i < sizeof plates / sizeof plates[0]; i++) {
+        lv_obj_t *b = plates[i];
+        if (!b) continue;
+        const bool round = b == s_btn_zoom[0] || b == s_btn_zoom[1] || b == s_recentre_btn;
+        const bool palette = b == s_style_btn;
+        style_plate(b, palette ? st->hud_button : st->hud_plate, LV_OPA_90,
+                    round ? 31 : 18, st);
+        lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_set_style_border_width(b, palette ? 2 : 1, 0);
+        lv_obj_set_style_border_color(b, accent, 0);
+        lv_obj_set_style_border_opa(b, palette ? LV_OPA_70 : LV_OPA_30, 0);
+        lv_obj_set_style_shadow_width(b, 8, 0);
+        lv_obj_set_style_shadow_ofs_y(b, 3, 0);
+        lv_obj_set_style_shadow_color(b, lv_color_black(), 0);
+        lv_obj_set_style_shadow_opa(b, LV_OPA_30, 0);
+        lv_obj_set_style_bg_color(b, lv_color_mix(accent, surface, 72), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_border_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_shadow_width(b, 0, LV_STATE_PRESSED);
+    }
+    for (unsigned i = 0; i < 3; i++)
+        lv_obj_set_style_bg_color(s_zoom_bar[i], lv_color_hex(st->hud_ink), 0);
+    style_plate(s_btn_find_x, st->hud_button, st->hud_opa_btn,
+                st->hud_radius_btn, st);
+    style_plate(s_btn_num, st->hud_button, st->hud_opa_btn,
+                st->hud_radius_btn, st);
+    style_plate(s_btn_lang, st->hud_button, st->hud_opa_btn,
+                st->hud_radius_btn, st);
+    if (s_find_box) {
+        lv_obj_set_style_bg_color(s_find_box, lv_color_hex(st->hud_field), 0);
+        lv_obj_set_style_bg_opa(s_find_box, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(s_find_box, 0, 0);
+        lv_obj_set_style_radius(s_find_box, 0, 0);
+    }
+    if (s_find_ta) {
+        lv_obj_set_style_bg_color(s_find_ta, lv_color_hex(st->hud_button), 0);
+        lv_obj_set_style_bg_opa(s_find_ta, (lv_opa_t)st->hud_opa_btn, 0);
+        lv_obj_set_style_text_color(s_find_ta, lv_color_hex(st->hud_ink), 0);
+        lv_obj_set_style_border_color(s_find_ta, lv_color_hex(st->hud_accent), 0);
+    }
+
+    label_ink(s_speed_lbl, st->hud_ink);
+    label_ink(s_speed_unit, st->hud_dim);
+    label_ink(s_batt_lbl, st->hud_ink);
+    label_ink(s_batt_unit, st->hud_dim);
+    label_ink(s_turn_dist, st->hud_ink);
+    label_ink(s_turn_unit, st->hud_dim);
+    label_ink(s_remain_lbl, st->hud_ink);
+    label_ink(s_status_lbl, st->hud_ink);
+    label_ink(s_phone_batt_lbl, st->hud_ink);
+    label_ink(s_find_lbl, st->hud_ink);
+    label_ink(s_rot_lbl, st->hud_ink);
+    label_ink(s_recentre_lbl, st->hud_ink);
+    label_ink(s_style_lbl, st->hud_accent);
+    label_ink(s_find_x_lbl, st->hud_ink);
+    label_ink(s_num_lbl, st->hud_ink);
+    label_ink(s_lang_lbl, st->hud_ink);
+    label_ink(s_find_hint, st->hud_dim);
+
+    if (s_cc_img) {
+        lv_obj_set_style_img_recolor(s_cc_img, lv_color_hex(st->hud_cc), 0);
+    }
+    if (s_turn_arrow) {
+        lv_obj_set_style_line_color(s_turn_arrow,
+                                    lv_color_hex(st->hud_arrow), 0);
+    }
+    if (s_style_lbl) {
+        lv_label_set_text(s_style_lbl, nav_style_short_name(nav_style_get()));
+    }
+
+    /* Force the cached colour choices to be recomputed on this tick. */
+    s_batt_style_known = -1;
+    s_guide_off_route = -1;
+    atomic_store(&s_phone_batt_dirty, true);
+}
+
+static void style_cb(lv_event_t *e)
+{
+    (void)e;
+    nav_screen_next_style();
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
@@ -755,6 +911,8 @@ static void tick_cb(lv_timer_t *t)
      * that is not live bleeds onto the one that is. Do nothing at all unless
      * the rider is looking at us. */
     if (lv_scr_act() != s_screen) return;
+
+    if (atomic_exchange(&s_style_dirty, false)) apply_style();
 
     /* Coming back to the map is a question about now, not about where the
      * rider was looking when they last left it. A drag stops the view
@@ -940,6 +1098,7 @@ esp_err_t nav_screen_init(void)
     atomic_store(&s_phone_batt_dirty, true);
 
     lv_obj_t *left = hud_row_create(s_screen, LV_ALIGN_BOTTOM_LEFT, 10, -8);
+    s_speed_row = left;
     /* Cruise sits to the left of the digits, as it does in Android Auto, so
      * engaging it never shifts the speed. */
     s_cc_img = lv_img_create(left);
@@ -969,12 +1128,14 @@ esp_err_t nav_screen_init(void)
 
     /* "FIND" opens the keyboard. */
     lv_obj_t *find = lv_btn_create(controls);
+    s_btn_find = find;
     lv_obj_set_size(find, 96, 56);
     lv_obj_set_style_bg_color(find, lv_color_hex(HUD_PLATE), 0);
     lv_obj_set_style_bg_opa(find, LV_OPA_70, 0);
     lv_obj_set_style_radius(find, 12, 0);
     lv_obj_add_event_cb(find, find_open_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *find_lbl = lv_label_create(find);
+    s_find_lbl = find_lbl;
     lv_label_set_text(find_lbl, "FIND");
     lv_obj_set_style_text_font(find_lbl, &aabridge_font_24, 0);
     lv_obj_center(find_lbl);
@@ -1001,11 +1162,13 @@ esp_err_t nav_screen_init(void)
                         NULL);
 
     lv_obj_t *find_x = lv_btn_create(s_find_box);
+    s_btn_find_x = find_x;
     lv_obj_set_size(find_x, 90, 56);
     lv_obj_align(find_x, LV_ALIGN_TOP_RIGHT, -12, 10);
     lv_obj_set_style_bg_color(find_x, lv_color_hex(0x3A4450), 0);
     lv_obj_add_event_cb(find_x, find_close_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *find_x_lbl = lv_label_create(find_x);
+    s_find_x_lbl = find_x_lbl;
     lv_label_set_text(find_x_lbl, "BACK");
     lv_obj_set_style_text_font(find_x_lbl, &aabridge_font_24, 0);
     lv_obj_center(find_x_lbl);
@@ -1030,17 +1193,20 @@ esp_err_t nav_screen_init(void)
      * could not be typed at all. This switches to the number PAD, which has
      * both. */
     lv_obj_t *num = lv_btn_create(s_find_box);
+    s_btn_num = num;
     lv_obj_set_size(num, 90, 56);
     lv_obj_align(num, LV_ALIGN_TOP_RIGHT, -110, 10);
     lv_obj_set_style_bg_color(num, lv_color_hex(0x3A4450), 0);
     lv_obj_add_event_cb(num, num_mode_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *num_lbl = lv_label_create(num);
+    s_num_lbl = num_lbl;
     lv_label_set_text(num_lbl, "123");
     lv_obj_set_style_text_font(num_lbl, &aabridge_font_24, 0);
     lv_obj_center(num_lbl);
 
     /* Cyrillic. Same place a phone puts it: next to the number key. */
     lv_obj_t *lang = lv_btn_create(s_find_box);
+    s_btn_lang = lang;
     lv_obj_set_size(lang, 90, 56);
     lv_obj_align(lang, LV_ALIGN_TOP_RIGHT, -208, 10);
     lv_obj_set_style_bg_color(lang, lv_color_hex(0x3A4450), 0);
@@ -1068,13 +1234,11 @@ esp_err_t nav_screen_init(void)
     /* Zoom buttons down the right edge, above the charge readout. The level
      * itself is deliberately not shown: the map is the whole point, and a
      * "z17" badge over the ground is clutter. */
-    /* Plain ASCII, not LV_SYMBOL_PLUS: the symbols are FontAwesome glyphs and
-     * our subsetted font has none of them — on the panel they came out as
-     * empty boxes (the same trap as U+2026 in a Montserrat label). */
     /* The camera mode is the button caption, so AUTO/NORTH never needs an
      * extra badge beside FIND. Keep it wide enough for NORTH. */
     {
         lv_obj_t *b = lv_btn_create(controls);
+        s_btn_rot = b;
         lv_obj_set_size(b, 96, 56);
         lv_obj_set_style_bg_color(b, lv_color_hex(HUD_PLATE), 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_70, 0);
@@ -1089,22 +1253,44 @@ esp_err_t nav_screen_init(void)
         lv_label_set_text(s_rot_lbl, "AUTO");
         lv_obj_center(s_rot_lbl);
     }
-    struct { const char *text; lv_event_cb_t cb; } zbtns[] = {
-        { "+", zoom_in_cb },
-        { "-", zoom_out_cb },
-    };
+    const lv_event_cb_t zbtns[] = { zoom_in_cb, zoom_out_cb };
     for (unsigned i = 0; i < sizeof zbtns / sizeof zbtns[0]; i++) {
         lv_obj_t *b = lv_btn_create(controls);
+        s_btn_zoom[i] = b;
         lv_obj_set_size(b, 62, 62);
         lv_obj_set_style_bg_color(b, lv_color_hex(HUD_PLATE), 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_70, 0);
         lv_obj_set_style_radius(b, 14, 0);
-        lv_obj_add_event_cb(b, zbtns[i].cb, LV_EVENT_CLICKED, NULL);
-        lv_obj_t *l = lv_label_create(b);
-        lv_label_set_text(l, zbtns[i].text);
-        lv_obj_set_style_text_font(l, &aabridge_font_32, 0);
-        lv_obj_center(l);
+        lv_obj_add_event_cb(b, zbtns[i], LV_EVENT_CLICKED, NULL);
+        /* Equal stroke lengths and optical centres, independent of the font. */
+        for (int vertical = 0; vertical <= (i == 0); vertical++) {
+            lv_obj_t *bar = lv_obj_create(b);
+            s_zoom_bar[vertical ? 2 : i] = bar;
+            lv_obj_remove_style_all(bar);
+            lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_size(bar, vertical ? 4 : 26, vertical ? 26 : 4);
+            lv_obj_set_style_radius(bar, 2, 0);
+            lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+            lv_obj_center(bar);
+        }
     }
+    /* The map look: cycles Organic Maps Light, PopkaMaps Neon Blue and
+     * Roadster. Kept in NVS by nav_style.c; the restyle lands on the next
+     * tick and the worker redraws the map in the new palette. */
+    /* Keep the palette immediately to the left of FIND on both panels. */
+    s_style_btn = lv_btn_create(s_screen);
+    lv_obj_set_size(s_style_btn, 96, 56);
+    lv_obj_update_layout(controls);
+    lv_obj_align_to(s_style_btn, s_btn_find, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    lv_obj_set_style_pad_all(s_style_btn, 0, 0);
+    lv_obj_add_event_cb(s_style_btn, style_cb, LV_EVENT_CLICKED, NULL);
+    s_style_lbl = lv_label_create(s_style_btn);
+    lv_obj_set_width(s_style_lbl, lv_pct(100));
+    lv_label_set_long_mode(s_style_lbl, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_align(s_style_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_style_lbl, nav_style_short_name(nav_style_get()));
+    lv_obj_set_style_text_font(s_style_lbl, &aabridge_font_24, 0);
+    lv_obj_center(s_style_lbl);
     /* Back to the rider. Only there when the map has been dragged away from
      * them — on a screen this size an always-present button would be one more
      * thing between the rider and the map. */
@@ -1117,10 +1303,11 @@ esp_err_t nav_screen_init(void)
     lv_obj_add_event_cb(s_recentre_btn, recentre_cb, LV_EVENT_CLICKED, NULL);
     set_hidden(s_recentre_btn, true);
     {
-        /* Plain ASCII, like the zoom glyphs and FIND: the panel's font carries
+        /* Plain ASCII, like FIND: the panel's font carries
          * Latin, Cyrillic and punctuation, and nothing from LVGL's symbol
          * range — LV_SYMBOL_GPS came out as an empty box. */
         lv_obj_t *l = lv_label_create(s_recentre_btn);
+        s_recentre_lbl = l;
         lv_label_set_text(l, "GPS");
         lv_obj_set_style_text_font(l, &aabridge_font_24, 0);
         lv_obj_center(l);
@@ -1155,6 +1342,11 @@ esp_err_t nav_screen_init(void)
     lv_obj_set_style_radius(s_remain_lbl, 8, 0);
     lv_label_set_text(s_remain_lbl, "");
     set_hidden(s_remain_lbl, true);
+
+    /* Apply the saved style to every object created above before the timer
+     * starts touching it. */
+    apply_style();
+    atomic_store(&s_style_dirty, false);
 
     s_tick = lv_timer_create(tick_cb, TICK_PERIOD_MS, NULL);
 
@@ -1200,8 +1392,32 @@ void nav_screen_set_dest_cb(nav_screen_dest_cb_t cb) { s_dest_cb = cb; }
 void nav_screen_set_zoom_cb(nav_screen_zoom_cb_t cb) { s_zoom_cb = cb; }
 void nav_screen_set_pan_cb(nav_screen_pan_cb_t cb) { s_pan_cb = cb; }
 void nav_screen_set_heading_cb(nav_screen_heading_cb_t cb) { s_heading_cb = cb; }
+void nav_screen_set_style_cb(nav_screen_style_cb_t cb) { s_style_cb = cb; }
 void nav_screen_set_look_cb(nav_screen_look_cb_t cb) { s_look_cb = cb; }
 void nav_screen_set_search_cb(nav_screen_search_cb_t cb) { s_search_cb = cb; }
+
+nav_style_t nav_screen_style(void)
+{
+    return nav_style_get();
+}
+
+bool nav_screen_set_style(nav_style_t style)
+{
+    if (!nav_style_set(style)) return false;
+    /* The LVGL task applies the HUD palette on its next tick; the worker
+     * rerasterizes visible vectors and recomposes the map in the new style. */
+    atomic_store(&s_style_dirty, true);
+    if (s_style_cb) s_style_cb();
+    return true;
+}
+
+nav_style_t nav_screen_next_style(void)
+{
+    const nav_style_t cur = nav_style_get();
+    const nav_style_t next = (nav_style_t)(((int)cur + 1) % NAV_STYLE_COUNT);
+    nav_screen_set_style(next);
+    return next;
+}
 
 void nav_screen_set_results(const nav_search_hit_t *hits, size_t n)
 {

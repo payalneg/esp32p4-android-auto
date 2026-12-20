@@ -109,6 +109,7 @@ typedef struct num_field {
 static num_field_t s_battery_capacity_field;
 static num_field_t s_power_max_field;
 static num_field_t s_voltage_offset_field;
+static num_field_t s_voltage_multiplier_field;
 static num_field_t s_clock_hour_field;
 static num_field_t s_clock_min_field;
 
@@ -120,6 +121,11 @@ static void num_field_refresh(num_field_t *f) {
         int sign = v < 0 ? -1 : 1;
         v *= sign;
         snprintf(buf, sizeof buf, "%s%d.%d", sign < 0 ? "-" : "", v / 10, v % 10);
+    } else if (f->decimals == 2) {
+        int v = f->value;
+        int sign = v < 0 ? -1 : 1;
+        v *= sign;
+        snprintf(buf, sizeof buf, "%s%d.%02d", sign < 0 ? "-" : "", v / 100, v % 100);
     } else {
         snprintf(buf, sizeof buf, "%d", f->value);
     }
@@ -752,7 +758,8 @@ static void cockpit_screen_init(lv_ui *ui)
     bms_screen_attach_percent(ui->dashboard_Classic_battery_pct);
 
     /* Voltage readout: tap reveals the true pack voltage for 10 s when the
-     * Settings "voltage offset" is masking it (see dashboard_theme.c). */
+     * Settings "voltage multiplier" / "voltage offset" is masking it (see
+     * dashboard_theme.c). */
     dashboard_voltage_attach_reveal(ui->dashboard_Classic_Voltage_text);
 
     // Initialize cruise-active widgets as hidden (shown when CC engages).
@@ -1627,6 +1634,7 @@ static debounced_commit_t s_music_buttons_commit;
 static debounced_commit_t s_battery_capacity_commit;
 static debounced_commit_t s_power_max_commit;
 static debounced_commit_t s_voltage_offset_commit;
+static debounced_commit_t s_voltage_multiplier_commit;
 static debounced_commit_t s_theme_commit;
 
 /* Dashboard theme dropdown. Live-switches the dashboard (no restart) and
@@ -1780,10 +1788,12 @@ static void voltage_offset_on_change(num_field_t *f) {
     debounced_commit_schedule(&s_voltage_offset_commit,
                               settings_wrapper_persist_voltage_offset);
     if (settings_info_label) {
+        bool masked = f->value != 0 ||
+                      fabsf(settings_wrapper_get_voltage_multiplier() - 1.0f) > 0.0001f;
         lv_label_set_text(settings_info_label,
-                          f->value == 0
-                              ? "Voltage offset off - showing the real pack voltage"
-                              : "Voltage offset set - tap the voltage on the dashboard to reveal");
+                          masked
+                              ? "Voltage display scaled - tap voltage on dashboard to reveal"
+                              : "Voltage display unmasked - showing the real pack voltage");
     }
 }
 
@@ -1793,6 +1803,30 @@ static void voltage_offset_plus_btn_event_cb(lv_event_t *e) {
 
 static void voltage_offset_minus_btn_event_cb(lv_event_t *e) {
     for (int n = step_btn_steps(e); n > 0; n--) num_field_dec(&s_voltage_offset_field);
+}
+
+/* Voltage multiplier — stored as int hundredths (e.g. 100 → 1.00, 85 → 0.85).
+ * The dashboard shows real_voltage * multiplier - offset; 1.00 is neutral. */
+static void voltage_multiplier_on_change(num_field_t *f) {
+    settings_wrapper_set_voltage_multiplier_volatile((float)f->value / 100.0f);
+    debounced_commit_schedule(&s_voltage_multiplier_commit,
+                              settings_wrapper_persist_voltage_multiplier);
+    if (settings_info_label) {
+        bool masked = f->value != 100 ||
+                      settings_wrapper_get_voltage_offset() > 0.0f;
+        lv_label_set_text(settings_info_label,
+                          masked
+                              ? "Voltage display scaled - tap voltage on dashboard to reveal"
+                              : "Voltage display unmasked - showing the real pack voltage");
+    }
+}
+
+static void voltage_multiplier_plus_btn_event_cb(lv_event_t *e) {
+    for (int n = step_btn_steps(e); n > 0; n--) num_field_inc(&s_voltage_multiplier_field);
+}
+
+static void voltage_multiplier_minus_btn_event_cb(lv_event_t *e) {
+    for (int n = step_btn_steps(e); n > 0; n--) num_field_dec(&s_voltage_multiplier_field);
 }
 
 static void clock_apply_from_fields(void) {
@@ -2436,6 +2470,7 @@ static void reset_button_event_cb(lv_event_t *e) {
         settings_wrapper_set_motor_poles(7); // Standard for VESC
         settings_wrapper_set_power_max_kw(4.5f);
         settings_wrapper_set_voltage_offset(0.0f);  // show the real voltage
+        settings_wrapper_set_voltage_multiplier(1.0f); // unscaled
         settings_wrapper_set_dashboard_theme(0); // Cockpit
         settings_wrapper_set_splash_loops(1);     // play boot splash once
         settings_wrapper_set_display_flip(false); // normal orientation
@@ -2493,6 +2528,7 @@ static void reset_button_event_cb(lv_event_t *e) {
         }
         if (s_power_max_field.label)        num_field_set(&s_power_max_field, 45); // 4.5 kW
         if (s_voltage_offset_field.label)   num_field_set(&s_voltage_offset_field, 0); // real voltage
+        if (s_voltage_multiplier_field.label) num_field_set(&s_voltage_multiplier_field, 100); // 1.00x
         cockpit_refresh_power_max_label();
 
         /* Cockpit: fps_text removed — nothing to toggle visibility on. */
@@ -2791,11 +2827,26 @@ void settings_ui_init(lv_ui *ui) {
     settings_value_label_init(parent, &s_voltage_offset_field, y_pos + 5, 0xffa500);
     settings_step_btn_create(parent, SETTINGS_PLUS_X, y_pos + 5, "+", 0x00a9ff,
                              voltage_offset_plus_btn_event_cb);
+    y_pos += SETTINGS_ROW_H;
+
+    // ========== Displayed voltage multiplier (step 0.01) ==========
+    // Shown voltage = real voltage * multiplier - offset; 1.00 = neutral.
+    settings_heading_create(parent, y_pos, "Voltage multiplier:");
+    s_voltage_multiplier_field = (num_field_t){
+        .value = (int)(settings_wrapper_get_voltage_multiplier() * 100.0f + 0.5f),
+        .min = 10, .max = 1000, .step = 1, .decimals = 2,
+        .on_change = voltage_multiplier_on_change,
+    };
+    settings_step_btn_create(parent, SETTINGS_MINUS_X, y_pos + 5, "-", 0xff4444,
+                             voltage_multiplier_minus_btn_event_cb);
+    settings_value_label_init(parent, &s_voltage_multiplier_field, y_pos + 5, 0xffa500);
+    settings_step_btn_create(parent, SETTINGS_PLUS_X, y_pos + 5, "+", 0x00a9ff,
+                             voltage_multiplier_plus_btn_event_cb);
 
     {
         lv_obj_t *voff_hint = lv_label_create(parent);
         lv_label_set_text(voff_hint,
-                          "0 = off. Tap the voltage on the dashboard to show the real value for 10 s");
+                          "Shown = real * multiplier - offset. 1.00 / 0 = off. Tap voltage on dashboard to reveal for 10 s");
         lv_label_set_long_mode(voff_hint, LV_LABEL_LONG_DOT);
         lv_obj_set_pos(voff_hint, SETTINGS_MARGIN, y_pos + 54);
         lv_obj_set_width(voff_hint, SETTINGS_FULL_W);

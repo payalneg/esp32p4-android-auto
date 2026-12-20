@@ -13,16 +13,11 @@
 #include <string.h>
 
 #include "nav_route.h"
+#include "nav_style.h"
 #include "nav_tiles.h"
-
-/* Ground that has no tile yet. Deliberately not black: a missing tile should
- * read as "not here yet", not as a hole in the screen. */
-#define BG_COLOUR 0x4A69   /* muted slate, RGB565 */
 
 #define MARKER_R      9
 #define MARKER_RING   3
-#define COL_RIDER     0x1B1B   /* blue */
-#define COL_RING      0xFFFF
 
 /* The panel the view is composed for. Asked of the live display rather than
  * fixed: the same navigator runs on the 800x480 head units and on the 480x480
@@ -74,6 +69,7 @@ static nav_map_view_t s_drawn_view;
 static float s_drawn_camera_heading, s_drawn_marker_heading;
 static bool s_drawn_arrow, s_drawn_panned;
 static int32_t s_drawn_target_lat, s_drawn_target_lon;
+static nav_style_t s_drawn_style = NAV_STYLE_COUNT;
 
 static bool marker_is_arrow(void)
 {
@@ -88,6 +84,7 @@ bool nav_map_pose_changed(void)
            s_view.lon_e7 != s_drawn_view.lon_e7 ||
            s_view.zoom != s_drawn_view.zoom ||
            nav_map_camera_heading() != s_drawn_camera_heading ||
+           nav_style_get() != s_drawn_style ||
            arrow != s_drawn_arrow ||
            (arrow && s_marker_heading != s_drawn_marker_heading) ||
            s_panned != s_drawn_panned ||
@@ -387,10 +384,11 @@ static void draw_arrow(uint16_t *dst, int w, int h, int cx, int cy,
     const int gx = (vx[0] + vx[1] + vx[2]) / 3;
     const int gy = (vy[0] + vy[1] + vy[2]) / 3;
 
+    const nav_style_palette_t *st = nav_style_palette();
     for (int pass = 0; pass < 2; pass++) {
         /* 3/2 about the centre for the casing, then the body over it. */
         const int num = pass == 0 ? 3 : 1, den = pass == 0 ? 2 : 1;
-        const uint16_t col = pass == 0 ? COL_RING : COL_RIDER;
+        const uint16_t col = pass == 0 ? st->marker_ring : st->marker_fill;
         int ax[3], ay[3];
         for (int i = 0; i < 3; i++) {
             ax[i] = gx + (vx[i] - gx) * num / den;
@@ -437,6 +435,7 @@ static void draw_arrow(uint16_t *dst, int w, int h, int cx, int cy,
 static void draw_marker(uint16_t *dst, int w, int h, int cx, int cy)
 {
     const int r = MARKER_R;
+    const nav_style_palette_t *st = nav_style_palette();
     for (int dy = -r; dy <= r; dy++) {
         const int y = cy + dy;
         if (y < 0 || y >= h) continue;
@@ -447,7 +446,7 @@ static void draw_marker(uint16_t *dst, int w, int h, int cx, int cy)
             const int d2 = dx * dx + dy * dy;
             if (d2 > r * r) continue;
             row[x] = (d2 > (r - MARKER_RING) * (r - MARKER_RING))
-                         ? COL_RING : COL_RIDER;
+                         ? st->marker_ring : st->marker_fill;
         }
     }
 }
@@ -677,6 +676,7 @@ static int __attribute__((optimize("O2")))
 render_rotated(uint16_t *dst, int w, int h, int64_t wx, int64_t wy,
                float angle, int *out_wanted)
 {
+    const uint16_t bg = nav_style_palette()->bg;
     const float c = cosf(angle), s = sinf(angle);
     int rx, ry;
     rotated_extent(w, h, c, s, &rx, &ry);
@@ -731,12 +731,12 @@ render_rotated(uint16_t *dst, int w, int h, int64_t wx, int64_t wy,
                         row[x] = sample_pixel(cell, xp, yp);
                     }
                 } else if (single) {
-                    for (int x = 0; x < bw; x++) row[x] = BG_COLOUR;
+                    for (int x = 0; x < bw; x++) row[x] = bg;
                 } else {
                     for (int x = 0; x < bw; x++, xp += cq, yp += sq) {
                         const sample_cell_t next = cells[yp >> (Q_BITS + CELL_BITS)]
                                                         [xp >> (Q_BITS + CELL_BITS)];
-                        row[x] = next.origin ? sample_pixel(next, xp, yp) : BG_COLOUR;
+                        row[x] = next.origin ? sample_pixel(next, xp, yp) : bg;
                     }
                 }
             }
@@ -749,6 +749,7 @@ render_rotated(uint16_t *dst, int w, int h, int64_t wx, int64_t wy,
 static int render_north_up(uint16_t *dst, int w, int h, int64_t sl, int64_t st,
                            int *out_wanted)
 {
+    const uint16_t bg = nav_style_palette()->bg;
     /* The detail tiles first, then the blurred layers only where they are
      * missing. Painting every layer across the whole screen wrote each pixel
      * three times over — 63 ms a frame on this panel, most of it PSRAM
@@ -801,7 +802,7 @@ static int render_north_up(uint16_t *dst, int w, int h, int64_t sl, int64_t st,
 
     for (int i = 0; i < ngaps; i++) {
         const rect_t r = gaps[i];
-        fill(dst, w, r.x0, r.y0, r.x1, r.y1, BG_COLOUR);
+        fill(dst, w, r.x0, r.y0, r.x1, r.y1, bg);
         if (s_view.zoom >= NAV_WIDE_DZ) {
             blit_level(dst, w, h, sl, st,
                        (uint8_t)(s_view.zoom - NAV_WIDE_DZ), NAV_WIDE_DZ,
@@ -1211,15 +1212,15 @@ draw_label_rotated(uint16_t *dst, int w, int h, const nav_map_label_t *lbl)
         }
     }
 
-    /* 4. Label text colour (Organic Maps Light palette). */
-    uint8_t tr = 0x26, tg = 0x2A, tb = 0x30;
-    switch (lbl->kind) {
-        case NAV_V_LABEL_WATER:    tr = 0x15; tg = 0x62; tb = 0x92; break;
-        case NAV_V_LABEL_PARK:     tr = 0x24; tg = 0x66; tb = 0x24; break;
-        case NAV_V_LABEL_LANDMARK: tr = 0x7A; tg = 0x4B; tb = 0x12; break;
-        case NAV_V_LABEL_STREET:   tr = 0x26; tg = 0x2A; tb = 0x30; break;
-        default:                   tr = 0x18; tg = 0x1B; tb = 0x20; break;
-    }
+    /* 4. Label colour and halo from the active map style. */
+    const nav_style_palette_t *st = nav_style_palette();
+    const uint8_t kind = lbl->kind < 5 ? lbl->kind : 0;
+    const uint8_t tr = st->label_text[kind][0];
+    const uint8_t tg = st->label_text[kind][1];
+    const uint8_t tb = st->label_text[kind][2];
+    const uint8_t hr = st->label_halo[0];
+    const uint8_t hg = st->label_halo[1];
+    const uint8_t hb = st->label_halo[2];
 
     /* 5. Blit rotated + scaled (0.85x) with bilinear sampling onto dst. */
     const float scale = (lbl->kind == NAV_V_LABEL_STREET) ? 0.84f : 0.90f;
@@ -1266,7 +1267,7 @@ draw_label_rotated(uint16_t *dst, int w, int h, const nav_map_label_t *lbl)
                             s_lbl_halo[idx01] * iu * fv +
                             s_lbl_halo[idx11] * fu * fv) >> 16;
             if (ha <= 4) continue;
-            uint16_t px = blend_rgb565(row[sx], 255, 255, 255,
+            uint16_t px = blend_rgb565(row[sx], hr, hg, hb,
                                        (uint8_t)((ha * 230) >> 8));
             const int ta = (s_lbl_alpha[idx00] * iu * iv +
                             s_lbl_alpha[idx10] * fu * iv +
@@ -1293,8 +1294,9 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
 {
     if (out_wanted) *out_wanted = 0;
     if (!dst || w <= 0 || h <= 0) return 0;
+    const nav_style_palette_t *st = nav_style_palette();
     if (!s_view.valid) {
-        fill(dst, w, 0, 0, w, h, BG_COLOUR);
+        fill(dst, w, 0, 0, w, h, st->bg);
         labels_publish(NULL, 0);
         return 0;
     }
@@ -1353,5 +1355,6 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
     s_drawn_panned = drawn_panned;
     s_drawn_target_lat = drawn_target_lat;
     s_drawn_target_lon = drawn_target_lon;
+    s_drawn_style = nav_style_get();
     return have;
 }

@@ -145,7 +145,8 @@ if(CONFIG_NAV_ENABLE)
         "nav_tile_store.c"
         "nav_vector.c"
         "nav_map.c"
-        "nav_route.c")
+        "nav_route.c"
+        "nav_style.c")
 endif()
 
 idf_component_register(

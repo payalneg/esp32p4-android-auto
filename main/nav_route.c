@@ -7,15 +7,16 @@
 #include "esp_log.h"
 
 #include "nav_map.h"
+#include "nav_style.h"
 #include "nav_tiles.h"
 
 static const char *TAG = "nav_route";
 
-/* Blue with a white casing, like every map app — the casing is what makes the
- * line readable over both pale streets and dark parks. */
-#define ROUTE_COLOUR  0x1B1B   /* RGB565 blue */
-#define CASING_COLOUR 0xFFFF
-#define ROUTE_HALF    3        /* half width, pixels; casing adds one each side */
+/* The line's colours and casing width come from nav_style.c: classic blue on
+ * white, Neon Blue lime on a green glow, Roadster white-hot on a red glow. */
+#define ROUTE_HALF    3        /* half width, pixels */
+#define DASH_PX       16
+#define DASH_PERIOD   34       /* includes space for two round caps */
 
 static int32_t *s_pts;         /* lat/lon pairs, 1e7 fixed point */
 static int32_t *s_px;          /* screen pixels, recomputed per frame */
@@ -64,7 +65,7 @@ void nav_route_get_guide(nav_guide_t *out)
     if (out) *out = s_guide;
 }
 
-/* A square stamp, for the joins between spans. */
+/* Round dash caps and joins. */
 static inline void stamp(uint16_t *dst, int w, int h, int cx, int cy,
                          int half, uint16_t c)
 {
@@ -73,17 +74,18 @@ static inline void stamp(uint16_t *dst, int w, int h, int cx, int cy,
         uint16_t *row = dst + (size_t)yy * w;
         for (int xx = cx - half; xx <= cx + half; xx++) {
             if (xx < 0 || xx >= w) continue;
+            if ((xx-cx)*(xx-cx) + (yy-cy)*(yy-cy) > half*(half+1)) continue;
             row[xx] = c;
         }
     }
 }
 
-/* One span of the line: a bar swept along it, one bar per step across the
- * span's long axis, with a square at each end so the joins are not notched.
- * Stamping a full square at every step instead wrote each pixel seven times
- * over and cost 15-25 ms of the frame on a long route. */
+static void draw_dash(uint16_t *dst, int w, int h, int ax, int ay,
+                      int bx, int by, int half, uint16_t c);
+
 static void draw_span(uint16_t *dst, int w, int h,
-                      int x0, int y0, int x1, int y1, int half, uint16_t c)
+                      int x0, int y0, int x1, int y1, int half, uint16_t c,
+                      float length, float phase)
 {
     /* Clip to the screen first. A route holds whole straight stretches as one
      * segment, so an end can land tens of thousands of pixels away — stepping
@@ -107,9 +109,22 @@ static void draw_span(uint16_t *dst, int w, int h,
         if (pq[k][0] < 0.0f) { if (r > t1) return; if (r > t0) t0 = r; }
         else                 { if (r < t0) return; if (r < t1) t1 = r; }
     }
-    const int ax = x0 + (int)(t0 * fdx), ay = y0 + (int)(t0 * fdy);
-    const int bx = x0 + (int)(t1 * fdx), by = y0 + (int)(t1 * fdy);
+    /* Skip whole offscreen dashes without changing their phase. */
+    const float start = t0 * length, end = t1 * length;
+    const float inv = 1.0f / length;
+    const float first = start - fmodf(phase + start, DASH_PERIOD);
+    for (float d = first; d < end; d += DASH_PERIOD) {
+        const float a = fmaxf(d, start) * inv;
+        const float b = fminf(d + DASH_PX, end) * inv;
+        if (b <= a) continue;
+        draw_dash(dst, w, h, x0 + lroundf(a * fdx), y0 + lroundf(a * fdy),
+                  x0 + lroundf(b * fdx), y0 + lroundf(b * fdy), half, c);
+    }
+}
 
+static void draw_dash(uint16_t *dst, int w, int h, int ax, int ay,
+                      int bx, int by, int half, uint16_t c)
+{
     const int dx = abs(bx - ax), dy = abs(by - ay);
     const int steps = (dx > dy ? dx : dy);
     if (steps == 0) {
@@ -156,7 +171,13 @@ void nav_route_draw(uint16_t *dst, int w, int h)
                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         s_on = heap_caps_malloc(NAV_ROUTE_MAX_POINTS,
                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!s_px || !s_on) return;
+        if (!s_px || !s_on) {
+            heap_caps_free(s_px);
+            heap_caps_free(s_on);
+            s_px = NULL;
+            s_on = NULL;
+            return;
+        }
     }
 
     /* Which points are anywhere near the screen, in latitude and longitude —
@@ -198,18 +219,31 @@ void nav_route_draw(uint16_t *dst, int w, int h)
     if (!any) return;
 
     /* Casing first over the whole visible line, then the line itself, so the
-     * two never interleave at the joins. */
+     * two never interleave at the joins. The dark styles use a thicker
+     * coloured casing, which reads as the route's glow on the dark ground. */
+    const nav_style_palette_t *st = nav_style_palette();
+    const int casing_half = ROUTE_HALF + st->route_casing_extra;
     for (int pass = 0; pass < 2; pass++) {
-        const int half = pass == 0 ? ROUTE_HALF + 1 : ROUTE_HALF;
+        const int half = pass == 0 ? casing_half : ROUTE_HALF;
+        float phase = 0;
         for (size_t i = 0; i + 1 < s_count; i++) {
+            /* Measure before rotation and pixel rounding, including hidden
+             * segments, so the pattern stays anchored when panning. */
+            const int32_t *p = &s_pts[2 * i];
+            const float dx = (float)((int64_t)p[3] - p[1]) * proj.kx;
+            const float dy = (float)((int64_t)p[2] - p[0]) * proj.ky;
+            const float length = sqrtf(dx * dx + dy * dy);
+            if (length <= 0) continue;
+            const float offset = phase;
+            phase += length;
+            if (phase >= DASH_PERIOD) phase = fmodf(phase, DASH_PERIOD);
             if (!s_on[i] && !s_on[i + 1]) continue;
-            /* Road blue, cycleway green, footway orange, other purple. */
-            static const uint16_t colours[] = { ROUTE_COLOUR, 0x2D49, 0xFD20, 0xA2DC };
+            /* Road, cycleway, footway, other; palette carries the colours. */
             const uint8_t type = s_types[i];
-            const uint16_t c = pass == 0 ? CASING_COLOUR
-                : colours[type < 4 ? type : 0];
+            const uint16_t c = pass == 0 ? st->route_casing
+                : st->route_fill[type < 4 ? type : 0];
             draw_span(dst, w, h, px[i * 2], px[i * 2 + 1],
-                      px[(i + 1) * 2], px[(i + 1) * 2 + 1], half, c);
+                      px[(i + 1) * 2], px[(i + 1) * 2 + 1], half, c, length, offset);
         }
     }
 }

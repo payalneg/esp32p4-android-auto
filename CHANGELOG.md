@@ -9,6 +9,33 @@ changes.
 Entries below name the firmware version; the app version of the same release is
 the one recorded in the release commit.
 
+## Unreleased
+
+### Navigator map styles
+
+- The navigator gains a **STYLE** button that cycles three map looks, borrowed
+  from PopkaStudio's **PopkaMaps**: **Classic** (Organic Maps Light), **Neon**
+  (navy ground, glowing blue streets, lime route, cyan HUD accents) and
+  **Roadster** (black/red map, white-hot route in a red glow, sharp red-outlined
+  plates). The choice is saved in NVS (`nav/style`) and exposed to the console
+  as `navstyle [classic|neon|roadster]`.
+- Vector tiles are rasterized in the active palette; changing style drops the
+  cached vector slots so the microSD package refills them. PNG tiles sent by
+  the phone keep their ground (there is no source to re-decode), while route,
+  labels, rider marker, missing-tile background and the LVGL HUD switch at once.
+- Neon and Roadster use coloured route casings as a glow, dark-halo labels and
+  palette-matched HUD plates, digits and turn arrows.
+
+### Display voltage multiplier
+
+- Settings → Bike gains **Voltage multiplier** directly under the voltage
+  offset, adjusted in 0.01 steps (range 0.10–10.00, default 1.00). The
+  dashboard shows `real * multiplier - offset` (clamped at 0); 1.00 and 0
+  leave the voltage untouched, and the setting persists in NVS (`volt_mul`).
+- Tapping the voltage readout still reveals the real pack voltage for 10 s
+  whenever either the multiplier or the offset is masking it. Only the
+  displayed value is affected.
+
 ## 1.4.3 — 2026-12-18 (VESC Display Bridge 0.3.77)
 
 ### CAN bus scan and CAN debug screen

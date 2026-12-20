@@ -46,6 +46,7 @@
 #include "nav_map.h"
 #include "nav_screen.h"
 #include "nav_route.h"
+#include "nav_style.h"
 #include "nav_tiles.h"
 #include "nav_tile_store.h"
 #include "nav_vector.h"
@@ -677,6 +678,20 @@ static int cmd_blelinks(int argc, char **argv)
     return 0;
 }
 
+static int cmd_navstyle(int argc, char **argv)
+{
+    if (argc > 1) {
+        nav_style_t style;
+        if (!nav_style_parse(argv[1], &style)) {
+            emit("Usage: navstyle [classic|neon|roadster]\n");
+            return 1;
+        }
+        nav_screen_set_style(style);
+    }
+    emit("style=%s\n", nav_style_name(nav_screen_style()));
+    return 0;
+}
+
 static int cmd_navstat(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -753,6 +768,7 @@ static const debug_cmd_t s_cmds[] = {
     { "navwarp",    "Time a full-screen rotated copy, as a heading-up map would "
                     "need every frame [degrees] [block]", cmd_navwarp },
     { "navstat",    "Navigator frame stream: mode, frames, last frame size/time", cmd_navstat },
+    { "navstyle",   "Navigator map style: classic|neon|roadster (or 0..2)", cmd_navstyle },
     { "navvec",     "Rasterize one NVT1 tile from the card and time it <z> <x> <y>", cmd_navvec },
     { "navheading", "Navigator camera heading [auto|0..359]", cmd_navheading },
 #endif

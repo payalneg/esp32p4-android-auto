@@ -1,22 +1,13 @@
 #include "nav_vector.h"
+#include "nav_style.h"
 
 #include <math.h>
 #include <string.h>
 
-/* The tile's ground. Not the compositor's "no tile yet" slate: this is paper
- * with the parks, water and buildings printed on it. */
-#define COLOUR_RGB(r, g, b) \
-    ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
-
-/* Organic Maps Light (Day) inspired palette. */
-#define LAND        COLOUR_RGB(246, 245, 240)
-#define WATER       COLOUR_RGB(142, 198, 232)
-#define WATER_EDGE  COLOUR_RGB(110, 174, 214)
-#define GREEN       COLOUR_RGB(205, 231, 186)
-#define BUILDING    COLOUR_RGB(224, 217, 206)
-#define BUILD_EDGE  COLOUR_RGB(194, 184, 169)
-#define RAIL        COLOUR_RGB(115, 115, 115)
-#define TRAM        COLOUR_RGB(145, 145, 145)
+/* The tile's ground, areas and streets come from the active nav_style palette
+ * (nav_style.c): Organic Maps Light, PopkaMaps Neon Blue or Roadster. The
+ * palette is read once per rasterize pass and carried in draw_ctx_t so the
+ * per-feature path pays no atomic load. */
 
 typedef struct {
     const uint8_t *base;
@@ -398,29 +389,21 @@ fill_polygon(uint16_t *dst, const int32_t *pts, const feature_t *f, uint16_t c)
     }
 }
 
-/* Road classes, in the order nav_vector.h documents them. */
+/* Road geometry, in the order nav_vector.h documents the classes. The colours
+ * live in nav_style_palette_t (road_fill / road_casing). */
 typedef struct {
-    uint16_t fill;
-    uint16_t casing;
-    uint8_t  width;
-    bool     has_casing;
-} road_style_t;
+    uint8_t width;
+    bool    has_casing;
+} road_geom_t;
 
-static const road_style_t k_roads[7] = {
-    /* 0 motorway/trunk: Organic Maps warm orange-gold */
-    { COLOUR_RGB(247, 190, 102), COLOUR_RGB(198, 134, 52),  9, true  },
-    /* 1 primary: warm yellow-amber */
-    { COLOUR_RGB(252, 214, 134), COLOUR_RGB(204, 164, 88),  8, true  },
-    /* 2 secondary/tertiary: pale yellow */
-    { COLOUR_RGB(255, 242, 175), COLOUR_RGB(204, 190, 132), 6, true  },
-    /* 3 residential/unclassified: crisp white with grey casing */
-    { COLOUR_RGB(255, 255, 255), COLOUR_RGB(190, 188, 180), 4, true  },
-    /* 4 service/track: narrow white with subtle casing */
-    { COLOUR_RGB(255, 255, 255), COLOUR_RGB(206, 204, 196), 2, true  },
-    /* 5 footway/path: subtle warm grey */
-    { COLOUR_RGB(178, 172, 162), 0,                         1, false },
-    /* 6 cycleway: vivid Organic Maps cyan-blue/teal */
-    { COLOUR_RGB(48, 156, 224),  COLOUR_RGB(230, 244, 252), 3, true  },
+static const road_geom_t k_roads[7] = {
+    { 9, true  },   /* 0 motorway/trunk */
+    { 8, true  },   /* 1 primary */
+    { 6, true  },   /* 2 secondary/tertiary */
+    { 4, true  },   /* 3 residential/unclassified */
+    { 2, true  },   /* 4 service/track */
+    { 1, false },   /* 5 footway/path */
+    { 3, true  },   /* 6 cycleway */
 };
 
 static void add_label(const nvt_t *t, const feature_t *f, const int32_t *pts,
@@ -490,6 +473,7 @@ typedef struct {
     nav_vector_label_t *labels;
     uint8_t *nlabels;
     uint8_t max_labels;
+    const nav_style_palette_t *st;
 } draw_ctx_t;
 
 static bool draw_feature(const nvt_t *t, const layer_t *l, const feature_t *f,
@@ -497,6 +481,7 @@ static bool draw_feature(const nvt_t *t, const layer_t *l, const feature_t *f,
 {
     draw_ctx_t *ctx = vctx;
     uint16_t *dst = ctx->dst;
+    const nav_style_palette_t *st = ctx->st;
 
     if (l->id == NAV_V_LAYER_LABEL) {
         if (f->geom == 2 && pass == 0) {
@@ -507,17 +492,31 @@ static bool draw_feature(const nvt_t *t, const layer_t *l, const feature_t *f,
 
     if (l->id == NAV_V_LAYER_ROAD) {
         const int cls = f->cls < 7 ? f->cls : 5;
-        const road_style_t *s = &k_roads[cls];
+        /* Service/track and footway/path stay below the through-road network.
+         * Cycleways and the navigation overlay keep their own colours. */
+        if (cls == 4 || cls == 5) {
+            if (pass == 0) return true;
+            const bool footpath = cls == 5;
+            const uint16_t color = nav_style_minor_road(nav_style_palette(), footpath);
+            for (uint8_t ring = 0; ring < f->rings; ring++) {
+                draw_polyline(dst, pts, f->ring_start[ring],
+                              f->ring_start[ring + 1], footpath ? 1 : 2, color);
+            }
+            return true;
+        }
+        const road_geom_t *s = &k_roads[cls];
+        const uint16_t fill = st->road_fill[cls];
+        const uint16_t casing = st->road_casing[cls];
         if (pass == 0) {
             if (!s->has_casing) return true;
             for (uint8_t ring = 0; ring < f->rings; ring++) {
                 draw_polyline(dst, pts, f->ring_start[ring],
-                              f->ring_start[ring + 1], s->width + 2, s->casing);
+                              f->ring_start[ring + 1], s->width + 2, casing);
             }
         } else {
             for (uint8_t ring = 0; ring < f->rings; ring++) {
                 draw_polyline(dst, pts, f->ring_start[ring],
-                              f->ring_start[ring + 1], s->width, s->fill);
+                              f->ring_start[ring + 1], s->width, fill);
             }
         }
         return true;
@@ -525,10 +524,10 @@ static bool draw_feature(const nvt_t *t, const layer_t *l, const feature_t *f,
 
     if (l->id == NAV_V_LAYER_BUILDING) {
         if (f->geom == 1) {
-            fill_polygon(dst, pts, f, BUILDING);
+            fill_polygon(dst, pts, f, st->building);
             for (uint8_t ring = 0; ring < f->rings; ring++) {
                 draw_ring(dst, pts, f->ring_start[ring],
-                          f->ring_start[ring + 1], 1, BUILD_EDGE);
+                          f->ring_start[ring + 1], 1, st->building_edge);
             }
         }
         return true;
@@ -536,22 +535,22 @@ static bool draw_feature(const nvt_t *t, const layer_t *l, const feature_t *f,
 
     if (l->id == NAV_V_LAYER_WATER) {
         if (f->geom == 1) {
-            fill_polygon(dst, pts, f, WATER);
+            fill_polygon(dst, pts, f, st->water);
             for (uint8_t ring = 0; ring < f->rings; ring++) {
                 draw_ring(dst, pts, f->ring_start[ring],
-                          f->ring_start[ring + 1], 1, WATER_EDGE);
+                          f->ring_start[ring + 1], 1, st->water_edge);
             }
         } else if (f->geom == 0) {
             for (uint8_t ring = 0; ring < f->rings; ring++) {
                 draw_polyline(dst, pts, f->ring_start[ring],
-                              f->ring_start[ring + 1], 4, WATER);
+                              f->ring_start[ring + 1], 4, st->water);
             }
         }
         return true;
     }
 
     if (l->id == NAV_V_LAYER_GREEN) {
-        if (f->geom == 1) fill_polygon(dst, pts, f, GREEN);
+        if (f->geom == 1) fill_polygon(dst, pts, f, st->green);
         return true;
     }
 
@@ -560,7 +559,7 @@ static bool draw_feature(const nvt_t *t, const layer_t *l, const feature_t *f,
             const int w = f->cls == 0 ? 4 : 1;
             for (uint8_t ring = 0; ring < f->rings; ring++) {
                 draw_polyline(dst, pts, f->ring_start[ring],
-                              f->ring_start[ring + 1], w, WATER);
+                              f->ring_start[ring + 1], w, st->water);
             }
         }
         return true;
@@ -568,7 +567,7 @@ static bool draw_feature(const nvt_t *t, const layer_t *l, const feature_t *f,
 
     if (l->id == NAV_V_LAYER_RAIL) {
         if (f->geom == 0) {
-            const uint16_t c = f->cls == 0 ? RAIL : TRAM;
+            const uint16_t c = f->cls == 0 ? st->rail : st->tram;
             for (uint8_t ring = 0; ring < f->rings; ring++) {
                 draw_polyline(dst, pts, f->ring_start[ring],
                               f->ring_start[ring + 1], 1, c);
@@ -606,10 +605,11 @@ rasterize_o2(const uint8_t *data, size_t len, uint16_t *dst,
     nvt_t t;
     if (!nvt_begin(data, len, &t)) return -1;
 
+    const nav_style_palette_t *st = nav_style_palette();
     if (nlabels) *nlabels = 0;
-    for (int i = 0; i < NAV_VECTOR_PX * NAV_VECTOR_PX; i++) dst[i] = LAND;
+    for (int i = 0; i < NAV_VECTOR_PX * NAV_VECTOR_PX; i++) dst[i] = st->land;
 
-    draw_ctx_t ctx = { dst, labels, nlabels, max_labels };
+    draw_ctx_t ctx = { dst, labels, nlabels, max_labels, st };
     if (!draw_all(&t, &ctx)) return -1;
     return 0;
 }

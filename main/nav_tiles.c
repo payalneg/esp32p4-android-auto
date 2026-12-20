@@ -23,6 +23,10 @@ typedef struct {
     bool      used;
     uint32_t  age;        /* bumped on every touch; smallest is oldest */
     bool      on_sd;      /* the card holds the compressed original */
+    uint8_t   fmt;        /* NAV_TILE_FMT_* of what was rasterized here */
+    bool      restyle;
+    uint8_t  *nvt;
+    size_t    nvt_len;
     uint16_t *px;         /* RGB565, TILE_BYTES */
     uint8_t   nlabels;
     nav_vector_label_t labels[NAV_TILE_LABELS];
@@ -52,6 +56,13 @@ static SemaphoreHandle_t s_decode_lock;
 
 static nav_tiles_stats_t s_stats;
 static nav_tiles_evict_cb_t s_evict_cb;
+
+static void reset_slot(slot_t *s)
+{
+    heap_caps_free(s->nvt);
+    /* Keep the aligned pixel buffer for the next occupant. */
+    *s = (slot_t){ .px = s->px };
+}
 
 static slot_t *find(uint8_t z, uint32_t x, uint32_t y)
 {
@@ -125,9 +136,7 @@ static slot_t *claim(void)
         } else if (s_evict_cb) {
             s_evict_cb(oldest->z, oldest->x, oldest->y);
         }
-        oldest->used = false;
-        oldest->on_sd = false;
-        oldest->nlabels = 0;
+        reset_slot(oldest);
     }
     return oldest;
 }
@@ -219,7 +228,7 @@ static bool put_common(uint8_t z, uint32_t x, uint32_t y,
 
     const int64_t t0 = esp_timer_get_time();
     bool ok;
-    s->nlabels = 0;
+    if (s->used) reset_slot(s);
     if (fmt == NAV_TILE_FMT_PNG) {
         ok = decode_png(data, len, s->px);
         s_stats.last_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
@@ -251,6 +260,7 @@ static bool put_common(uint8_t z, uint32_t x, uint32_t y,
     s->z = z;
     s->x = x;
     s->y = y;
+    s->fmt = fmt;
     s->used = true;
     s->age = ++s_tick;
     /* Keep the compressed original on the card, if there is one. This is what
@@ -258,6 +268,15 @@ static bool put_common(uint8_t z, uint32_t x, uint32_t y,
      * once in its life instead of once per time the ground comes round. */
     s->on_sd = from_sd ||
                nav_tile_store_save(z, x, y, fmt, data, len);
+    /* Both the BLE staging buffer and SD read buffer are transient. */
+    if (fmt == NAV_TILE_FMT_VECTOR &&
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= NAV_TILE_PSRAM_RESERVE + len) {
+        s->nvt = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s->nvt) {
+            memcpy(s->nvt, data, len);
+            s->nvt_len = len;
+        }
+    }
     s_stats.decoded++;
     s_stats.stored = 0;
     for (int i = 0; i < NAV_TILE_SLOTS; i++) if (s_slots[i].used) s_stats.stored++;
@@ -289,6 +308,17 @@ const uint16_t *nav_tiles_get(uint8_t z, uint32_t x, uint32_t y)
 {
     slot_t *s = find(z, x, y);
     if (!s) return NULL;
+    /* Only pay for tiles sampled by this frame, including fallback zooms. */
+    if (s->restyle) {
+        if (!nav_vector_rasterize(s->nvt, s->nvt_len, s->px, s->labels,
+                                  &s->nlabels, NAV_TILE_LABELS)) {
+            if (!s->on_sd && s_evict_cb) s_evict_cb(z, x, y);
+            reset_slot(s);
+            s_stats.stored--;
+            return NULL;
+        }
+        s->restyle = false;
+    }
     s->age = ++s_tick;
     return s->px;
 }
@@ -312,11 +342,28 @@ uint8_t nav_tiles_get_labels(uint8_t z, uint32_t x, uint32_t y,
 void nav_tiles_clear(void)
 {
     for (int i = 0; i < NAV_TILE_SLOTS; i++) {
-        s_slots[i].used = false;
-        s_slots[i].on_sd = false;
-        s_slots[i].nlabels = 0;
+        reset_slot(&s_slots[i]);
     }
     s_stats.stored = 0;
+}
+
+void nav_tiles_restyle(void)
+{
+    int stored = 0;
+    for (int i = 0; i < NAV_TILE_SLOTS; i++) {
+        slot_t *s = &s_slots[i];
+        if (s->used && s->fmt == NAV_TILE_FMT_VECTOR) {
+            if (s->nvt) {
+                s->restyle = true;
+            } else {
+                /* Low PSRAM: let SD prefetch or the phone refill this slot. */
+                if (!s->on_sd && s_evict_cb) s_evict_cb(s->z, s->x, s->y);
+                reset_slot(s);
+            }
+        }
+        if (s->used) stored++;
+    }
+    s_stats.stored = (uint16_t)stored;
 }
 
 void nav_tiles_set_detail_zoom(uint8_t z)

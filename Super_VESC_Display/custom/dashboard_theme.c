@@ -10,6 +10,8 @@
 
 #include "dashboard_theme.h"
 
+#include <math.h>
+
 #include "gui_guider.h"   /* guider_ui — the active-theme screen slot */
 #include "custom.h"       /* the public update_*() prototypes we implement */
 #include "settings_wrapper.h" /* the saved brightness-gesture setting */
@@ -208,11 +210,14 @@ void update_current(float a)
 }
 
 /* ---- hidden battery voltage -------------------------------------------- *
- * Settings → Bike → "Voltage offset (V)" makes the dashboard draw the pack
- * voltage minus that many volts (a 65 V pack reading 45 V = 20). 0 turns the
- * whole thing off. Tapping the voltage readout on any dashboard reveals the
- * true value for 10 s, then the offset comes back — the one way to ask the
- * device what the battery is really doing without going into Settings.
+ * Settings → Bike → "Voltage offset (V)" and "Voltage multiplier" shape the
+ * pack voltage drawn on the dashboard:
+ *     shown = max(real * multiplier - offset, 0)
+ * (a 65 V pack shown as 45 V = offset 20, multiplier 1.00; a 0.70 multiplier
+ * scales proportionally). Multiplier 1.00 and offset 0 turn the mask off.
+ * Tapping the voltage readout on any dashboard reveals the true value for
+ * 10 s, then the mask comes back — the one way to ask the device what the
+ * battery is really doing without going into Settings.
  *
  * The masked value is produced here, in the dispatcher, so every theme and
  * every future theme gets it for free, and the theme's own power figure keeps
@@ -232,18 +237,26 @@ static bool voltage_reveal_active(void)
            (int32_t)(s_voltage_reveal_until - lv_tick_get()) > 0;
 }
 
+static bool voltage_masked(void)
+{
+    float mult = settings_wrapper_get_voltage_multiplier();
+    float off  = settings_wrapper_get_voltage_offset();
+    return fabsf(mult - 1.0f) > 1e-4f || off > 0.0f;
+}
+
 /* Push the value the dashboard should show right now: the real one while a
- * reveal is running (or when the feature is off), real-minus-offset otherwise. */
+ * reveal is running (or when both controls are neutral), scaled-minus-offset
+ * otherwise. */
 static void voltage_push(void)
 {
     const dashboard_theme_ops_t *o = active_ops();
     if (!o || !o->battery_voltage) return;
 
-    float v   = s_last_voltage_v;
-    float off = settings_wrapper_get_voltage_offset();
-    if (off > 0.0f && !voltage_reveal_active()) {
-        v -= off;
-        if (v < 0.0f) v = 0.0f;       /* offset larger than the pack: show 0 */
+    float v = s_last_voltage_v;
+    if (voltage_masked() && !voltage_reveal_active()) {
+        v = v * settings_wrapper_get_voltage_multiplier() -
+            settings_wrapper_get_voltage_offset();
+        if (v < 0.0f) v = 0.0f;       /* masking larger than the pack: show 0 */
     }
     o->battery_voltage(v);
 }
@@ -261,7 +274,7 @@ static void voltage_reveal_timer_cb(lv_timer_t *t)
 
 void dashboard_voltage_reveal(void)
 {
-    if (settings_wrapper_get_voltage_offset() <= 0.0f) return;
+    if (!voltage_masked()) return;
 
     s_voltage_revealed    = true;
     s_voltage_reveal_until = lv_tick_get() + DASHBOARD_VOLTAGE_REVEAL_MS;
