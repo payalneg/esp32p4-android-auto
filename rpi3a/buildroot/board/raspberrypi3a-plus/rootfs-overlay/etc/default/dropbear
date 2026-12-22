@@ -1,0 +1,1 @@
+DROPBEAR_ARGS="-s -j -k -p 192.168.7.2:22"

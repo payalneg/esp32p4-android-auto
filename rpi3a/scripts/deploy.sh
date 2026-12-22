@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+RPI_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+APP_DIR="$RPI_DIR/app"
+INIT_SCRIPT="$RPI_DIR/buildroot/board/raspberrypi3a-plus/rootfs-overlay/etc/init.d/S90vesc-display"
+
+PI_HOST="${PI_HOST:-root@192.168.7.2}"
+PI_KEY="${PI_KEY:-$HOME/.ssh/pi3a_debug_ed25519}"
+PI_KNOWN_HOSTS="${PI_KNOWN_HOSTS:-$HOME/.ssh/pi3a_debug_known_hosts}"
+
+# Resolve built binary
+if [ -n "${VESC_DISPLAY_BIN:-}" ]; then
+    BIN="$VESC_DISPLAY_BIN"
+elif [ -f "$HOME/pi-vesc-display-build/bin/vesc-display" ]; then
+    BIN="$HOME/pi-vesc-display-build/bin/vesc-display"
+else
+    BIN="$APP_DIR/build/bin/vesc-display"
+fi
+
+if [ ! -f "$BIN" ]; then
+    echo "Binary not found at $BIN — building first..."
+    bash "$SCRIPT_DIR/build.sh"
+fi
+
+# Resolve FT5406 touchscreen overlay
+DTBO=""
+for cand in \
+    "$HOME/buildroot/output/build/linux-custom/arch/arm/boot/dts/overlays/rpi-ft5406.dtbo" \
+    "/mnt/d/work/rpi-3a-plus/handoff/artifacts/rpi-ft5406.dtbo"; do
+    if [ -f "$cand" ]; then
+        DTBO="$cand"
+        break
+    fi
+done
+
+pi() {
+    ssh -i "$PI_KEY" \
+        -o IdentitiesOnly=yes \
+        -o StrictHostKeyChecking=yes \
+        -o UserKnownHostsFile="$PI_KNOWN_HOSTS" \
+        "$PI_HOST" "$@"
+}
+
+echo "Deploying vesc-display to $PI_HOST..."
+
+# Stop previous demo / service if running
+pi 'killall pi-panel 2>/dev/null || true; [ -x /etc/init.d/S90vesc-display ] && /etc/init.d/S90vesc-display stop || killall vesc-display 2>/dev/null || true'
+
+# Install binary to /usr/bin/vesc-display
+pi 'cat > /usr/bin/vesc-display.new && chmod 0755 /usr/bin/vesc-display.new && mv /usr/bin/vesc-display.new /usr/bin/vesc-display' < "$BIN"
+
+# Install touchscreen overlay to /lib/firmware/overlays/rpi-ft5406.dtbo
+if [ -n "$DTBO" ]; then
+    pi 'mkdir -p /lib/firmware/overlays && cat > /lib/firmware/overlays/rpi-ft5406.dtbo' < "$DTBO"
+fi
+
+# Install auto-start init script to /etc/init.d/S90vesc-display
+pi 'cat > /etc/init.d/S90vesc-display && chmod 0755 /etc/init.d/S90vesc-display' < "$INIT_SCRIPT"
+
+# Start service
+pi '/etc/init.d/S90vesc-display start'
+sleep 2
+pi '/etc/init.d/S90vesc-display status; tail -n 20 /var/log/vesc-display.log 2>/dev/null || true'

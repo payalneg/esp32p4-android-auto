@@ -1,0 +1,115 @@
+# Super VESC Display — Raspberry Pi 3 Model A+ (AArch64 Linux fbdev + evdev)
+#
+# Cross-compile using Buildroot's Bootlin AArch64 glibc toolchain:
+#   export PATH="$HOME/buildroot/output/host/bin:$PATH"
+#   make -j$(nproc)
+
+APP_DIR     := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+REPO_ROOT   := $(abspath $(APP_DIR)/../..)
+PRJ_DIR     := $(REPO_ROOT)/Super_VESC_Display
+LVGL_DIR    := $(PRJ_DIR)
+LVGL_DIR_NAME := lvgl
+SIM_BACKEND := $(PRJ_DIR)/lvgl-simulator/sim_backend
+
+CROSS_COMPILE ?= aarch64-linux-
+CC      := $(CROSS_COMPILE)gcc
+AR      := $(CROSS_COMPILE)ar
+STRIP   := $(CROSS_COMPILE)strip
+
+BUILD_DIR   ?= $(APP_DIR)/build
+OBJ_DIR     := $(BUILD_DIR)/obj
+GEN_OBJ_DIR := $(OBJ_DIR)/generated
+BIN_DIR     := $(BUILD_DIR)/bin
+TARGET      := $(BIN_DIR)/vesc-display
+
+CFLAGS := -O2 -Wall -Wno-unused-function -Wno-unused-variable -Wno-deprecated-declarations
+CFLAGS += -march=armv8-a+crc -mtune=cortex-a53
+CFLAGS += -MMD -MP
+CFLAGS += -DLV_CONF_INCLUDE_SIMPLE=1
+CFLAGS += -DLV_SIMSHIM=1
+CFLAGS += -DSVD_WIDE_UI=1
+CFLAGS += -DENABLE_WALL_CLOCK=0
+CFLAGS += -Dg_kb_top_layer=reference
+CFLAGS += -DRPI3A_PORT=1
+
+# App dir first so our lv_conf.h (32bpp, 1MB heap, custom monotonic tick) wins.
+CFLAGS += -I$(APP_DIR)
+CFLAGS += -I$(PRJ_DIR)
+CFLAGS += -I$(PRJ_DIR)/$(LVGL_DIR_NAME)
+CFLAGS += -I$(PRJ_DIR)/$(LVGL_DIR_NAME)/src
+CFLAGS += -I$(SIM_BACKEND)/shim
+CFLAGS += -I$(SIM_BACKEND)
+CFLAGS += -I$(REPO_ROOT)/main
+CFLAGS += -I$(REPO_ROOT)/components/vesc_can/include
+CFLAGS += -I$(REPO_ROOT)/components/vesc_config/include
+CFLAGS += -I$(REPO_ROOT)/components/vesc_config
+CFLAGS += -I$(REPO_ROOT)/components/vesc_ui/include
+CFLAGS += -I$(REPO_ROOT)/components/dev_settings/include
+CFLAGS += $(EXTRA_CFLAGS)
+
+LDFLAGS := -lm -lpthread
+
+# LVGL 8.3.10 core
+include $(LVGL_DIR)/$(LVGL_DIR_NAME)/lvgl.mk
+
+# Generated GUI Guider screens, fonts, images
+include $(PRJ_DIR)/generated/generated.mk
+
+# Custom Super VESC Display screens & themes
+include $(PRJ_DIR)/custom/custom.mk
+
+# Firmware-shared backend & device screens (compiled via sim_backend shims)
+VC_DIR       := $(REPO_ROOT)/components/vesc_config
+VESC_CAN_DIR := $(REPO_ROOT)/components/vesc_can
+
+CSRCS += sim_backend.c
+CSRCS += vesc_config_runtime.c vesc_config_serdes.c
+CSRCS += $(notdir $(wildcard $(VC_DIR)/generated/*.c))
+CSRCS += buffer.c crc.c
+CSRCS += files_screen.c
+
+# RPi 3A+ HAL & entry point
+CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c
+
+# Auto-generated dashboard theme registrar
+THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c
+GENTHEME_TOOL := $(REPO_ROOT)/scripts/gen_dashboard_themes.py
+CSRCS += dashboard_themes_auto.c
+
+VPATH := $(VPATH):$(APP_DIR):$(BUILD_DIR):$(SIM_BACKEND):$(VC_DIR):$(VC_DIR)/generated:$(VESC_CAN_DIR):$(REPO_ROOT)/main
+
+COBJS    := $(addprefix $(OBJ_DIR)/,$(patsubst %.c,%.o,$(notdir $(CSRCS))))
+GEN_OBJS := $(addprefix $(GEN_OBJ_DIR)/,$(patsubst %.c,%.o,$(GEN_CSRCS)))
+DEPS     := $(COBJS:.o=.d) $(GEN_OBJS:.o=.d)
+
+.PHONY: all clean
+
+all: $(TARGET)
+
+$(THEMES_AUTO): $(PRJ_DIR)/generated/gui_guider.h $(GENTHEME_TOOL)
+	@mkdir -p $(dir $@)
+	@python3 $(GENTHEME_TOOL) --header $< --out $@
+
+$(OBJ_DIR)/dashboard_themes_auto.o: $(THEMES_AUTO)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(GEN_OBJ_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TARGET): $(COBJS) $(GEN_OBJS)
+	@mkdir -p $(dir $@)
+	$(AR) -csr $(GEN_OBJ_DIR)/libgenerated.a $(GEN_OBJS)
+	$(CC) -o $@ $(COBJS) $(GEN_OBJ_DIR)/libgenerated.a $(LDFLAGS)
+	$(STRIP) --strip-unneeded $@
+	@ls -lh $@
+
+clean:
+	rm -rf $(BUILD_DIR)
+
+-include $(DEPS)
