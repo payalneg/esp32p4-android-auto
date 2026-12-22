@@ -45,8 +45,8 @@ pi() {
 
 echo "Deploying vesc-display to $PI_HOST..."
 
-# Stop previous demo / service if running
-pi 'killall pi-panel 2>/dev/null || true; [ -x /etc/init.d/S90vesc-display ] && /etc/init.d/S90vesc-display stop || killall vesc-display 2>/dev/null || true'
+# Stop previous demo / service / legacy ble-adv helper if running
+pi 'killall pi-panel rpi-ble-adv.sh 2>/dev/null || true; [ -x /etc/init.d/S90vesc-display ] && /etc/init.d/S90vesc-display stop || killall vesc-display 2>/dev/null || true'
 
 # Install binary to /usr/bin/vesc-display
 pi 'cat > /usr/bin/vesc-display.new && chmod 0755 /usr/bin/vesc-display.new && mv /usr/bin/vesc-display.new /usr/bin/vesc-display' < "$BIN"

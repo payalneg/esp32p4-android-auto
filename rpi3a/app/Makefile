@@ -54,6 +54,7 @@ LDFLAGS := -lm -lpthread
 SYSROOT := $(shell $(CC) -print-sysroot 2>/dev/null)
 HAVE_MBEDTLS := $(shell [ -f "$(SYSROOT)/usr/include/mbedtls/ssl.h" ] && echo 1 || echo 0)
 HAVE_FFMPEG  := $(shell [ -f "$(SYSROOT)/usr/include/libavcodec/avcodec.h" ] && echo 1 || echo 0)
+HAVE_DBUS    := $(shell [ -f "$(SYSROOT)/usr/include/dbus-1.0/dbus/dbus.h" ] && echo 1 || echo 0)
 
 ifeq ($(HAVE_MBEDTLS),1)
 CFLAGS  += -DRPI_HAVE_MBEDTLS=1
@@ -63,6 +64,11 @@ endif
 ifeq ($(HAVE_FFMPEG),1)
 CFLAGS  += -DRPI_HAVE_FFMPEG=1
 LDFLAGS += -lavcodec -lavutil
+endif
+
+ifeq ($(HAVE_DBUS),1)
+CFLAGS  += -DRPI_HAVE_DBUS=1 -I$(SYSROOT)/usr/include/dbus-1.0 -I$(SYSROOT)/usr/lib/dbus-1.0/include
+LDFLAGS += -ldbus-1
 endif
 
 # LVGL 8.3.10 core
@@ -89,8 +95,8 @@ ifeq ($(HAVE_MBEDTLS),1)
 CSRCS += aa_tls.c aa_handshake.c aa_service.c
 endif
 
-# RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP/BT servers
-CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_server.c rpi_aa_bt.c rpi_h264_pipe.c rpi_touch_bridge.c
+# RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP/BT/BLE servers
+CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_server.c rpi_aa_bt.c rpi_ble_gatt.c rpi_h264_pipe.c rpi_touch_bridge.c
 
 # Auto-generated dashboard theme registrar
 THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c

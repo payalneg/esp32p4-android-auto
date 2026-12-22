@@ -15,6 +15,7 @@
 #include "aa_stub.h"
 #include "rpi_aa_bt.h"
 #include "rpi_aa_server.h"
+#include "rpi_ble_gatt.h"
 #include "rpi_evdev.h"
 #include "rpi_fbdev.h"
 #include "rpi_settings.h"
@@ -89,11 +90,12 @@ int main(int argc, char **argv)
         dashboard_theme_set(saved_theme);
     }
 
-    /* Start persistent settings autosave, VESC USB/SocketCAN telemetry, AA TCP :5288 & BT RFCOMM */
+    /* Start persistent settings autosave, VESC USB/SocketCAN telemetry, AA TCP :5288, BT RFCOMM & BLE GATT */
     rpi_settings_start_autosave();
     rpi_vesc_start();
     rpi_aa_server_start();
     rpi_aa_bt_start();
+    rpi_ble_gatt_start();
 
     fprintf(stderr, "vesc-display (RPi 3A+): UI initialized (%d themes, active=%u)\n",
             dashboard_theme_count(), saved_theme);
@@ -106,6 +108,7 @@ int main(int argc, char **argv)
     }
 
     fprintf(stderr, "vesc-display (RPi 3A+): shutting down\n");
+    rpi_ble_gatt_stop();
     rpi_aa_bt_stop();
     rpi_aa_server_stop();
     rpi_vesc_stop();
