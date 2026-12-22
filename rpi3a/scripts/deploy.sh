@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RPI_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_DIR="$RPI_DIR/app"
 INIT_SCRIPT="$RPI_DIR/buildroot/board/raspberrypi3a-plus/rootfs-overlay/etc/init.d/S90vesc-display"
+WIRELESS_INIT="$RPI_DIR/buildroot/board/raspberrypi3a-plus/rootfs-overlay/etc/init.d/S85rpi-wireless"
 
 PI_HOST="${PI_HOST:-root@192.168.7.2}"
 PI_KEY="${PI_KEY:-$HOME/.ssh/pi3a_debug_ed25519}"
@@ -45,8 +46,8 @@ pi() {
 
 echo "Deploying vesc-display to $PI_HOST..."
 
-# Stop previous demo / service / legacy ble-adv helper if running
-pi 'killall pi-panel rpi-ble-adv.sh 2>/dev/null || true; [ -x /etc/init.d/S90vesc-display ] && /etc/init.d/S90vesc-display stop || killall vesc-display 2>/dev/null || true'
+# Stop previous demo / service / legacy ble-adv helper / leftover bluetoothctl if running
+pi 'killall pi-panel rpi-ble-adv.sh 2>/dev/null || true; killall -9 bluetoothctl 2>/dev/null || true; [ -x /etc/init.d/S90vesc-display ] && /etc/init.d/S90vesc-display stop || killall vesc-display 2>/dev/null || true'
 
 # Install binary to /usr/bin/vesc-display
 pi 'cat > /usr/bin/vesc-display.new && chmod 0755 /usr/bin/vesc-display.new && mv /usr/bin/vesc-display.new /usr/bin/vesc-display' < "$BIN"
@@ -75,7 +76,8 @@ if [ -n "$DTBO" ]; then
     pi 'mkdir -p /lib/firmware/overlays && cat > /lib/firmware/overlays/rpi-ft5406.dtbo' < "$DTBO"
 fi
 
-# Install auto-start init script to /etc/init.d/S90vesc-display
+# Install auto-start init scripts
+pi 'cat > /etc/init.d/S85rpi-wireless && chmod 0755 /etc/init.d/S85rpi-wireless' < "$WIRELESS_INIT"
 pi 'cat > /etc/init.d/S90vesc-display && chmod 0755 /etc/init.d/S90vesc-display' < "$INIT_SCRIPT"
 
 # Disable tty1 getty on live Pi so login prompt never draws over /dev/fb0 LVGL UI
