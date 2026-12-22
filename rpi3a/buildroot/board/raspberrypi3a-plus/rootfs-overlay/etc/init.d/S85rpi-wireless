@@ -65,6 +65,9 @@ case "$1" in
                 bluetoothctl pairable on >/dev/null 2>&1 || true
                 bluetoothctl discoverable-timeout 0 >/dev/null 2>&1 || true
                 bluetoothctl discoverable on >/dev/null 2>&1 || true
+                if [ -x /usr/bin/rpi-ble-adv.sh ]; then
+                    nohup /usr/bin/rpi-ble-adv.sh </dev/null >/var/log/ble-adv.log 2>&1 &
+                fi
             ) &
         fi
         echo "OK"

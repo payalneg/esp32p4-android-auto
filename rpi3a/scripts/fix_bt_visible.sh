@@ -40,5 +40,11 @@ bluetoothctl power on || true
 bluetoothctl discoverable-timeout 0 || true
 bluetoothctl discoverable on || true
 bluetoothctl pairable on || true
+# Start persistent BLE peripheral advertisement so BLE scanners see SuperVESC-AA
+pkill -f "bluetoothctl.*advertise" 2>/dev/null || true
+nohup sh -c "(printf 'menu advertise\nname SuperVESC-AA\ndiscoverable on\nback\nadvertise peripheral\n'; while true; do sleep 3600; done) | bluetoothctl" </dev/null >/var/log/ble-adv.log 2>&1 &
+sleep 2
+echo "=== BLE ADV LOG ==="
+cat /var/log/ble-adv.log 2>&1 || true
 echo "=== BLUETOOTH SHOW ==="
 bluetoothctl show || true'
