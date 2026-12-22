@@ -17,10 +17,12 @@ if [ -f "${TARGET_DIR}/root/.ssh/authorized_keys" ]; then
     chmod 0600 "${TARGET_DIR}/root/.ssh/authorized_keys"
 fi
 
-# Ensure init script is executable.
-if [ -f "${TARGET_DIR}/etc/init.d/S90vesc-display" ]; then
-    chmod 0755 "${TARGET_DIR}/etc/init.d/S90vesc-display"
-fi
+# Ensure init scripts are executable.
+for s in S85rpi-wireless S90vesc-display; do
+    if [ -f "${TARGET_DIR}/etc/init.d/${s}" ]; then
+        chmod 0755 "${TARGET_DIR}/etc/init.d/${s}"
+    fi
+done
 
 # Ensure persistent app storage directory exists
 mkdir -p "${TARGET_DIR}/vescfs"

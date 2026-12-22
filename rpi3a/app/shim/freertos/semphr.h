@@ -61,3 +61,7 @@ static inline void vSemaphoreDelete(SemaphoreHandle_t sem)
     pthread_mutex_destroy(sem);
     free(sem);
 }
+
+#define xSemaphoreCreateRecursiveMutex()       xSemaphoreCreateMutex()
+#define xSemaphoreTakeRecursive(sem, ticks)    xSemaphoreTake((sem), (ticks))
+#define xSemaphoreGiveRecursive(sem)           xSemaphoreGive((sem))

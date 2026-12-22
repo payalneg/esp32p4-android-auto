@@ -1,6 +1,10 @@
 #include "aa_stub.h"
 #include "rpi_aa_server.h"
+#include "rpi_fbdev.h"
+#include "touch_input.h"
 #include "lvgl/lvgl.h"
+
+extern touch_mode_t rpi_touch_get_mode(void);
 
 #include <stdio.h>
 
@@ -95,5 +99,20 @@ bool aa_stub_is_visible(void)
 
 void aa_stub_toggle(void)
 {
+    if (rpi_aa_server_is_connected()) {
+        /* Live AA session: 3-finger tap toggles between AA video and VESC dashboard */
+        if (rpi_touch_get_mode() == TOUCH_MODE_AA) {
+            touch_input_set_mode(TOUCH_MODE_LVGL);
+            rpi_fbdev_set_video_active(false);
+            lv_obj_invalidate(lv_scr_act());
+            fprintf(stderr, "aa_stub: switched to VESC dashboard\n");
+        } else {
+            aa_stub_show(false);
+            rpi_fbdev_set_video_active(true);
+            touch_input_set_mode(TOUCH_MODE_AA);
+            fprintf(stderr, "aa_stub: switched to live Android Auto video\n");
+        }
+        return;
+    }
     aa_stub_show(!aa_stub_is_visible());
 }

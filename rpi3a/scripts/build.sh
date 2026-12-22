@@ -30,10 +30,14 @@ if [ -z "${BUILD_DIR:-}" ] && [[ "$APP_DIR" == /mnt/* ]] && command -v rsync >/d
     rsync -a "$REPO_ROOT/main/files_screen.c" "$REPO_ROOT/main/files_screen.h" \
         "$REPO_ROOT/main/aa_frame.c" "$REPO_ROOT/main/aa_frame.h" \
         "$REPO_ROOT/main/aa_proto.c" "$REPO_ROOT/main/aa_proto.h" \
-        "$REPO_ROOT/main/display_video.h" \
+        "$REPO_ROOT/main/aa_tls.c" "$REPO_ROOT/main/aa_tls.h" "$REPO_ROOT/main/aa_certs.h" \
+        "$REPO_ROOT/main/aa_handshake.c" "$REPO_ROOT/main/aa_handshake.h" \
+        "$REPO_ROOT/main/aa_service.c" "$REPO_ROOT/main/aa_service.h" \
+        "$REPO_ROOT/main/config.h" "$REPO_ROOT/main/display_video.h" \
+        "$REPO_ROOT/main/h264_pipe.h" "$REPO_ROOT/main/touch_input.h" "$REPO_ROOT/main/mic_capture.h" \
         "$REPO_ROOT/main/ble_"*.h "$REPO_ROOT/main/vesc_"*.h "$REPO_ROOT/main/bms_battery.h" \
         "$REPO_ROOT/main/pas.h" "$REPO_ROOT/main/speed_sensor.h" "$REPO_ROOT/main/app_fs.h" \
-        "$REPO_ROOT/main/ui_mode.h" "$REPO_ROOT/main/aa_service.h" \
+        "$REPO_ROOT/main/ui_mode.h" \
         "$STAGE/main/" 2>/dev/null || true
     rsync -a "$REPO_ROOT/scripts/gen_dashboard_themes.py" "$STAGE/scripts/"
     rsync -a --delete --exclude 'build/' "$REPO_ROOT/rpi3a/app/" "$STAGE/rpi3a/app/"

@@ -1,5 +1,9 @@
 #include "rpi_evdev.h"
 #include "rpi_tick.h"
+#include "touch_input.h"
+
+extern touch_mode_t rpi_touch_get_mode(void);
+extern void rpi_touch_forward_to_aa(uint16_t x, uint16_t y, bool pressed);
 
 #include <dirent.h>
 #include <errno.h>
@@ -269,6 +273,14 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                 }
             }
         }
+    }
+
+    if (rpi_touch_get_mode() == TOUCH_MODE_AA) {
+        rpi_touch_forward_to_aa((uint16_t)s_x, (uint16_t)s_y, s_pressed);
+        data->point.x = (lv_coord_t)s_x;
+        data->point.y = (lv_coord_t)s_y;
+        data->state   = LV_INDEV_STATE_RELEASED;
+        return;
     }
 
     data->point.x = (lv_coord_t)s_x;

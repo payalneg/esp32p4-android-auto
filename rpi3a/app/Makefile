@@ -50,6 +50,21 @@ CFLAGS += $(EXTRA_CFLAGS)
 
 LDFLAGS := -lm -lpthread
 
+# Auto-detect mbedTLS and FFmpeg in Buildroot staging sysroot for full Android Auto support.
+SYSROOT := $(shell $(CC) -print-sysroot 2>/dev/null)
+HAVE_MBEDTLS := $(shell [ -f "$(SYSROOT)/usr/include/mbedtls/ssl.h" ] && echo 1 || echo 0)
+HAVE_FFMPEG  := $(shell [ -f "$(SYSROOT)/usr/include/libavcodec/avcodec.h" ] && echo 1 || echo 0)
+
+ifeq ($(HAVE_MBEDTLS),1)
+CFLAGS  += -DRPI_HAVE_MBEDTLS=1
+LDFLAGS += -lmbedtls -lmbedx509 -lmbedcrypto
+endif
+
+ifeq ($(HAVE_FFMPEG),1)
+CFLAGS  += -DRPI_HAVE_FFMPEG=1
+LDFLAGS += -lavcodec -lavutil
+endif
+
 # LVGL 8.3.10 core
 include $(LVGL_DIR)/$(LVGL_DIR_NAME)/lvgl.mk
 
@@ -70,8 +85,12 @@ CSRCS += buffer.c crc.c
 CSRCS += files_screen.c
 CSRCS += aa_frame.c aa_proto.c
 
+ifeq ($(HAVE_MBEDTLS),1)
+CSRCS += aa_tls.c aa_handshake.c aa_service.c
+endif
+
 # RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP server
-CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_server.c
+CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_server.c rpi_h264_pipe.c rpi_touch_bridge.c
 
 # Auto-generated dashboard theme registrar
 THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c

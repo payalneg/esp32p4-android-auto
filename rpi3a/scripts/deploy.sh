@@ -51,6 +51,25 @@ pi 'killall pi-panel 2>/dev/null || true; [ -x /etc/init.d/S90vesc-display ] && 
 # Install binary to /usr/bin/vesc-display
 pi 'cat > /usr/bin/vesc-display.new && chmod 0755 /usr/bin/vesc-display.new && mv /usr/bin/vesc-display.new /usr/bin/vesc-display' < "$BIN"
 
+# Sync stripped mbedTLS & FFmpeg shared libraries if present in Buildroot target/staging
+BR_TARGET_LIB="$HOME/buildroot/output/target/usr/lib"
+STRIP_BIN="$HOME/buildroot/output/host/bin/aarch64-linux-strip"
+if [ -d "$BR_TARGET_LIB" ]; then
+    LIBS=$(cd "$BR_TARGET_LIB" && ls libmbed*.so* libeverest.so* libp256m.so* libavcodec.so* libavutil.so* libswresample.so* libz.so* 2>/dev/null || true)
+    if [ -n "$LIBS" ]; then
+        echo "Syncing stripped mbedTLS/FFmpeg runtime libraries to Pi /usr/lib..."
+        TMP_LIB=$(mktemp -d)
+        trap 'rm -rf "$TMP_LIB"' EXIT
+        (cd "$BR_TARGET_LIB" && cp -a $LIBS "$TMP_LIB/")
+        if [ -x "$STRIP_BIN" ]; then
+            find "$TMP_LIB" -type f -name '*.so*' -exec "$STRIP_BIN" --strip-unneeded {} +
+        fi
+        (cd "$TMP_LIB" && tar cf - .) | pi 'tar xf - -C /usr/lib'
+        rm -rf "$TMP_LIB"
+        trap - EXIT
+    fi
+fi
+
 # Install touchscreen overlay to /lib/firmware/overlays/rpi-ft5406.dtbo
 if [ -n "$DTBO" ]; then
     pi 'mkdir -p /lib/firmware/overlays && cat > /lib/firmware/overlays/rpi-ft5406.dtbo' < "$DTBO"
