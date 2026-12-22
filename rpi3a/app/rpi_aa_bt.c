@@ -375,9 +375,10 @@ static bool register_hfp_profile(DBusConnection *conn)
     dbus_message_iter_append_basic(&it, DBUS_TYPE_OBJECT_PATH, &path);
     dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &uuid);
     dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &opts);
+    /* Omit Role and Channel so BlueZ both advertises HFP-HF (0x111E) in SDP
+     * and resolves the phone's HFP-AG (0x111F) RFCOMM channel via SDP instead
+     * of hardcoding a channel that Android rejects with Connection refused. */
     append_opt_str(&opts,  "Name", "Hands-Free unit");
-    append_opt_str(&opts,  "Role", "client");
-    append_opt_u16(&opts,  "Channel", HFP_HF_RFCOMM_CHANNEL);
     append_opt_u16(&opts,  "Version", 0x0107);
     append_opt_bool(&opts, "AutoConnect", TRUE);
     append_opt_bool(&opts, "RequireAuthentication", FALSE);
