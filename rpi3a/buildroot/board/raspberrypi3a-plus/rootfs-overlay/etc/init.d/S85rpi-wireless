@@ -38,21 +38,15 @@ case "$1" in
             fi
         fi
 
-        # Bring up Bluetooth Classic (PL011 /dev/ttyAMA0) + SDP AA Wireless RFCOMM ch 8
-        if [ -c /dev/ttyAMA0 ] && [ -x /usr/bin/hciattach ]; then
-            hciattach /dev/ttyAMA0 bcm43xx 921600 noflow - 2>/dev/null || true
-        fi
-        if [ -x /usr/sbin/bluetoothd ]; then
-            bluetoothd --compat &
-            sleep 1
-        fi
-        if [ -x /usr/bin/hciconfig ]; then
-            hciconfig hci0 up 2>/dev/null || true
-            hciconfig hci0 name "SuperVESC-AA" 2>/dev/null || true
-            hciconfig hci0 piscan 2>/dev/null || true
-        fi
-        if [ -x /usr/bin/sdptool ]; then
-            sdptool add --channel=8 SP 2>/dev/null || true
+        # Power on Bluetooth Classic + BLE via bluetoothctl (serdev brings up hci0 automatically)
+        if [ -x /usr/bin/bluetoothctl ]; then
+            (
+                sleep 2
+                bluetoothctl power on >/dev/null 2>&1 || true
+                bluetoothctl system-alias "SuperVESC-AA" >/dev/null 2>&1 || true
+                bluetoothctl pairable on >/dev/null 2>&1 || true
+                bluetoothctl discoverable on >/dev/null 2>&1 || true
+            ) &
         fi
         echo "OK"
         ;;
