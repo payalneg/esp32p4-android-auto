@@ -61,7 +61,7 @@ case "$1" in
                 bluetoothctl mgmt.public-addr "$BDADDR" >/dev/null 2>&1 || true
                 sleep 1
                 bluetoothctl power on >/dev/null 2>&1 || true
-                bluetoothctl system-alias "SuperVESC-AA" >/dev/null 2>&1 || true
+                bluetoothctl system-alias "SuperVESCDisplay" >/dev/null 2>&1 || true
                 bluetoothctl pairable on >/dev/null 2>&1 || true
                 bluetoothctl discoverable-timeout 0 >/dev/null 2>&1 || true
                 bluetoothctl discoverable on >/dev/null 2>&1 || true
