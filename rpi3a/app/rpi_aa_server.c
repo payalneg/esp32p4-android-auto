@@ -103,26 +103,33 @@ static void *aa_listen_thread(void *arg)
     h264_pipe_init();
 #endif
 
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (lfd < 0) {
-        set_status("TCP :5277 socket() failed");
-        return NULL;
+    int lfd = -1;
+    while (s_running && lfd < 0) {
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        if (s < 0) {
+            set_status("TCP :5288 socket() failed, retrying...");
+            usleep(1000000);
+            continue;
+        }
+
+        int opt = 1;
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family      = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        addr.sin_port        = htons(AA_TCP_PORT);
+
+        if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(s, 2) < 0) {
+            close(s);
+            set_status("TCP :5288 bind/listen busy, retrying...");
+            usleep(1000000);
+            continue;
+        }
+        lfd = s;
     }
-
-    int opt = 1;
-    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port        = htons(AA_TCP_PORT);
-
-    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(lfd, 2) < 0) {
-        set_status("TCP :5277 bind/listen failed");
-        close(lfd);
-        return NULL;
-    }
+    if (lfd < 0) return NULL;
 
 #if defined(RPI_HAVE_MBEDTLS) && defined(RPI_HAVE_FFMPEG)
     set_status("Ready on TCP :5288 (AAP + mbedTLS + FFmpeg H.264)");
