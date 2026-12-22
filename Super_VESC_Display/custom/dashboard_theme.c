@@ -209,6 +209,12 @@ void update_current(float a)
     if (o && o->current) o->current(a);
 }
 
+void update_motor_current(float a)
+{
+    const dashboard_theme_ops_t *o = active_ops();
+    if (o && o->motor_current) o->motor_current(a);
+}
+
 /* ---- hidden battery voltage -------------------------------------------- *
  * Settings → Bike → "Voltage offset (V)" and "Voltage multiplier" shape the
  * pack voltage drawn on the dashboard:

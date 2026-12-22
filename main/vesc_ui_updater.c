@@ -206,6 +206,7 @@ static void push_rt_locked(void)
 
     if (!ble_src) update_speed(vesc_rt_data_get_speed_kmh());
     update_current(rt->current_in);
+    update_motor_current(rt->current_motor);
     /* battery_level is 0..1 in VESC protocol → display wants percent.
      * battery_calc_display_percentage picks Smart vs Direct per the setting —
      * the same helper the AA HUD and trip log use, so all three agree. */

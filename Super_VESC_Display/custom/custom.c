@@ -23,12 +23,15 @@
 #include "dashboard_theme.h"
 #include "theme_ref.h"
 #include "theme_generic.h"
+#include "sps_hud_icons.h"
+LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_18)
 /* The amber and twin-arc dashboards are authored at 800×480; the 480×480 S3
  * project has no dashboard_Amber widgets and no room for the wide layouts,
  * so those theme modules are excluded there. */
 #ifdef SVD_WIDE_UI
 #include "theme_dashboard_amber.h"
 #include "theme_arc.h"
+#include "theme_sps_hud.h"
 #endif
 
 /* The 480x480 project's gui_guider.h only declares the faces its screens
@@ -178,37 +181,35 @@ static int step_btn_steps(lv_event_t *e) {
  * simply off the screen — so anything that hangs off the right margin is
  * expressed as a distance from it. The value field and its +/- buttons keep
  * their pixel size (they hold a number in a fixed font); only their x moves. */
-#define SETTINGS_MARGIN       20
-#define SETTINGS_WIDE_X       UI_SX(400)
-#define SETTINGS_WIDE_W       (UI_W - SETTINGS_WIDE_X - 10)
-#define SETTINGS_FULL_W       (UI_W - 2 * SETTINGS_MARGIN)
-#define SETTINGS_SWITCH_X     (UI_W - SETTINGS_SW_W - 10)
-
-/* Control sizes. The row pitch is the same on both panels — both are 480 tall
- * and a row still has to be a comfortable touch target — but the controls
- * inside it are not: a 50 px tall button with a 190 px label beside 18 px text
- * on a 480-wide screen reads as a mock-up someone forgot to finish. On the
- * square panel everything shrinks by a fifth, which is also what the text did.
- * Nothing drops below 40 px in the direction a finger has to hit. */
 #define SETTINGS_NARROW       (UI_W < 640)
-#define SETTINGS_CTRL_H       (SETTINGS_NARROW ? 40 : 50)
-#define SETTINGS_SW_W         (SETTINGS_NARROW ? 50 : 60)
+#define SETTINGS_SIDEBAR_W    (SETTINGS_NARROW ? 0 : 184)
+#define SETTINGS_HEADER_H     (SETTINGS_NARROW ? 48 : 54)
+#define SETTINGS_CONTENT_W    (UI_W - SETTINGS_SIDEBAR_W)
+#define SETTINGS_MARGIN       18
+#define SETTINGS_WIDE_X       (SETTINGS_NARROW ? UI_SX(400) : 284)
+#define SETTINGS_WIDE_W       (SETTINGS_CONTENT_W - SETTINGS_WIDE_X - 14)
+#define SETTINGS_FULL_W       (SETTINGS_CONTENT_W - 2 * SETTINGS_MARGIN)
+#define SETTINGS_SWITCH_X     (SETTINGS_CONTENT_W - SETTINGS_SW_W - 14)
+
+/* Control sizes. */
+#define SETTINGS_CTRL_H       (SETTINGS_NARROW ? 40 : 46)
+#define SETTINGS_SW_W         (SETTINGS_NARROW ? 50 : 58)
 #define SETTINGS_SW_H         (SETTINGS_NARROW ? 26 : 30)
-#define SETTINGS_STEP_W       (SETTINGS_NARROW ? 104 : 130)
+#define SETTINGS_STEP_W       (SETTINGS_NARROW ? 104 : 120)
 
 #define SETTINGS_ROW_H        60
-#define SETTINGS_BTN_W        (SETTINGS_NARROW ? 48 : 60)
-#define SETTINGS_VAL_W        (SETTINGS_NARROW ? 84 : 100)
-#define SETTINGS_PLUS_X       (UI_W - SETTINGS_BTN_W - 10)
-#define SETTINGS_VAL_X        (SETTINGS_PLUS_X - SETTINGS_VAL_W - 10)
-#define SETTINGS_MINUS_X      (SETTINGS_VAL_X - SETTINGS_BTN_W - 10)
+#define SETTINGS_BTN_W        (SETTINGS_NARROW ? 48 : 54)
+#define SETTINGS_VAL_W        (SETTINGS_NARROW ? 84 : 92)
+#define SETTINGS_PLUS_X       (SETTINGS_CONTENT_W - SETTINGS_BTN_W - 14)
+#define SETTINGS_VAL_X        (SETTINGS_PLUS_X - SETTINGS_VAL_W - 8)
+#define SETTINGS_MINUS_X      (SETTINGS_VAL_X - SETTINGS_BTN_W - 8)
 
 /* "Open" buttons on the rows that lead to a sub-screen. */
-#define SETTINGS_OPEN_W       (SETTINGS_NARROW ? 150 : 190)
-#define SETTINGS_OPEN_X       (UI_W - SETTINGS_OPEN_W - 10)
+#define SETTINGS_OPEN_W       (SETTINGS_NARROW ? 150 : 176)
+#define SETTINGS_OPEN_X       (SETTINGS_CONTENT_W - SETTINGS_OPEN_W - 14)
 
 /* System actions stay in one row on wide and narrow layouts. */
-#define SETTINGS_ACTION_GAP   (SETTINGS_NARROW ? 8 : 16)
+#define SETTINGS_ACTION_GAP   (SETTINGS_NARROW ? 8 : 12)
 #define SETTINGS_ACTION_W     ((SETTINGS_FULL_W - 3 * SETTINGS_ACTION_GAP) / 4)
 #define SETTINGS_ACTION_X(i)  (SETTINGS_MARGIN + (i) * (SETTINGS_ACTION_W + SETTINGS_ACTION_GAP))
 
@@ -221,11 +222,15 @@ static lv_obj_t *settings_step_btn_create(lv_obj_t *parent, int x, int y,
     lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_pos(btn, x, y);
     lv_obj_set_size(btn, SETTINGS_BTN_W, SETTINGS_CTRL_H);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(bg_color), 0);
-    lv_obj_set_style_text_color(btn, lv_color_hex(0xFFFFFF), 0);
+    (void)bg_color;
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x141820), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x252C38), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(btn, lv_color_hex(0xF4F7FA), 0);
     lv_obj_set_style_text_font(btn, UI_FONT_MENU, 0);
-    lv_obj_set_style_radius(btn, 8, 0);
-    lv_obj_set_style_border_width(btn, 0, 0);
+    lv_obj_set_style_radius(btn, 6, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, lv_color_hex(0x2A313D), 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
     /* SHORT_CLICKED + LONG_PRESSED_REPEAT (not CLICKED: it also fires on
      * release after a hold, which would add one extra step) — hold-to-repeat
      * via step_btn_steps(). PRESSED only resets its accel counter. */
@@ -297,15 +302,11 @@ void ui_dropdown_fit_font(lv_obj_t *dd)
  * about y+54. */
 static void settings_hint_place(lv_obj_t *lbl, int x_at_design, int y)
 {
-    lv_coord_t x;
-    if (UI_W < 640) {
-        x = SETTINGS_MARGIN;
-        lv_obj_set_pos(lbl, x, y + 18);
-    } else {
-        x = UI_SX(x_at_design);
-        lv_obj_set_pos(lbl, x, y);
-    }
-    lv_obj_set_width(lbl, SETTINGS_SWITCH_X - x - 8);
+    (void)x_at_design;
+    lv_coord_t x = SETTINGS_MARGIN;
+    lv_obj_set_pos(lbl, x, y + 22);
+    lv_obj_set_width(lbl, SETTINGS_SWITCH_X - x - 10);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(0x6B7485), 0);
     lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
 }
 
@@ -345,6 +346,15 @@ static lv_obj_t *settings_heading_create(lv_obj_t *parent, int y, const char *te
         if (need.x <= avail) { font = sizes[i]; break; }
     }
     lv_obj_set_style_text_font(lbl, font, 0);
+    /* Crisp SPS HUD 1px horizontal row divider. */
+    lv_obj_t *sep = lv_obj_create(parent);
+    lv_obj_set_pos(sep, SETTINGS_MARGIN, y + SETTINGS_ROW_H - 1);
+    lv_obj_set_size(sep, SETTINGS_FULL_W, 1);
+    lv_obj_set_style_bg_color(sep, lv_color_hex(0x181D26), 0);
+    lv_obj_set_style_bg_opa(sep, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(sep, 0, 0);
+    lv_obj_set_style_pad_all(sep, 0, 0);
+    lv_obj_clear_flag(sep, LV_OBJ_FLAG_SCROLLABLE);
     return lbl;
 }
 
@@ -367,23 +377,38 @@ typedef enum {
     SETTINGS_TAB_COUNT,
 } settings_tab_t;
 
-#define SETTINGS_PAGE_TOP_PAD  10
-#define SETTINGS_TABBAR_Y      (SETTINGS_NARROW ? 54 : 62)
-#define SETTINGS_TABBAR_H      (SETTINGS_NARROW ? 36 : 44)
-#define SETTINGS_PAGE_Y        (SETTINGS_TABBAR_Y + SETTINGS_TABBAR_H + 6)
+#define SETTINGS_PAGE_TOP_PAD  8
+#define SETTINGS_TABBAR_Y      (SETTINGS_HEADER_H + 6)
+#define SETTINGS_TABBAR_H      36
+#define SETTINGS_PAGE_Y        (SETTINGS_NARROW ? (SETTINGS_TABBAR_Y + SETTINGS_TABBAR_H + 6) : SETTINGS_HEADER_H)
 
 static lv_obj_t *s_settings_pages[SETTINGS_TAB_COUNT];
 static lv_obj_t *s_settings_tabs[SETTINGS_TAB_COUNT];
+static lv_obj_t *s_settings_tab_lbls[SETTINGS_TAB_COUNT];
+static lv_obj_t *s_settings_tab_icos[SETTINGS_TAB_COUNT];
 
 static void settings_tab_show(int which)
 {
     for (int i = 0; i < SETTINGS_TAB_COUNT; i++) {
         if (!s_settings_pages[i]) continue;
-        if (i == which) lv_obj_clear_flag(s_settings_pages[i], LV_OBJ_FLAG_HIDDEN);
-        else            lv_obj_add_flag(s_settings_pages[i], LV_OBJ_FLAG_HIDDEN);
+        bool active = (i == which);
+        if (active) lv_obj_clear_flag(s_settings_pages[i], LV_OBJ_FLAG_HIDDEN);
+        else        lv_obj_add_flag(s_settings_pages[i], LV_OBJ_FLAG_HIDDEN);
         if (!s_settings_tabs[i]) continue;
+        /* SPS HUD signature: solid pure white active tab with black text/icon,
+         * dark charcoal inactive tab with muted slate text/icon. */
         lv_obj_set_style_bg_color(s_settings_tabs[i],
-                                  lv_color_hex(i == which ? 0x00a9ff : 0x2a3440), 0);
+                                  lv_color_hex(active ? 0xFFFFFF : 0x0E1116), 0);
+        lv_obj_set_style_border_color(s_settings_tabs[i],
+                                      lv_color_hex(active ? 0xFFFFFF : 0x1E242E), 0);
+        if (s_settings_tab_lbls[i]) {
+            lv_obj_set_style_text_color(s_settings_tab_lbls[i],
+                                        lv_color_hex(active ? 0x08090C : 0x8A94A6), 0);
+        }
+        if (s_settings_tab_icos[i]) {
+            lv_obj_set_style_img_recolor(s_settings_tab_icos[i],
+                                         lv_color_hex(active ? 0x08090C : 0x8A94A6), 0);
+        }
     }
 }
 
@@ -397,32 +422,85 @@ static void settings_tabs_build(lv_obj_t *screen)
     static const char *names[SETTINGS_TAB_COUNT] = {
         "Connection", "Display", "Bike", "System",
     };
-    /* Four across whatever width there is, lined up with the exit button above
-     * (188 px each at 800). The caption drops a size on a narrow panel rather
-     * than being cut in half. */
-    const int gap = 6, x0 = 17;
-    const int w = (UI_W - 2 * x0 - (SETTINGS_TAB_COUNT - 1) * gap) / SETTINGS_TAB_COUNT;
-    const lv_font_t *tab_font = (w < 140) ? &lv_font_montserrat_16
-                                          : &lv_font_montserrat_20;
+    static const lv_img_dsc_t *icons[SETTINGS_TAB_COUNT] = {
+        &sps_icon_link, &sps_icon_display, &sps_icon_bike, &sps_icon_system,
+    };
+
+    /* SPS HUD OLED black screen surface + top header divider */
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x08090C), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+
+    lv_obj_t *hdr_lbl = lv_label_create(screen);
+    lv_label_set_text(hdr_lbl, "SETTINGS");
+    lv_obj_set_pos(hdr_lbl, 18, SETTINGS_NARROW ? 13 : 16);
+    lv_obj_set_style_text_font(hdr_lbl, &lv_font_Orbitron_SemiBold_18, 0);
+    lv_obj_set_style_text_color(hdr_lbl, lv_color_hex(0xF4F7FA), 0);
+
+    lv_obj_t *hdr_line = lv_obj_create(screen);
+    lv_obj_set_pos(hdr_line, 0, SETTINGS_HEADER_H - 1);
+    lv_obj_set_size(hdr_line, UI_W, 1);
+    lv_obj_set_style_bg_color(hdr_line, lv_color_hex(0x1E242E), 0);
+    lv_obj_set_style_bg_opa(hdr_line, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(hdr_line, 0, 0);
+    lv_obj_set_style_pad_all(hdr_line, 0, 0);
+    lv_obj_clear_flag(hdr_line, LV_OBJ_FLAG_SCROLLABLE);
+
+    if (!SETTINGS_NARROW) {
+        /* Vertical sidebar separator matching the video's left-nav layout. */
+        lv_obj_t *vsep = lv_obj_create(screen);
+        lv_obj_set_pos(vsep, SETTINGS_SIDEBAR_W - 1, SETTINGS_HEADER_H);
+        lv_obj_set_size(vsep, 1, UI_H - SETTINGS_HEADER_H);
+        lv_obj_set_style_bg_color(vsep, lv_color_hex(0x1E242E), 0);
+        lv_obj_set_style_bg_opa(vsep, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(vsep, 0, 0);
+        lv_obj_set_style_pad_all(vsep, 0, 0);
+        lv_obj_clear_flag(vsep, LV_OBJ_FLAG_SCROLLABLE);
+    }
+
+    const int gap = 6, x0 = 14;
+    const int nw = (UI_W - 2 * x0 - (SETTINGS_TAB_COUNT - 1) * gap) / SETTINGS_TAB_COUNT;
 
     for (int i = 0; i < SETTINGS_TAB_COUNT; i++) {
         lv_obj_t *b = lv_btn_create(screen);
-        lv_obj_set_pos(b, x0 + i * (w + gap), SETTINGS_TABBAR_Y);
-        lv_obj_set_size(b, w, SETTINGS_TABBAR_H);
-        lv_obj_set_style_radius(b, 8, 0);
-        lv_obj_set_style_border_width(b, 0, 0);
+        lv_obj_set_style_radius(b, 6, 0);
+        lv_obj_set_style_border_width(b, 1, 0);
         lv_obj_set_style_shadow_width(b, 0, 0);
-        lv_obj_t *l = lv_label_create(b);
-        lv_label_set_text(l, names[i]);
-        lv_obj_set_style_text_font(l, tab_font, 0);
-        lv_obj_center(l);
+        lv_obj_set_style_pad_all(b, 0, 0);
+
+        if (!SETTINGS_NARROW) {
+            lv_obj_set_pos(b, 12, SETTINGS_HEADER_H + 14 + i * 56);
+            lv_obj_set_size(b, SETTINGS_SIDEBAR_W - 24, 48);
+
+            lv_obj_t *ico = lv_img_create(b);
+            lv_img_set_src(ico, icons[i]);
+            lv_obj_set_pos(ico, 14, 14);
+            lv_obj_set_style_img_recolor_opa(ico, LV_OPA_COVER, 0);
+            s_settings_tab_icos[i] = ico;
+
+            lv_obj_t *l = lv_label_create(b);
+            lv_label_set_text(l, names[i]);
+            lv_obj_set_pos(l, 42, 14);
+            lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+            s_settings_tab_lbls[i] = l;
+        } else {
+            lv_obj_set_pos(b, x0 + i * (nw + gap), SETTINGS_TABBAR_Y);
+            lv_obj_set_size(b, nw, SETTINGS_TABBAR_H);
+            s_settings_tab_icos[i] = NULL;
+
+            lv_obj_t *l = lv_label_create(b);
+            lv_label_set_text(l, names[i]);
+            lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+            lv_obj_center(l);
+            s_settings_tab_lbls[i] = l;
+        }
+
         lv_obj_add_event_cb(b, settings_tab_event_cb, LV_EVENT_CLICKED,
                             (void *)(intptr_t)i);
         s_settings_tabs[i] = b;
 
         lv_obj_t *pg = lv_obj_create(screen);
-        lv_obj_set_pos(pg, 0, SETTINGS_PAGE_Y);
-        lv_obj_set_size(pg, UI_W, UI_H - SETTINGS_PAGE_Y);
+        lv_obj_set_pos(pg, SETTINGS_SIDEBAR_W, SETTINGS_PAGE_Y);
+        lv_obj_set_size(pg, SETTINGS_CONTENT_W, UI_H - SETTINGS_PAGE_Y);
         lv_obj_set_style_bg_opa(pg, 0, 0);
         lv_obj_set_style_border_width(pg, 0, 0);
         lv_obj_set_style_pad_all(pg, 0, 0);
@@ -2666,15 +2744,24 @@ void settings_ui_init(lv_ui *ui) {
     float battery_capacity = settings_wrapper_get_battery_capacity();
     uint8_t battery_calc_mode = settings_wrapper_get_battery_calc_mode();
 
-    /* setup_scr_settings authors this at the 800-wide size; re-fit it rather
-     * than editing the generated file, which "Generate Code" would overwrite. */
+    /* Reposition the generated exit button into the SPS HUD top-right header
+     * bar as a crisp bordered pill, preserving its GUI Guider nav callback. */
     if (ui->settings_exit_button) {
-        lv_obj_set_size(ui->settings_exit_button, SETTINGS_FULL_W,
-                        SETTINGS_NARROW ? 34 : 40);
-        /* GUI Guider gives it Medium 24, which is the biggest text on a screen
-         * whose own rows now run at 18 — the way out of Settings does not need
-         * to be the loudest thing in them. */
-        lv_obj_set_style_text_font(ui->settings_exit_button, UI_FONT_MENU, 0);
+        lv_coord_t bw = SETTINGS_NARROW ? 112 : 126;
+        lv_coord_t bh = SETTINGS_NARROW ? 32 : 34;
+        lv_obj_set_pos(ui->settings_exit_button, UI_W - bw - 14, (SETTINGS_HEADER_H - bh) / 2);
+        lv_obj_set_size(ui->settings_exit_button, bw, bh);
+        lv_obj_set_style_bg_color(ui->settings_exit_button, lv_color_hex(0x141820), 0);
+        lv_obj_set_style_bg_color(ui->settings_exit_button, lv_color_hex(0x252C38), LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(ui->settings_exit_button, lv_color_hex(0x2A313D), 0);
+        lv_obj_set_style_border_width(ui->settings_exit_button, 1, 0);
+        lv_obj_set_style_radius(ui->settings_exit_button, 6, 0);
+        lv_obj_set_style_shadow_width(ui->settings_exit_button, 0, 0);
+        lv_obj_set_style_text_color(ui->settings_exit_button, lv_color_hex(0xF4F7FA), 0);
+        lv_obj_set_style_text_font(ui->settings_exit_button, &lv_font_montserrat_16, 0);
+        if (ui->settings_exit_button_label) {
+            lv_label_set_text(ui->settings_exit_button_label, "BACK");
+        }
     }
 
     settings_tabs_build(ui->settings);
@@ -2847,13 +2934,13 @@ void settings_ui_init(lv_ui *ui) {
         lv_obj_t *voff_hint = lv_label_create(parent);
         lv_label_set_text(voff_hint,
                           "Shown = real * multiplier - offset. 1.00 / 0 = off. Tap voltage on dashboard to reveal for 10 s");
-        lv_label_set_long_mode(voff_hint, LV_LABEL_LONG_DOT);
-        lv_obj_set_pos(voff_hint, SETTINGS_MARGIN, y_pos + 54);
+        lv_label_set_long_mode(voff_hint, LV_LABEL_LONG_WRAP);
+        lv_obj_set_pos(voff_hint, SETTINGS_MARGIN, y_pos + 56);
         lv_obj_set_width(voff_hint, SETTINGS_FULL_W);
-        lv_obj_set_style_text_color(voff_hint, lv_color_hex(0x999999), 0);
+        lv_obj_set_style_text_color(voff_hint, lv_color_hex(0x6B7485), 0);
         lv_obj_set_style_text_font(voff_hint, &lv_font_montserrat_14, 0);
     }
-    y_pos += SETTINGS_ROW_H + 18;
+    y_pos += SETTINGS_ROW_H + 34;
     
     // ========== Battery Calculation Mode Dropdown ==========
     settings_battery_calc_mode_label = settings_heading_create(parent, y_pos, "Battery Calculation:");
@@ -3756,23 +3843,72 @@ void settings_ui_init(lv_ui *ui) {
     lv_label_set_text(fw_label, fw_buf);
 #endif
     lv_obj_set_pos(fw_label, 20, y_pos);
-    lv_obj_set_style_text_color(fw_label, lv_color_hex(0xB6FF2E), 0);
-    lv_obj_set_style_text_font(fw_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(fw_label, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_text_font(fw_label, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_line_space(fw_label, 4, 0);
 
     /* CAN bus health, next to the version block. Refreshed live by
      * settings_can_health_timer_cb while Settings is the active screen —
      * the counter is exactly what you watch when hunting bus trouble. */
     settings_can_health_label = lv_label_create(parent);
-    lv_obj_set_pos(settings_can_health_label, UI_SX(380), y_pos);
-    lv_obj_set_style_text_color(settings_can_health_label, lv_color_hex(0xB6FF2E), 0);
-    lv_obj_set_style_text_font(settings_can_health_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_pos(settings_can_health_label, SETTINGS_WIDE_X, y_pos);
+    lv_obj_set_style_text_color(settings_can_health_label, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_text_font(settings_can_health_label, &lv_font_montserrat_16, 0);
     s_can_health_last[0] = '\0';          /* fresh label — force first paint */
     settings_can_health_refresh();
     if (!s_can_health_tmr) {
         s_can_health_tmr = lv_timer_create(settings_can_health_timer_cb, 1000, NULL);
     }
 #endif
+
+    /* Uniform SPS HUD monochrome restyle pass over every Settings page. */
+    for (int i = 0; i < SETTINGS_TAB_COUNT; i++) {
+        lv_obj_t *pg = s_settings_pages[i];
+        if (!pg) continue;
+        uint32_t cnt = lv_obj_get_child_cnt(pg);
+        for (uint32_t j = 0; j < cnt; j++) {
+            lv_obj_t *c = lv_obj_get_child(pg, j);
+            if (!c) continue;
+            if (lv_obj_check_type(c, &lv_btn_class)) {
+                /* Keep destructive red buttons (Reset) red-tinted; restyle all
+                 * others to SPS HUD dark bordered charcoal. */
+                lv_color_t cur = lv_obj_get_style_bg_color(c, LV_PART_MAIN);
+                bool is_red = (cur.ch.red > 20 && cur.ch.green < 15 && cur.ch.blue < 15);
+                if (is_red) {
+                    lv_obj_set_style_bg_color(c, lv_color_hex(0x2A0B0E), LV_PART_MAIN);
+                    lv_obj_set_style_border_color(c, lv_color_hex(0xFF3B30), LV_PART_MAIN);
+                    lv_obj_set_style_text_color(c, lv_color_hex(0xFF3B30), LV_PART_MAIN);
+                } else {
+                    lv_obj_set_style_bg_color(c, lv_color_hex(0x141820), LV_PART_MAIN);
+                    lv_obj_set_style_bg_color(c, lv_color_hex(0x252C38), LV_STATE_PRESSED);
+                    lv_obj_set_style_border_color(c, lv_color_hex(0x2A313D), LV_PART_MAIN);
+                    lv_obj_set_style_text_color(c, lv_color_hex(0xF4F7FA), LV_PART_MAIN);
+                }
+                lv_obj_set_style_border_width(c, 1, LV_PART_MAIN);
+                lv_obj_set_style_radius(c, 6, LV_PART_MAIN);
+                lv_obj_set_style_shadow_width(c, 0, LV_PART_MAIN);
+            } else if (lv_obj_check_type(c, &lv_dropdown_class)) {
+                lv_obj_set_style_bg_color(c, lv_color_hex(0x141820), LV_PART_MAIN);
+                lv_obj_set_style_border_color(c, lv_color_hex(0x2A313D), LV_PART_MAIN);
+                lv_obj_set_style_border_width(c, 1, LV_PART_MAIN);
+                lv_obj_set_style_radius(c, 6, LV_PART_MAIN);
+                lv_obj_set_style_text_color(c, lv_color_hex(0xF4F7FA), LV_PART_MAIN);
+            } else if (lv_obj_check_type(c, &lv_switch_class)) {
+                lv_obj_set_style_bg_color(c, lv_color_hex(0x181E27), LV_PART_MAIN);
+                lv_obj_set_style_border_color(c, lv_color_hex(0x2A313D), LV_PART_MAIN);
+                lv_obj_set_style_border_width(c, 1, LV_PART_MAIN);
+                lv_obj_set_style_bg_color(c, lv_color_hex(0x00E676),
+                                          LV_PART_INDICATOR | LV_STATE_CHECKED);
+                lv_obj_set_style_bg_color(c, lv_color_hex(0xF4F7FA), LV_PART_KNOB);
+            } else if (lv_obj_check_type(c, &lv_slider_class)) {
+                lv_obj_set_style_bg_color(c, lv_color_hex(0x141820), LV_PART_MAIN);
+                lv_obj_set_style_border_color(c, lv_color_hex(0x2A313D), LV_PART_MAIN);
+                lv_obj_set_style_border_width(c, 1, LV_PART_MAIN);
+                lv_obj_set_style_bg_color(c, lv_color_hex(0xF4F7FA), LV_PART_INDICATOR);
+                lv_obj_set_style_bg_color(c, lv_color_hex(0xFFFFFF), LV_PART_KNOB);
+            }
+        }
+    }
 }
 
 /* ======================================================================== *
@@ -3891,6 +4027,7 @@ void custom_init_once(void)
 #ifdef SVD_WIDE_UI
     theme_dashboard_amber_register();
     theme_arc_register();
+    theme_sps_hud_register();
 #endif
 }
 

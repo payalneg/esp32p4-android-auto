@@ -55,7 +55,7 @@ file(GLOB SVD_CUSTOM     "${SVD_ROOT}/custom/*.c")
 # The amber and twin-arc dashboards are 800x480-only; the 480x480 S3 build has
 # no dashboard_Amber widgets and no room for the wide layouts.
 if("${IDF_TARGET}" STREQUAL "esp32s3")
-    list(FILTER SVD_CUSTOM EXCLUDE REGEX ".*(theme_dashboard_amber|theme_arc)\\.c$")
+    list(FILTER SVD_CUSTOM EXCLUDE REGEX ".*(theme_dashboard_amber|theme_arc|theme_sps_hud)\\.c$")
 endif()
 
 # ── Cockpit Antonio fonts: subsetted from the TTF at build time ──

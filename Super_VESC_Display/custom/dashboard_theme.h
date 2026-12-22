@@ -83,6 +83,7 @@ static inline void dash_set_text_color(lv_obj_t *obj, lv_color_t c, lv_style_sel
 typedef struct {
     void (*speed)(float kmh);
     void (*current)(float a);
+    void (*motor_current)(float a);
     void (*battery_proc)(float pct);
     void (*battery_voltage)(float v);
     void (*battery_temp)(float c);

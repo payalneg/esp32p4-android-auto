@@ -83,7 +83,7 @@ endif
 # widgets, so their theme modules cannot compile there. Mirror the firmware's
 # filter (components/vesc_ui/CMakeLists.txt) for the 480 simulator target.
 ifneq ($(SCREENS_DIR),$(PRJ_DIR))
-GEN_CSRCS := $(filter-out theme_dashboard_amber.c theme_arc.c,$(GEN_CSRCS))
+GEN_CSRCS := $(filter-out theme_dashboard_amber.c theme_arc.c theme_sps_hud.c,$(GEN_CSRCS))
 else
 # The wide (800x480) project owns the amber/arc dashboards; the 480 project
 # must not compile their registration calls (mirror the firmware's SVD_WIDE_UI).
