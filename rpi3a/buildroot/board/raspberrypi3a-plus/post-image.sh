@@ -51,7 +51,7 @@ done
 KERNEL="$(sed -n 's/^kernel=//p' "${BINARIES_DIR}/rpi-firmware/config.txt")"
 FILES+=( "${KERNEL}" )
 
-BOOT_FILES="$(printf '\t\t\t"%s",\n' "${FILES[@]}")"
+BOOT_FILES="$(printf '\\t\\t\\t"%s",\\n' "${FILES[@]}")"
 sed "s|#BOOT_FILES#|${BOOT_FILES}|" "${RPI_COMMON_DIR}/genimage.cfg.in" > "${GENIMAGE_CFG}"
 
 # 5. Build sdcard.img
