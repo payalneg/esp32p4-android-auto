@@ -83,6 +83,8 @@ stop() {
     printf "Stopping %s: " "${NAME}"
     start-stop-daemon -K -q -p "${PIDFILE}" 2>/dev/null || true
     killall "${NAME}" 2>/dev/null || true
+    sleep 1
+    killall -9 "${NAME}" 2>/dev/null || true
     rm -f "${PIDFILE}"
     echo "OK"
 }
