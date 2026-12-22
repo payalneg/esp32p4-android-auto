@@ -32,6 +32,7 @@ if [ -z "${BUILD_DIR:-}" ] && [[ "$APP_DIR" == /mnt/* ]] && command -v rsync >/d
         "$REPO_ROOT/main/aa_frame.c" "$REPO_ROOT/main/aa_frame.h" \
         "$REPO_ROOT/main/aa_proto.c" "$REPO_ROOT/main/aa_proto.h" \
         "$REPO_ROOT/main/aa_tls.c" "$REPO_ROOT/main/aa_tls.h" "$REPO_ROOT/main/aa_certs.h" \
+        "$REPO_ROOT/main/aa_x509_patch.c" \
         "$REPO_ROOT/main/aa_handshake.c" "$REPO_ROOT/main/aa_handshake.h" \
         "$REPO_ROOT/main/aa_service.c" "$REPO_ROOT/main/aa_service.h" \
         "$REPO_ROOT/main/config.h" "$REPO_ROOT/main/display_video.h" \

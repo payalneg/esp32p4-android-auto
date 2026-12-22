@@ -58,7 +58,7 @@ HAVE_DBUS    := $(shell [ -f "$(SYSROOT)/usr/include/dbus-1.0/dbus/dbus.h" ] && 
 
 ifeq ($(HAVE_MBEDTLS),1)
 CFLAGS  += -DRPI_HAVE_MBEDTLS=1
-LDFLAGS += -lmbedtls -lmbedx509 -lmbedcrypto
+LDFLAGS += -Wl,--export-dynamic-symbol=mbedtls_x509_get_time -lmbedtls -lmbedx509 -lmbedcrypto
 endif
 
 ifeq ($(HAVE_FFMPEG),1)
@@ -93,7 +93,7 @@ CSRCS += notif_toast.c aabridge_font_24.c aabridge_font_32.c aabridge_font_48.c
 CSRCS += aa_frame.c aa_proto.c
 
 ifeq ($(HAVE_MBEDTLS),1)
-CSRCS += aa_tls.c aa_handshake.c aa_service.c
+CSRCS += aa_tls.c aa_handshake.c aa_service.c aa_x509_patch.c rpi_x509_interpose.c
 endif
 
 # RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP/BT/BLE servers
