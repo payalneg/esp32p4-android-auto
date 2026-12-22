@@ -2,7 +2,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-MAIN_CONF="$SCRIPT_DIR/../buildroot/board/raspberrypi3a-plus/rootfs-overlay/etc/bluetooth/main.conf"
+OVERLAY="$SCRIPT_DIR/../buildroot/board/raspberrypi3a-plus/rootfs-overlay"
+MAIN_CONF="$OVERLAY/etc/bluetooth/main.conf"
+HOSTAPD_CONF="$OVERLAY/etc/hostapd-aa.conf"
+DROPBEAR_CONF="$OVERLAY/etc/default/dropbear"
 
 pi() {
     ssh -o ConnectTimeout=5 \
@@ -13,11 +16,21 @@ pi() {
         root@192.168.7.2 "$@"
 }
 
-echo "Deploying /etc/bluetooth/main.conf (Class=0x200408, DiscoverableTimeout=0, dual mode)..."
+echo "Deploying main.conf, hostapd-aa.conf, and dropbear config..."
 pi 'mkdir -p /etc/bluetooth && cat > /etc/bluetooth/main.conf' < "$MAIN_CONF"
+pi 'cat > /etc/hostapd-aa.conf' < "$HOSTAPD_CONF"
+pi 'cat > /etc/default/dropbear' < "$DROPBEAR_CONF"
 
-echo "Restarting bluetoothd and enabling Classic + BLE visibility..."
-pi 'killall bluetoothd 2>/dev/null || true
+echo "Restarting hostapd and bluetoothd..."
+pi 'killall hostapd 2>/dev/null || true
+sleep 1
+hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf || true
+sleep 1
+echo "=== HOSTAPD LOG ==="
+cat /var/log/hostapd.log 2>&1 || true
+ps w | grep -E "hostapd|dnsmasq"
+
+killall bluetoothd 2>/dev/null || true
 sleep 1
 nohup /usr/libexec/bluetooth/bluetoothd -n </dev/null >/var/log/bluetoothd.log 2>&1 &
 sleep 2
@@ -27,7 +40,5 @@ bluetoothctl power on || true
 bluetoothctl discoverable-timeout 0 || true
 bluetoothctl discoverable on || true
 bluetoothctl pairable on || true
-bluetoothctl show || true
-echo "=== WIFI AP CHECK ==="
-ps w | grep -E "hostapd|dnsmasq"
-hostapd_cli status 2>&1 || true'
+echo "=== BLUETOOTH SHOW ==="
+bluetoothctl show || true'
