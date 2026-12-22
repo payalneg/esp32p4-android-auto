@@ -426,9 +426,11 @@ static void settings_tabs_build(lv_obj_t *screen)
         &sps_icon_link, &sps_icon_display, &sps_icon_bike, &sps_icon_system,
     };
 
-    /* SPS HUD OLED black screen surface + top header divider */
+    /* SPS HUD OLED black screen surface + Orbitron default font (overrides
+     * GUI Guider's screen-level Montserrat so every button & child label inherits Orbitron). */
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x08090C), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_font(screen, &lv_font_Orbitron_SemiBold_14, 0);
 
     lv_obj_t *hdr_lbl = lv_label_create(screen);
     lv_label_set_text(hdr_lbl, "SETTINGS");
@@ -3898,6 +3900,11 @@ void settings_ui_init(lv_ui *ui) {
                 lv_obj_set_style_border_width(c, 1, LV_PART_MAIN);
                 lv_obj_set_style_radius(c, 6, LV_PART_MAIN);
                 lv_obj_set_style_shadow_width(c, 0, LV_PART_MAIN);
+                lv_obj_set_style_text_font(c, &lv_font_Orbitron_SemiBold_16, LV_PART_MAIN);
+                lv_obj_t *blbl = lv_obj_get_child(c, 0);
+                if (blbl && lv_obj_check_type(blbl, &lv_label_class)) {
+                    lv_obj_set_style_text_font(blbl, &lv_font_Orbitron_SemiBold_16, LV_PART_MAIN);
+                }
             } else if (lv_obj_check_type(c, &lv_dropdown_class)) {
                 lv_obj_set_style_bg_color(c, lv_color_hex(0x141820), LV_PART_MAIN);
                 lv_obj_set_style_border_color(c, lv_color_hex(0x2A313D), LV_PART_MAIN);
