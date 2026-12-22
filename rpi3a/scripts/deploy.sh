@@ -59,6 +59,9 @@ fi
 # Install auto-start init script to /etc/init.d/S90vesc-display
 pi 'cat > /etc/init.d/S90vesc-display && chmod 0755 /etc/init.d/S90vesc-display' < "$INIT_SCRIPT"
 
+# Disable tty1 getty on live Pi so login prompt never draws over /dev/fb0 LVGL UI
+pi 'if grep -q "^tty1::" /etc/inittab 2>/dev/null; then sed -i "/^tty1::/d" /etc/inittab && kill -HUP 1 && pkill -f "getty.*tty1" 2>/dev/null || true; fi'
+
 # Start service
 pi '/etc/init.d/S90vesc-display start'
 sleep 2

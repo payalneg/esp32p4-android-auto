@@ -22,6 +22,9 @@ if [ -f "${TARGET_DIR}/etc/init.d/S90vesc-display" ]; then
     chmod 0755 "${TARGET_DIR}/etc/init.d/S90vesc-display"
 fi
 
+# Ensure persistent app storage directory exists
+mkdir -p "${TARGET_DIR}/vescfs"
+
 # Install touchscreen overlay (rpi-ft5406.dtbo) for configfs auto-load at boot.
 mkdir -p "${TARGET_DIR}/lib/firmware/overlays"
 KERNEL_DTBO="${BUILD_DIR}/linux-custom/arch/arm/boot/dts/overlays/rpi-ft5406.dtbo"

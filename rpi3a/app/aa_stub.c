@@ -52,7 +52,7 @@ void aa_stub_init(void)
     lv_obj_t *desc = lv_label_create(card);
     lv_label_set_text(desc,
                       "Android Auto Wireless (AAP / TLS / H.264) is not yet enabled on this build.\n"
-                      "Hold 3 fingers or tap the button below to return to Super VESC Display.");
+                      "Tap with 3 fingers or press the button below to return to Super VESC Display.");
     lv_obj_set_style_text_font(desc, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(desc, lv_color_hex(0x9CAEC6), 0);
     lv_obj_set_style_text_align(desc, LV_TEXT_ALIGN_CENTER, 0);

@@ -2,7 +2,7 @@
 
 Port of **Super VESC Display** (LVGL 8.3.10, 800×480) to **Raspberry Pi 3 Model A+ (BCM2837, AArch64, Cortex-A53)** running Buildroot Linux (`6.18.66-v8`) over MIPI DSI `/dev/fb0` (32 bpp) + `raspberrypi-ts` (`evdev`).
 
-Android Auto is currently a **stub** (`rpi3a/app/aa_stub.c`) triggered by a **3-finger hold (600 ms)** on the touchscreen (matching the ESP32-P4 gesture).
+Android Auto is currently a **stub** (`rpi3a/app/aa_stub.c`) triggered by a **3-finger tap** on the touchscreen.
 
 ## Directory Structure
 

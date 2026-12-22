@@ -60,6 +60,9 @@ start() {
 
     setup_touch
 
+    # Ensure persistent app storage directory exists (used by VESC config backups & Files screen)
+    mkdir -p /vescfs
+
     # Hide tty1 cursor and blank console text
     if [ -c /dev/tty1 ]; then
         printf '\033[?25l' > /dev/tty1 2>/dev/null || true

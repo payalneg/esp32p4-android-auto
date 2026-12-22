@@ -12,7 +12,6 @@
 #include <unistd.h>
 
 #define MAX_MT_SLOTS 10
-#define THREE_FINGER_HOLD_MS 600U
 
 static int  s_fd = -1;
 static char s_dev_path[300];
@@ -34,10 +33,9 @@ static int32_t s_slot_x[MAX_MT_SLOTS];
 static int32_t s_slot_y[MAX_MT_SLOTS];
 static bool s_using_mt = false;
 
-/* 3-finger hold gesture for Android Auto stub */
+/* 3-finger tap gesture for Android Auto stub */
 static rpi_three_finger_cb_t s_three_finger_cb = NULL;
-static uint32_t s_three_finger_start_ms = 0;
-static bool     s_three_finger_fired = false;
+static bool                  s_three_finger_fired = false;
 
 static lv_indev_drv_t s_indev_drv;
 
@@ -250,29 +248,24 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                         if (primary < 0) primary = i;
                     }
                 }
-                if (primary >= 0) {
-                    s_x = s_slot_x[primary];
-                    s_y = s_slot_y[primary];
-                    s_pressed = true;
-                } else {
-                    s_pressed = false;
-                }
-
-                uint32_t now = rpi_tick_ms();
                 if (active_count >= 3) {
-                    if (s_three_finger_start_ms == 0) {
-                        s_three_finger_start_ms = now;
-                        s_three_finger_fired = false;
-                    } else if (!s_three_finger_fired &&
-                               (now - s_three_finger_start_ms) >= THREE_FINGER_HOLD_MS) {
+                    s_pressed = false;
+                    if (!s_three_finger_fired) {
                         s_three_finger_fired = true;
                         if (s_three_finger_cb) {
                             s_three_finger_cb();
                         }
                     }
-                } else {
-                    s_three_finger_start_ms = 0;
+                } else if (active_count == 0) {
                     s_three_finger_fired = false;
+                    s_pressed = false;
+                } else if (s_three_finger_fired) {
+                    /* Swallow remaining finger lift after 3-finger tap. */
+                    s_pressed = false;
+                } else if (primary >= 0) {
+                    s_x = s_slot_x[primary];
+                    s_y = s_slot_y[primary];
+                    s_pressed = true;
                 }
             }
         }
