@@ -89,8 +89,8 @@ ifeq ($(HAVE_MBEDTLS),1)
 CSRCS += aa_tls.c aa_handshake.c aa_service.c
 endif
 
-# RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP server
-CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_server.c rpi_h264_pipe.c rpi_touch_bridge.c
+# RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP/BT servers
+CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_server.c rpi_aa_bt.c rpi_h264_pipe.c rpi_touch_bridge.c
 
 # Auto-generated dashboard theme registrar
 THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c

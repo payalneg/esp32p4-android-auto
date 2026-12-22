@@ -1,4 +1,5 @@
 #include "aa_stub.h"
+#include "rpi_aa_bt.h"
 #include "rpi_aa_server.h"
 #include "rpi_fbdev.h"
 #include "touch_input.h"
@@ -76,13 +77,19 @@ void aa_stub_init(void)
     lv_obj_center(btn_lbl);
 }
 
+static void update_status_text(void)
+{
+    if (!s_status_lbl) return;
+    char buf[340];
+    snprintf(buf, sizeof(buf), "%s\n%s", rpi_aa_server_status(), rpi_aa_bt_status());
+    lv_label_set_text(s_status_lbl, buf);
+}
+
 void aa_stub_show(bool show)
 {
     if (!s_overlay) return;
     if (show) {
-        if (s_status_lbl) {
-            lv_label_set_text(s_status_lbl, rpi_aa_server_status());
-        }
+        update_status_text();
         lv_obj_clear_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(s_overlay);
         fprintf(stderr, "aa_stub: shown\n");
