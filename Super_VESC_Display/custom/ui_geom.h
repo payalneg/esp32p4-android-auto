@@ -52,6 +52,15 @@
  * whole Montserrat range), so this costs no flash. Screens that fit their own
  * font to the space they have — settings_dropdown_fit_font, the wide captions
  * — start from this size and step down from there. */
-#define UI_FONT_MENU  (UI_W < 640 ? &lv_font_montserrat_18 : &lv_font_montserrat_24)
+LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_12)
+LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_14)
+LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_16)
+LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_18)
+LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_20)
+
+#define UI_FONT_MENU  (UI_W < 640 ? &lv_font_Orbitron_SemiBold_16 : &lv_font_Orbitron_SemiBold_18)
+#define UI_FONT_SM    (&lv_font_Orbitron_SemiBold_12)
+#define UI_FONT_MD    (&lv_font_Orbitron_SemiBold_14)
+#define UI_FONT_LG    (&lv_font_Orbitron_SemiBold_20)
 
 #endif /* UI_GEOM_H */

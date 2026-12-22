@@ -150,14 +150,14 @@ static void style_dropdown(lv_obj_t *dd)
 {
     lv_obj_set_style_bg_color(dd, lv_color_hex(COL_BTN), 0);
     lv_obj_set_style_text_color(dd, lv_color_hex(COL_TEXT), 0);
-    lv_obj_set_style_text_font(dd, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(dd, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_radius(dd, 6, 0);
     lv_obj_set_style_border_width(dd, 0, 0);
     lv_obj_t *list = lv_dropdown_get_list(dd);
     if (list) {
         lv_obj_set_style_bg_color(list, lv_color_hex(COL_PANEL), 0);
         lv_obj_set_style_text_color(list, lv_color_hex(COL_TEXT), 0);
-        lv_obj_set_style_text_font(list, &lv_font_montserratMedium_16, 0);
+        lv_obj_set_style_text_font(list, &lv_font_Orbitron_SemiBold_14, 0);
         lv_obj_set_style_max_height(list, 360, 0);
     }
 }
@@ -435,7 +435,7 @@ static lv_obj_t *row_name_label(vt_row_t *r, lv_obj_t *row, const char *txt)
     lv_obj_set_pos(lbl, 0, 4);
     lv_label_set_text(lbl, txt);
     lv_obj_set_style_text_color(lbl, lv_color_hex(COL_TEXT), 0);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(lbl, &lv_font_Orbitron_SemiBold_14, 0);
     r->name_lbl = lbl;
     return lbl;
 }
@@ -493,7 +493,7 @@ static void build_numeric_row(vt_row_t *r, const vc_param_t *p)
     lv_obj_set_width(val, 100);
     lv_obj_align(val, LV_ALIGN_TOP_RIGHT, -64, 10);
     lv_obj_set_style_text_color(val, lv_color_hex(COL_CYAN), 0);
-    lv_obj_set_style_text_font(val, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(val, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_align(val, LV_TEXT_ALIGN_CENTER, 0);
     r->value_lbl = val;
     lv_obj_t *plus = small_step_btn(row, 0, "+", COL_CYAN, num_inc_cb, r);
@@ -598,7 +598,7 @@ static void build_bitfield_row(vt_row_t *r, const vc_param_t *p)
         lv_label_set_text(bl, vc_str(t, t->enum_name_offsets[p->enum_off + b]));
         lv_obj_align(bl, LV_ALIGN_LEFT_MID, 52, 0);
         lv_obj_set_style_text_color(bl, lv_color_hex(COL_DIM), 0);
-        lv_obj_set_style_text_font(bl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(bl, &lv_font_Orbitron_SemiBold_12, 0);
     }
     mark_row_dirty_color(r);
 }
@@ -611,7 +611,7 @@ static void build_string_row(vt_row_t *r, const vc_param_t *p)
     lv_obj_set_pos(val, 360, 6);
     lv_label_set_text(val, "(text - read-only)");
     lv_obj_set_style_text_color(val, lv_color_hex(COL_DIM), 0);
-    lv_obj_set_style_text_font(val, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(val, &lv_font_Orbitron_SemiBold_14, 0);
 }
 
 static void build_separator(const char *label)
@@ -1068,7 +1068,7 @@ static lv_obj_t *dlg_btn(lv_obj_t *parent, int x, int y, int w, const char *txt,
     lv_obj_set_size(b, w, 44);
     lv_obj_set_pos(b, x, y);
     style_btn(b, bg);
-    lv_obj_set_style_text_font(b, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(b, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, txt); lv_obj_center(l);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return b;
@@ -1101,19 +1101,19 @@ static void detect_cb(lv_event_t *e)
     lv_obj_set_pos(s_foc_result_lbl, 12, 44);
     lv_obj_set_width(s_foc_result_lbl, 400);
     lv_obj_set_style_text_color(s_foc_result_lbl, lv_color_hex(COL_CYAN), 0);
-    lv_obj_set_style_text_font(s_foc_result_lbl, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_foc_result_lbl, &lv_font_Orbitron_SemiBold_14, 0);
     foc_result_refresh();
 
     /* tc stepper (current-loop time constant, for Kp/Ki) */
     lv_obj_t *tcl = lv_label_create(dlg);
     lv_label_set_text(tcl, "tc (us)"); lv_obj_set_pos(tcl, 12, 302);
     lv_obj_set_style_text_color(tcl, lv_color_hex(COL_TEXT), 0);
-    lv_obj_set_style_text_font(tcl, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(tcl, &lv_font_Orbitron_SemiBold_14, 0);
     dlg_step_btn(dlg, 120, 296, "-", COL_RED, tc_dec_cb);
     s_tc_lbl = lv_label_create(dlg);
     lv_obj_set_pos(s_tc_lbl, 178, 304); lv_obj_set_width(s_tc_lbl, 64);
     lv_obj_set_style_text_color(s_tc_lbl, lv_color_hex(COL_CYAN), 0);
-    lv_obj_set_style_text_font(s_tc_lbl, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_tc_lbl, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_align(s_tc_lbl, LV_TEXT_ALIGN_CENTER, 0);
     dlg_step_btn(dlg, 252, 296, "+", COL_CYAN, tc_inc_cb);
     tc_refresh();
@@ -1122,12 +1122,12 @@ static void detect_cb(lv_event_t *e)
     lv_obj_t *pll = lv_label_create(dlg);
     lv_label_set_text(pll, "Loss (W)"); lv_obj_set_pos(pll, 12, 358);
     lv_obj_set_style_text_color(pll, lv_color_hex(COL_TEXT), 0);
-    lv_obj_set_style_text_font(pll, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(pll, &lv_font_Orbitron_SemiBold_14, 0);
     dlg_step_btn(dlg, 120, 352, "-", COL_RED, detect_pl_dec_cb);
     s_detect_pl_lbl = lv_label_create(dlg);
     lv_obj_set_pos(s_detect_pl_lbl, 178, 360); lv_obj_set_width(s_detect_pl_lbl, 64);
     lv_obj_set_style_text_color(s_detect_pl_lbl, lv_color_hex(COL_ORANGE), 0);
-    lv_obj_set_style_text_font(s_detect_pl_lbl, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_detect_pl_lbl, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_align(s_detect_pl_lbl, LV_TEXT_ALIGN_CENTER, 0);
     dlg_step_btn(dlg, 252, 352, "+", COL_CYAN, detect_pl_inc_cb);
     detect_pl_refresh();
@@ -1212,7 +1212,7 @@ static void restore_cb(lv_event_t *e)
         lv_obj_set_width(b, lv_pct(100));
         lv_obj_set_height(b, 44);
         style_btn(b, COL_BTN);
-        lv_obj_set_style_text_font(b, &lv_font_montserratMedium_16, 0);
+        lv_obj_set_style_text_font(b, &lv_font_Orbitron_SemiBold_14, 0);
         lv_obj_t *l = lv_label_create(b); lv_label_set_text(l, lbl); lv_obj_center(l);
         lv_obj_add_event_cb(b, restore_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
@@ -1330,7 +1330,7 @@ static void vt_build_screen(void)
     lv_obj_set_pos(s_emu_banner, narrow ? 8 : 300, narrow ? UI_H - 84 : 18);
     lv_obj_set_width(s_emu_banner, narrow ? UI_W - 16 : 270);
     lv_obj_set_style_text_color(s_emu_banner, lv_color_hex(COL_ORANGE), 0);
-    lv_obj_set_style_text_font(s_emu_banner, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_emu_banner, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_align(s_emu_banner, LV_TEXT_ALIGN_RIGHT, 0);
 
     /* Dual-head selector — only when a second head is configured. Sits in the
@@ -1440,7 +1440,7 @@ static void vt_build_screen(void)
     lv_obj_set_width(s_status, narrow ? UI_W - 16 : 304);
     lv_label_set_text(s_status, "");
     lv_obj_set_style_text_color(s_status, lv_color_hex(COL_DIM), 0);
-    lv_obj_set_style_text_font(s_status, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_status, &lv_font_Orbitron_SemiBold_14, 0);
 
     lv_obj_add_event_cb(s_screen, screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);
 }
@@ -1591,7 +1591,7 @@ static lv_obj_t *make_footer_btn(const char *txt, int x, int w, uint32_t bg, lv_
     lv_obj_set_pos(btn, x, UI_H - 64);
     lv_obj_set_size(btn, w, 50);
     style_btn(btn, bg);
-    lv_obj_set_style_text_font(btn, &lv_font_montserratMedium_16, 0);  /* 5 buttons → narrower */
+    lv_obj_set_style_text_font(btn, &lv_font_Orbitron_SemiBold_14, 0);  /* 5 buttons → narrower */
     lv_obj_t *l = lv_label_create(btn);
     lv_label_set_text(l, txt);
     lv_obj_center(l);

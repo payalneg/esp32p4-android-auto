@@ -224,30 +224,30 @@ void show_can_debug(void)
     s_state_lbl = lv_label_create(panel);
     lv_obj_set_width(s_state_lbl, lv_pct(100));
     lv_label_set_text(s_state_lbl, "CAN --");
-    lv_obj_set_style_text_font(s_state_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_state_lbl, &lv_font_Orbitron_SemiBold_12, 0);
     lv_obj_set_style_text_color(s_state_lbl, lv_color_hex(COL_DIM), 0);
 
     s_err1_lbl = lv_label_create(panel);
     lv_obj_set_width(s_err1_lbl, lv_pct(100));
     lv_label_set_text(s_err1_lbl, "Errors: --");
-    lv_obj_set_style_text_font(s_err1_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_err1_lbl, &lv_font_Orbitron_SemiBold_12, 0);
     lv_obj_set_style_text_color(s_err1_lbl, lv_color_hex(COL_DIM), 0);
 
     s_err2_lbl = lv_label_create(panel);
     lv_obj_set_width(s_err2_lbl, lv_pct(100));
     lv_label_set_text(s_err2_lbl, "Failed --");
-    lv_obj_set_style_text_font(s_err2_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_err2_lbl, &lv_font_Orbitron_SemiBold_12, 0);
     lv_obj_set_style_text_color(s_err2_lbl, lv_color_hex(COL_DIM), 0);
 
     s_frames_cnt_lbl = lv_label_create(panel);
     lv_obj_set_width(s_frames_cnt_lbl, lv_pct(100));
     lv_label_set_text(s_frames_cnt_lbl, "Frames: --");
-    lv_obj_set_style_text_font(s_frames_cnt_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_frames_cnt_lbl, &lv_font_Orbitron_SemiBold_12, 0);
     lv_obj_set_style_text_color(s_frames_cnt_lbl, lv_color_hex(COL_TEXT), 0);
 
     lv_obj_t *hdr = lv_label_create(panel);
     lv_label_set_text(hdr, "Traffic (newest first)");
-    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(hdr, &lv_font_Orbitron_SemiBold_12, 0);
     lv_obj_set_style_text_color(hdr, lv_color_hex(COL_ACCENT), 0);
     lv_obj_set_style_pad_top(hdr, 4, 0);
 
@@ -256,7 +256,7 @@ void show_can_debug(void)
     lv_label_set_long_mode(legend, LV_LABEL_LONG_DOT);
     lv_label_set_text(legend,
                       "id = [packet type << 8 | node], node = low byte");
-    lv_obj_set_style_text_font(legend, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(legend, &lv_font_Orbitron_SemiBold_12, 0);
     lv_obj_set_style_text_color(legend, lv_color_hex(COL_DIM), 0);
 
     lv_obj_t *box = lv_obj_create(panel);
@@ -273,7 +273,7 @@ void show_can_debug(void)
     s_frame_lbl = lv_label_create(box);
     lv_obj_set_width(s_frame_lbl, lv_pct(100));
     lv_label_set_long_mode(s_frame_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_frame_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_frame_lbl, &lv_font_Orbitron_SemiBold_12, 0);
     lv_obj_set_style_text_color(s_frame_lbl, lv_color_hex(COL_TEXT), 0);
     lv_label_set_text(s_frame_lbl, "No frames captured yet.");
 

@@ -599,7 +599,7 @@ static void build_screen(void)
     lv_table_set_col_width(s_table, 4, UI_SX(170));
     lv_obj_set_style_bg_color(s_table, lv_color_hex(COL_PANEL), LV_PART_ITEMS);
     lv_obj_set_style_text_color(s_table, lv_color_hex(COL_TEXT), LV_PART_ITEMS);
-    lv_obj_set_style_text_font(s_table, &lv_font_montserratMedium_16, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(s_table, &lv_font_Orbitron_SemiBold_14, LV_PART_ITEMS);
     lv_obj_set_style_border_color(s_table, lv_color_hex(COL_BTN), LV_PART_ITEMS);
     lv_obj_set_style_pad_top(s_table, 10, LV_PART_ITEMS);
     lv_obj_set_style_pad_bottom(s_table, 10, LV_PART_ITEMS);
@@ -615,7 +615,7 @@ static void build_screen(void)
     s_totals = lv_label_create(s_list_view);
     lv_obj_set_pos(s_totals, 12, 392);
     lv_obj_set_style_text_color(s_totals, lv_color_hex(COL_DIM), 0);
-    lv_obj_set_style_text_font(s_totals, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_totals, &lv_font_Orbitron_SemiBold_14, 0);
     lv_label_set_text(s_totals, "");
 
     s_empty_lbl = lv_label_create(s_list_view);
@@ -638,7 +638,7 @@ static void build_screen(void)
     s_summary = lv_label_create(s_detail_view);
     lv_obj_set_pos(s_summary, 16, 4);
     lv_obj_set_style_text_color(s_summary, lv_color_hex(COL_TEXT), 0);
-    lv_obj_set_style_text_font(s_summary, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_summary, &lv_font_Orbitron_SemiBold_14, 0);
     lv_label_set_text(s_summary, "");
 
     /* Delete-trip button — top-right of the detail view, clear of the summary
@@ -655,7 +655,7 @@ static void build_screen(void)
     int bw   = step - 8;
     for (int i = 0; i < s_metric_count; i++) {
         lv_obj_t *b = make_btn(s_detail_view, 4 + i * step, 92, bw, 40, 6, COL_BTN,
-                               s_metric_names[i], &lv_font_montserratMedium_16,
+                               s_metric_names[i], &lv_font_Orbitron_SemiBold_14,
                                metric_btn_cb, (void *)(intptr_t)i);
         s_metric_btns[i] = b;
         style_metric_btn(b, i == 0);   /* overrides bg/text colour for the selection */
@@ -664,7 +664,7 @@ static void build_screen(void)
     s_chart_title = lv_label_create(s_detail_view);
     lv_obj_set_pos(s_chart_title, 16, 146);
     lv_obj_set_style_text_color(s_chart_title, lv_color_hex(COL_DIM), 0);
-    lv_obj_set_style_text_font(s_chart_title, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_chart_title, &lv_font_Orbitron_SemiBold_14, 0);
     lv_label_set_text(s_chart_title, "");
 
     s_chart = lv_chart_create(s_detail_view);
@@ -697,7 +697,7 @@ static void build_screen(void)
         lv_obj_set_pos(yl, 2, 186 + (204 * i) / 4 - 8);
         lv_obj_set_style_text_align(yl, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_color(yl, lv_color_hex(COL_DIM), 0);
-        lv_obj_set_style_text_font(yl, &lv_font_montserratMedium_16, 0);
+        lv_obj_set_style_text_font(yl, &lv_font_Orbitron_SemiBold_14, 0);
         lv_label_set_text(yl, "");
         s_ylbl[i] = yl;
     }
@@ -710,7 +710,7 @@ static void build_screen(void)
         lv_obj_set_pos(xl, 56 + ((UI_W - 82) * i) / 4 - 26, 403);
         lv_obj_set_style_text_align(xl, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(xl, lv_color_hex(COL_DIM), 0);
-        lv_obj_set_style_text_font(xl, &lv_font_montserratMedium_16, 0);
+        lv_obj_set_style_text_font(xl, &lv_font_Orbitron_SemiBold_14, 0);
         lv_label_set_text(xl, "");
         s_xlbl[i] = xl;
     }

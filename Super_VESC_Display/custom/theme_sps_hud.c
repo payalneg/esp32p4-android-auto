@@ -23,6 +23,7 @@
 */
 
 #include "theme_sps_hud.h"
+#include "ui_geom.h"
 #include "dashboard_theme.h"
 #include "settings_wrapper.h"
 #include "sps_hud_icons.h"
@@ -1077,7 +1078,7 @@ static lv_obj_t *sps_create(void)
     lv_obj_set_style_radius(s.music_tile, 6, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s.music_tile, 0, LV_PART_MAIN);
 
-    s.song_lbl = mk_lbl(s.music_tile, "", &lv_font_montserrat_16, SPS_MUTED,
+    s.song_lbl = mk_lbl(s.music_tile, "", &lv_font_Orbitron_SemiBold_14, SPS_MUTED,
                         12, 18, 380, LV_TEXT_ALIGN_CENTER);
     lv_label_set_long_mode(s.song_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_add_flag(s.song_lbl, LV_OBJ_FLAG_HIDDEN);
@@ -1096,7 +1097,7 @@ static lv_obj_t *sps_create(void)
 
     s.nav_img = lv_img_create(s.nav_box);
     lv_obj_set_pos(s.nav_img, 10, 6);
-    s.nav_lbl = mk_lbl(s.nav_box, "", &lv_font_montserrat_18, SPS_WHITE,
+    s.nav_lbl = mk_lbl(s.nav_box, "", &lv_font_Orbitron_SemiBold_16, SPS_WHITE,
                        64, 16, 328, LV_TEXT_ALIGN_LEFT);
     lv_label_set_long_mode(s.nav_lbl, LV_LABEL_LONG_DOT);
     lv_obj_add_flag(s.nav_box, LV_OBJ_FLAG_HIDDEN);

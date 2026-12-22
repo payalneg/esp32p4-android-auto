@@ -363,7 +363,7 @@ static lv_obj_t *mk_btn(int x, int y, int w, int h, uint32_t bg,
     lv_obj_set_size(b, w, h);
     lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
     lv_obj_set_style_radius(b, 6, 0);
-    lv_obj_set_style_text_font(b, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(b, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, txt);
     lv_obj_center(l);
@@ -451,7 +451,7 @@ void show_lisp_editor(void)
     lv_obj_set_width(s_status, UI_W - 18);
     lv_label_set_text(s_status, "");
     lv_obj_set_style_text_color(s_status, lv_color_hex(COL_DIM), 0);
-    lv_obj_set_style_text_font(s_status, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_status, &lv_font_Orbitron_SemiBold_14, 0);
 
     /* keyboard (created last so it draws on top); hidden until a field is focused */
     s_kb = lv_keyboard_create(s_screen);

@@ -171,7 +171,7 @@ static void add_section(lv_obj_t *list, const char *txt)
     lv_obj_t *s = lv_label_create(list);
     lv_label_set_text(s, txt);
     lv_obj_set_style_text_color(s, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_set_style_text_font(s, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_pad_top(s, 8, 0);
 }
 
@@ -609,7 +609,7 @@ void show_bms_settings(void)
     lv_obj_set_width(s_cells_head, lv_pct(100));
     lv_label_set_text(s_cells_head, "--");
     lv_obj_set_style_text_color(s_cells_head, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_set_style_text_font(s_cells_head, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s_cells_head, &lv_font_Orbitron_SemiBold_14, 0);
 
     for (int i = 0; i < BMS_BATTERY_MAX_CELLS; i++) {
         lv_obj_t *c = lv_obj_create(s_cells_list);
@@ -622,7 +622,7 @@ void show_bms_settings(void)
         lv_obj_t *l = lv_label_create(c);
         lv_label_set_text(l, "--");
         lv_obj_center(l);
-        lv_obj_set_style_text_font(l, &lv_font_montserratMedium_16, 0);
+        lv_obj_set_style_text_font(l, &lv_font_Orbitron_SemiBold_14, 0);
         lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
         s_cell_tile[i] = c;
         s_cell_lbl[i] = l;

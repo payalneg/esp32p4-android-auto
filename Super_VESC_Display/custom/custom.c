@@ -269,8 +269,8 @@ void ui_dropdown_fit_font(lv_obj_t *dd)
      * a narrow dropdown the *wider* Medium 16 and clip an option that used to
      * fit. */
     const lv_font_t *const sizes[] = {
-        UI_FONT_MENU, &lv_font_montserrat_20, &lv_font_montserratMedium_16,
-        &lv_font_montserrat_14,
+        UI_FONT_MENU, &lv_font_Orbitron_SemiBold_16, &lv_font_Orbitron_SemiBold_14,
+        &lv_font_Orbitron_SemiBold_12,
     };
     const char *opts = lv_dropdown_get_options(dd);
     if (!opts) return;
@@ -337,7 +337,7 @@ static lv_obj_t *settings_heading_create(lv_obj_t *parent, int y, const char *te
      * 20 px face, which makes the first two rungs the same size — harmless,
      * the loop simply settles on it one step sooner. */
     const lv_font_t *const sizes[] = {
-        UI_FONT_MENU, &lv_font_montserrat_20, &lv_font_montserratMedium_16,
+        UI_FONT_MENU, &lv_font_Orbitron_SemiBold_16, &lv_font_Orbitron_SemiBold_14,
     };
     const lv_font_t *font = sizes[sizeof sizes / sizeof sizes[0] - 1];
     for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
@@ -480,7 +480,7 @@ static void settings_tabs_build(lv_obj_t *screen)
             lv_obj_t *l = lv_label_create(b);
             lv_label_set_text(l, names[i]);
             lv_obj_set_pos(l, 42, 14);
-            lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+            lv_obj_set_style_text_font(l, &lv_font_Orbitron_SemiBold_14, 0);
             s_settings_tab_lbls[i] = l;
         } else {
             lv_obj_set_pos(b, x0 + i * (nw + gap), SETTINGS_TABBAR_Y);
@@ -489,7 +489,7 @@ static void settings_tabs_build(lv_obj_t *screen)
 
             lv_obj_t *l = lv_label_create(b);
             lv_label_set_text(l, names[i]);
-            lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+            lv_obj_set_style_text_font(l, &lv_font_Orbitron_SemiBold_14, 0);
             lv_obj_center(l);
             s_settings_tab_lbls[i] = l;
         }
@@ -2392,7 +2392,7 @@ static void qr_tile_create(lv_obj_t *parent, int x, int y,
         lv_label_set_long_mode(ft, LV_LABEL_LONG_DOT);
         lv_obj_set_width(ft, 308);
         lv_obj_set_style_text_color(ft, lv_color_hex(0xa0a8b0), 0);
-        lv_obj_set_style_text_font(ft, &lv_font_montserratMedium_16, 0);
+        lv_obj_set_style_text_font(ft, &lv_font_Orbitron_SemiBold_14, 0);
         lv_obj_set_style_text_align(ft, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(ft, LV_ALIGN_BOTTOM_MID, 0, 0);
     }
@@ -2730,6 +2730,17 @@ void settings_ui_init(lv_ui *ui) {
     
     // Initialize modules
     settings_wrapper_init();
+
+    /* Use Orbitron as the global default LVGL theme font across all screens. */
+    lv_disp_t *disp = lv_disp_get_default();
+    if (disp) {
+        lv_disp_set_theme(disp,
+                          lv_theme_default_init(disp,
+                                                lv_color_hex(0x00E676),
+                                                lv_color_hex(0x38BDF8),
+                                                true,
+                                                &lv_font_Orbitron_SemiBold_14));
+    }
     
 #ifdef LV_REALDEVICE
     // Initialize vesc_limits only on real device
@@ -2758,7 +2769,7 @@ void settings_ui_init(lv_ui *ui) {
         lv_obj_set_style_radius(ui->settings_exit_button, 6, 0);
         lv_obj_set_style_shadow_width(ui->settings_exit_button, 0, 0);
         lv_obj_set_style_text_color(ui->settings_exit_button, lv_color_hex(0xF4F7FA), 0);
-        lv_obj_set_style_text_font(ui->settings_exit_button, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_font(ui->settings_exit_button, &lv_font_Orbitron_SemiBold_14, 0);
         if (ui->settings_exit_button_label) {
             lv_label_set_text(ui->settings_exit_button_label, "BACK");
         }
@@ -2938,7 +2949,7 @@ void settings_ui_init(lv_ui *ui) {
         lv_obj_set_pos(voff_hint, SETTINGS_MARGIN, y_pos + 56);
         lv_obj_set_width(voff_hint, SETTINGS_FULL_W);
         lv_obj_set_style_text_color(voff_hint, lv_color_hex(0x6B7485), 0);
-        lv_obj_set_style_text_font(voff_hint, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(voff_hint, &lv_font_Orbitron_SemiBold_12, 0);
     }
     y_pos += SETTINGS_ROW_H + 34;
     
@@ -3420,7 +3431,7 @@ void settings_ui_init(lv_ui *ui) {
     lv_label_set_text(settings_vesc_emulator_hint, "Restart required");
     settings_hint_place(settings_vesc_emulator_hint, 220, y_pos + 22);
     lv_obj_set_style_text_color(settings_vesc_emulator_hint, lv_color_hex(0x999999), 0);
-    lv_obj_set_style_text_font(settings_vesc_emulator_hint, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(settings_vesc_emulator_hint, &lv_font_Orbitron_SemiBold_12, 0);
 
     y_pos += SETTINGS_ROW_H;
 
@@ -3477,7 +3488,7 @@ void settings_ui_init(lv_ui *ui) {
     lv_label_set_text(settings_aa_autoconnect_hint, "Reconnect to last phone on power-on");
     settings_hint_place(settings_aa_autoconnect_hint, 250, y_pos + 22);
     lv_obj_set_style_text_color(settings_aa_autoconnect_hint, lv_color_hex(0x999999), 0);
-    lv_obj_set_style_text_font(settings_aa_autoconnect_hint, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(settings_aa_autoconnect_hint, &lv_font_Orbitron_SemiBold_12, 0);
 
     y_pos += SETTINGS_ROW_H;
 #endif /* UI_HAS_ANDROID_AUTO */
@@ -3505,7 +3516,7 @@ void settings_ui_init(lv_ui *ui) {
     lv_label_set_text(settings_units_hint, "Off = km / km/h, On = miles / mph");
     settings_hint_place(settings_units_hint, 230, y_pos + 22);
     lv_obj_set_style_text_color(settings_units_hint, lv_color_hex(0x999999), 0);
-    lv_obj_set_style_text_font(settings_units_hint, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(settings_units_hint, &lv_font_Orbitron_SemiBold_12, 0);
 
     y_pos += SETTINGS_ROW_H;
 
@@ -3530,7 +3541,7 @@ void settings_ui_init(lv_ui *ui) {
     lv_label_set_text(settings_temp_unit_hint, "Off = Celsius, On = Fahrenheit");
     settings_hint_place(settings_temp_unit_hint, 230, y_pos + 22);
     lv_obj_set_style_text_color(settings_temp_unit_hint, lv_color_hex(0x999999), 0);
-    lv_obj_set_style_text_font(settings_temp_unit_hint, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(settings_temp_unit_hint, &lv_font_Orbitron_SemiBold_12, 0);
 
     y_pos += SETTINGS_ROW_H;
 
@@ -3599,7 +3610,7 @@ void settings_ui_init(lv_ui *ui) {
         lv_obj_set_pos(odo_hint, SETTINGS_MARGIN, y_pos + 54);
         lv_obj_set_width(odo_hint, SETTINGS_FULL_W);
         lv_obj_set_style_text_color(odo_hint, lv_color_hex(0x999999), 0);
-        lv_obj_set_style_text_font(odo_hint, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(odo_hint, &lv_font_Orbitron_SemiBold_12, 0);
     }
     y_pos += SETTINGS_ROW_H + 18;
 
@@ -3844,7 +3855,7 @@ void settings_ui_init(lv_ui *ui) {
 #endif
     lv_obj_set_pos(fw_label, 20, y_pos);
     lv_obj_set_style_text_color(fw_label, lv_color_hex(0x00E676), 0);
-    lv_obj_set_style_text_font(fw_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(fw_label, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_line_space(fw_label, 4, 0);
 
     /* CAN bus health, next to the version block. Refreshed live by
@@ -3853,7 +3864,7 @@ void settings_ui_init(lv_ui *ui) {
     settings_can_health_label = lv_label_create(parent);
     lv_obj_set_pos(settings_can_health_label, SETTINGS_WIDE_X, y_pos);
     lv_obj_set_style_text_color(settings_can_health_label, lv_color_hex(0x00E676), 0);
-    lv_obj_set_style_text_font(settings_can_health_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(settings_can_health_label, &lv_font_Orbitron_SemiBold_14, 0);
     s_can_health_last[0] = '\0';          /* fresh label — force first paint */
     settings_can_health_refresh();
     if (!s_can_health_tmr) {
@@ -3999,6 +4010,17 @@ void custom_init_once(void)
     done = true;
 
     settings_wrapper_init();
+
+    /* Use Orbitron as the global default LVGL theme font across all screens. */
+    lv_disp_t *disp = lv_disp_get_default();
+    if (disp) {
+        lv_disp_set_theme(disp,
+                          lv_theme_default_init(disp,
+                                                lv_color_hex(0x00E676),
+                                                lv_color_hex(0x38BDF8),
+                                                true,
+                                                &lv_font_Orbitron_SemiBold_14));
+    }
 
 #ifdef LV_REALDEVICE
     /* Watch for the one-time backup-FS format and show a notice while it runs. */

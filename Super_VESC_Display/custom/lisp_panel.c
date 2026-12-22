@@ -127,7 +127,7 @@ static lv_obj_t *row_label(lv_obj_t *row, const char *text, uint32_t color)
     lv_obj_set_width(l, lv_pct(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
-    lv_obj_set_style_text_font(l, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(l, &lv_font_Orbitron_SemiBold_14, 0);
     return l;
 }
 

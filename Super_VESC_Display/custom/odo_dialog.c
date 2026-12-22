@@ -167,7 +167,7 @@ void show_odo_set_dialog(void)
     lv_label_set_text(title, "Set odometer");
     lv_obj_set_pos(title, 20, 12);
     lv_obj_set_style_text_color(title, lv_color_hex(COL_TEXT), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &lv_font_Orbitron_SemiBold_18, 0);
 
     lv_obj_t *unit = lv_label_create(s_modal);
     lv_label_set_text(unit, settings_wrapper_get_use_imperial()
@@ -175,7 +175,7 @@ void show_odo_set_dialog(void)
                                 : "Total distance in kilometres");
     lv_obj_set_pos(unit, 20, 44);
     lv_obj_set_style_text_color(unit, lv_color_hex(COL_DIM), 0);
-    lv_obj_set_style_text_font(unit, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(unit, &lv_font_Orbitron_SemiBold_12, 0);
 
     /* Current value, in the same units, ready to be replaced. */
     char cur[16];
@@ -187,7 +187,7 @@ void show_odo_set_dialog(void)
     lv_textarea_set_accepted_chars(s_ta, "0123456789");
     lv_textarea_set_max_length(s_ta, 6);
     lv_textarea_set_text(s_ta, cur);
-    lv_obj_set_style_text_font(s_ta, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(s_ta, &lv_font_Orbitron_SemiBold_18, 0);
     lv_obj_set_style_text_color(s_ta, lv_color_hex(COL_ACCENT), 0);
     lv_obj_set_style_bg_color(s_ta, lv_color_hex(0x07090A), 0);
     lv_obj_set_style_border_width(s_ta, 1, 0);
@@ -197,7 +197,7 @@ void show_odo_set_dialog(void)
     lv_label_set_text(s_msg, "");
     lv_obj_set_pos(s_msg, 20, 124);
     lv_obj_set_style_text_color(s_msg, lv_color_hex(COL_RED), 0);
-    lv_obj_set_style_text_font(s_msg, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(s_msg, &lv_font_Orbitron_SemiBold_14, 0);
 
     /* Buttons on the bottom-right of the modal. */
     lv_obj_t *cancel = make_button(s_modal, "Cancel", COL_BTN, 140, 50, cancel_cb);
