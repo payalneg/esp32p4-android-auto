@@ -10,5 +10,6 @@ void rpi_fbdev_deinit(void);
 lv_disp_t *rpi_fbdev_register_lvgl(void);
 uint8_t *rpi_fbdev_get_mem(uint32_t *out_w, uint32_t *out_h, uint32_t *out_stride);
 void rpi_fbdev_set_video_active(bool active);
+bool rpi_fbdev_is_video_active(void);
 
 #endif /* RPI_FBDEV_H */

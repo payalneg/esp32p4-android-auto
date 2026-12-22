@@ -175,3 +175,8 @@ void rpi_fbdev_set_video_active(bool active)
 {
     s_video_active = active;
 }
+
+bool rpi_fbdev_is_video_active(void)
+{
+    return s_video_active;
+}

@@ -37,9 +37,10 @@ static int32_t s_slot_x[MAX_MT_SLOTS];
 static int32_t s_slot_y[MAX_MT_SLOTS];
 static bool s_using_mt = false;
 
-/* 3-finger tap gesture for Android Auto stub */
+/* 3-finger tap gesture for Android Auto / VESC dashboard toggle */
 static rpi_three_finger_cb_t s_three_finger_cb = NULL;
 static bool                  s_three_finger_fired = false;
+static uint32_t              s_last_3f_ms = 0;
 
 static lv_indev_drv_t s_indev_drv;
 
@@ -253,9 +254,16 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                     }
                 }
                 if (active_count >= 3) {
+                    bool was_pressed = s_pressed;
                     s_pressed = false;
-                    if (!s_three_finger_fired) {
+                    uint32_t now = rpi_tick_ms();
+                    if (!s_three_finger_fired && (now - s_last_3f_ms >= 450U)) {
                         s_three_finger_fired = true;
+                        s_last_3f_ms = now;
+                        if (was_pressed && rpi_touch_get_mode() == TOUCH_MODE_AA) {
+                            /* Release any initial single-finger press before leaving AA */
+                            rpi_touch_forward_to_aa((uint16_t)s_x, (uint16_t)s_y, false);
+                        }
                         if (s_three_finger_cb) {
                             s_three_finger_cb();
                         }

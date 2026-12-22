@@ -20,6 +20,9 @@ esp_err_t display_video_init(void)
 esp_err_t display_video_show_yuv420(const uint8_t *yuv,
                                     uint16_t src_w, uint16_t src_h)
 {
+    if (!rpi_fbdev_is_video_active()) {
+        return ESP_OK;
+    }
     if (!yuv || src_w == 0 || src_h == 0) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -36,6 +39,7 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
     uint32_t uv_stride = src_w / 2U;
 
     for (uint32_t dy = 0; dy < dst_h; dy++) {
+        if (!rpi_fbdev_is_video_active()) break;
         uint32_t sy = (dy * src_h) / dst_h;
         const uint8_t *y_row = y_plane + sy * src_w;
         const uint8_t *u_row = u_plane + (sy >> 1) * uv_stride;
