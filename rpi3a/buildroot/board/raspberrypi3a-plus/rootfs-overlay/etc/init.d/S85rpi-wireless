@@ -27,11 +27,20 @@ case "$1" in
 
         # Bring up WiFi AP for Android Auto Wireless (192.168.4.1/24) if wlan0 is present
         if [ -d /sys/class/net/wlan0 ]; then
+            # Match original ESP32-P4 SSID format: AAHU-<last4hexMAC>
+            if [ -r /sys/class/net/wlan0/address ]; then
+                TAIL4="$(cat /sys/class/net/wlan0/address | awk -F: '{printf "%s%s", toupper($5), toupper($6)}')"
+                if [ -n "$TAIL4" ]; then
+                    SSID="AAHU-${TAIL4}"
+                    sed -i "s/^ssid=.*/ssid=${SSID}/" /etc/hostapd-aa.conf 2>/dev/null || true
+                    sed -i "s/^SSID=.*/SSID=${SSID}/" /etc/vesc-display/aa-wifi.conf 2>/dev/null || true
+                fi
+            fi
             ip link set wlan0 up 2>/dev/null || true
             ip addr flush dev wlan0 2>/dev/null || true
             ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
             if [ -x /usr/sbin/hostapd ] && [ -f /etc/hostapd-aa.conf ]; then
-                hostapd -B /etc/hostapd-aa.conf 2>/dev/null || true
+                hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true
             fi
             if [ -x /usr/sbin/dnsmasq ] && [ -f /etc/dnsmasq-aa.conf ]; then
                 dnsmasq -C /etc/dnsmasq-aa.conf 2>/dev/null || true

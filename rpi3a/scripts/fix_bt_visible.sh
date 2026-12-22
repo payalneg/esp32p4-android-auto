@@ -16,35 +16,33 @@ pi() {
         root@192.168.7.2 "$@"
 }
 
-echo "Deploying main.conf, hostapd-aa.conf, and dropbear config..."
-pi 'mkdir -p /etc/bluetooth && cat > /etc/bluetooth/main.conf' < "$MAIN_CONF"
+echo "Deploying main.conf, hostapd-aa.conf, aa-wifi.conf, hostname, S85rpi-wireless, and dropbear..."
+pi 'mkdir -p /etc/bluetooth /etc/vesc-display && cat > /etc/bluetooth/main.conf' < "$MAIN_CONF"
 pi 'cat > /etc/hostapd-aa.conf' < "$HOSTAPD_CONF"
+pi 'cat > /etc/vesc-display/aa-wifi.conf' < "$OVERLAY/etc/vesc-display/aa-wifi.conf"
+pi 'cat > /etc/hostname && hostname -F /etc/hostname' < "$OVERLAY/etc/hostname"
+pi 'cat > /etc/init.d/S85rpi-wireless && chmod 0755 /etc/init.d/S85rpi-wireless' < "$OVERLAY/etc/init.d/S85rpi-wireless"
 pi 'cat > /etc/default/dropbear' < "$DROPBEAR_CONF"
 
-echo "Restarting hostapd and bluetoothd..."
+echo "Restarting hostapd, avahi, and bluetoothd..."
 pi 'killall hostapd 2>/dev/null || true
 sleep 1
 hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf || true
-sleep 1
+sleep 2
 echo "=== HOSTAPD LOG ==="
 cat /var/log/hostapd.log 2>&1 || true
-ps w | grep -E "hostapd|dnsmasq"
+/etc/init.d/S50avahi-daemon restart 2>/dev/null || true
 
-killall bluetoothd 2>/dev/null || true
+killall rpi-ble-adv.sh bluetoothd 2>/dev/null || true
 sleep 1
 nohup /usr/libexec/bluetooth/bluetoothd -n </dev/null >/var/log/bluetoothd.log 2>&1 &
 sleep 2
-bluetoothctl mgmt.public-addr B8:27:EB:F0:1D:74 || true
-sleep 1
 bluetoothctl power on || true
+bluetoothctl system-alias SuperVESCDisplay || true
 bluetoothctl discoverable-timeout 0 || true
 bluetoothctl discoverable on || true
 bluetoothctl pairable on || true
-# Start persistent BLE peripheral advertisement so BLE scanners see SuperVESC-AA
-pkill -f "bluetoothctl.*advertise" 2>/dev/null || true
-nohup sh -c "(printf 'menu advertise\nname SuperVESC-AA\ndiscoverable on\nback\nadvertise peripheral\n'; while true; do sleep 3600; done) | bluetoothctl" </dev/null >/var/log/ble-adv.log 2>&1 &
+nohup /usr/bin/rpi-ble-adv.sh </dev/null >/var/log/ble-adv.log 2>&1 &
 sleep 2
-echo "=== BLE ADV LOG ==="
-cat /var/log/ble-adv.log 2>&1 || true
 echo "=== BLUETOOTH SHOW ==="
-bluetoothctl show || true'
+bluetoothctl show | grep -E "Name|Alias|Class|Powered|Discoverable|Pairable|ActiveInstances" || true'
