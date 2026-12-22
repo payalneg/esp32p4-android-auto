@@ -34,11 +34,14 @@ struct rpi_sockaddr_rc {
     uint8_t      rc_channel;
 };
 
-/* Android Auto Wireless BT RFCOMM protocol constants */
+/* Android Auto Wireless BT RFCOMM + HFP Hands-Free (0x111E, required by Gearhead) */
 #define AA_BT_UUID               "4de17a00-52cb-11e6-bdf4-0800200c9a66"
 #define AA_BT_PROFILE_PATH       "/com/supervesc/aa_profile"
+#define HFP_HF_UUID              "0000111e-0000-1000-8000-00805f9b34fb"
+#define HFP_HF_PROFILE_PATH      "/com/supervesc/hfp_hf"
 #define AA_BT_AGENT_PATH         "/com/supervesc/bt_agent"
 #define AA_BT_RFCOMM_CHANNEL     8
+#define HFP_HF_RFCOMM_CHANNEL    7
 #define AA_BT_MSG_WIFI_START_REQ 1
 #define AA_BT_MSG_WIFI_INFO_REQ  2
 #define AA_BT_MSG_WIFI_INFO_RESP 3
@@ -257,6 +260,49 @@ static void *client_thread_fn(void *arg)
     return NULL;
 }
 
+/* Minimal HFP-HF (Hands-Free Unit) AT handshake so Android sees a connected Car Audio HF
+ * and triggers Android Auto Wireless over 4de17a00-52cb-11e6-bdf4-0800200c9a66. */
+static void *hfp_thread_fn(void *arg)
+{
+    int fd = (int)(intptr_t)arg;
+    fprintf(stderr, "rpi_aa_bt: HFP-HF connected (fd=%d), running SLC AT handshake\n", fd);
+
+    const char *cmds[] = {
+        "AT+BRSF=0\r",
+        "AT+CIND=?\r",
+        "AT+CIND?\r",
+        "AT+CMER=3,0,0,1\r",
+    };
+    char buf[256];
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]) && s_running; i++) {
+        if (write(fd, cmds[i], strlen(cmds[i])) <= 0) break;
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 300000 };
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(fd, &rfds);
+        if (select(fd + 1, &rfds, NULL, NULL, &tv) > 0) {
+            ssize_t n = read(fd, buf, sizeof(buf) - 1);
+            if (n <= 0) break;
+        }
+    }
+    fprintf(stderr, "rpi_aa_bt: HFP-HF SLC ready, holding link open for Android Auto\n");
+
+    while (s_running) {
+        struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(fd, &rfds);
+        int r = select(fd + 1, &rfds, NULL, NULL, &tv);
+        if (r < 0) break;
+        if (r == 0) continue;
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        if (n <= 0) break;
+    }
+    fprintf(stderr, "rpi_aa_bt: HFP-HF disconnected\n");
+    close(fd);
+    return NULL;
+}
+
 static void append_opt_str(DBusMessageIter *dict, const char *key, const char *val)
 {
     DBusMessageIter entry, var;
@@ -313,6 +359,45 @@ static void set_adapter_alias(DBusConnection *conn, const char *alias)
     dbus_message_unref(msg);
     if (reply) dbus_message_unref(reply);
     if (dbus_error_is_set(&err)) dbus_error_free(&err);
+}
+
+static bool register_hfp_profile(DBusConnection *conn)
+{
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.bluez", "/org/bluez",
+        "org.bluez.ProfileManager1", "RegisterProfile");
+    if (!msg) return false;
+
+    const char *path = HFP_HF_PROFILE_PATH;
+    const char *uuid = HFP_HF_UUID;
+    DBusMessageIter it, opts;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_OBJECT_PATH, &path);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &uuid);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &opts);
+    append_opt_str(&opts,  "Name", "Hands-Free unit");
+    append_opt_str(&opts,  "Role", "client");
+    append_opt_u16(&opts,  "Channel", HFP_HF_RFCOMM_CHANNEL);
+    append_opt_u16(&opts,  "Version", 0x0107);
+    append_opt_bool(&opts, "AutoConnect", TRUE);
+    append_opt_bool(&opts, "RequireAuthentication", FALSE);
+    append_opt_bool(&opts, "RequireAuthorization", FALSE);
+    dbus_message_iter_close_container(&it, &opts);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 3000, &err);
+    dbus_message_unref(msg);
+    bool ok = false;
+    if (reply) {
+        ok = (dbus_message_get_type(reply) != DBUS_MESSAGE_TYPE_ERROR);
+        dbus_message_unref(reply);
+    }
+    if (dbus_error_is_set(&err)) {
+        fprintf(stderr, "rpi_aa_bt: RegisterProfile(HFP) failed: %s\n", err.message ? err.message : err.name);
+        dbus_error_free(&err);
+    }
+    return ok;
 }
 
 static bool register_aa_profile(DBusConnection *conn)
@@ -434,6 +519,44 @@ static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *m
         }
     }
 
+    /* 1b. org.bluez.Profile1 callbacks for HFP-HF (0x111E) */
+    if (strcmp(path, HFP_HF_PROFILE_PATH) == 0) {
+        if (dbus_message_is_method_call(msg, "org.bluez.Profile1", "NewConnection")) {
+            DBusMessageIter it;
+            int fd = -1;
+            const char *dev = NULL;
+            if (dbus_message_iter_init(msg, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_OBJECT_PATH) {
+                dbus_message_iter_get_basic(&it, &dev);
+                if (dbus_message_iter_next(&it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_UNIX_FD) {
+                    dbus_message_iter_get_basic(&it, &fd);
+                }
+            }
+            fprintf(stderr, "rpi_aa_bt: HFP.NewConnection dev=%s fd=%d\n", dev ? dev : "?", fd);
+            if (fd >= 0) {
+                int dup_fd = dup(fd);
+                if (dup_fd >= 0) {
+                    pthread_t htid;
+                    if (pthread_create(&htid, NULL, hfp_thread_fn, (void *)(intptr_t)dup_fd) == 0) {
+                        pthread_detach(htid);
+                    } else {
+                        close(dup_fd);
+                    }
+                }
+            }
+            DBusMessage *reply = dbus_message_new_method_return(msg);
+            dbus_connection_send(conn, reply, NULL);
+            dbus_message_unref(reply);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+        if (dbus_message_is_method_call(msg, "org.bluez.Profile1", "RequestDisconnection") ||
+            dbus_message_is_method_call(msg, "org.bluez.Profile1", "Release")) {
+            DBusMessage *reply = dbus_message_new_method_return(msg);
+            dbus_connection_send(conn, reply, NULL);
+            dbus_message_unref(reply);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+    }
+
     /* 2. org.bluez.Agent1 Just-Works auto-accept pairing */
     if (strcmp(path, AA_BT_AGENT_PATH) == 0) {
         if (dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestConfirmation") ||
@@ -472,12 +595,17 @@ static void *bt_thread(void *arg)
 
     dbus_connection_add_filter(conn, on_aa_dbus_message, NULL, NULL);
 
-    /* Wait for BlueZ and register AA Wireless SDP profile + Just-Works pairing agent */
+    /* Wait for BlueZ and register AA Wireless SDP + HFP-HF (0x111E) + Just-Works pairing agent */
     bool prof_ok = false;
+    bool hfp_ok = false;
     while (s_running && !prof_ok) {
         load_wifi_conf();
         set_adapter_alias(conn, s_ssid);
         register_pairing_agent(conn);
+        if (!hfp_ok) {
+            hfp_ok = register_hfp_profile(conn);
+            if (hfp_ok) fprintf(stderr, "rpi_aa_bt: HFP-HF (0x111E) SDP profile registered\n");
+        }
         prof_ok = register_aa_profile(conn);
         if (!prof_ok) {
             usleep(2000000);
