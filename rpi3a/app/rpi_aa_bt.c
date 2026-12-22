@@ -12,7 +12,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-/* Linux kernel Bluetooth RFCOMM socket definitions (no libbluetooth-dev needed). */
+#ifdef RPI_HAVE_DBUS
+#include <dbus/dbus.h>
+#endif
+
+/* Linux kernel Bluetooth RFCOMM socket definitions (fallback when built without libdbus). */
 #ifndef AF_BLUETOOTH
 #define AF_BLUETOOTH 31
 #endif
@@ -30,7 +34,10 @@ struct rpi_sockaddr_rc {
     uint8_t      rc_channel;
 };
 
-/* Android Auto Wireless BT RFCOMM protocol constants (UUID 4de17a00-52cb-11e6-bdf4-0800200c9a66) */
+/* Android Auto Wireless BT RFCOMM protocol constants */
+#define AA_BT_UUID               "4de17a00-52cb-11e6-bdf4-0800200c9a66"
+#define AA_BT_PROFILE_PATH       "/com/supervesc/aa_profile"
+#define AA_BT_AGENT_PATH         "/com/supervesc/bt_agent"
 #define AA_BT_RFCOMM_CHANNEL     8
 #define AA_BT_MSG_WIFI_START_REQ 1
 #define AA_BT_MSG_WIFI_INFO_REQ  2
@@ -47,7 +54,7 @@ static pthread_t     s_tid;
 static bool          s_started = false;
 static char          s_status[160] = "BT RFCOMM: initializing...";
 
-static char     s_ssid[64]  = "SuperVESC-AA";
+static char     s_ssid[64]  = "AAHU-RPI3";
 static char     s_psk[64]   = "12345678";
 static char     s_ip[32]    = "192.168.4.1";
 static uint16_t s_port      = 5288;
@@ -58,8 +65,32 @@ static void set_status(const char *msg)
     fprintf(stderr, "rpi_aa_bt: %s\n", s_status);
 }
 
+static void read_wlan0_bssid(char *out, size_t sz)
+{
+    snprintf(out, sz, "b8:27:eb:00:00:01");
+    FILE *f = fopen("/sys/class/net/wlan0/address", "r");
+    if (!f) return;
+    if (fgets(out, (int)sz, f)) {
+        size_t n = strlen(out);
+        while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r')) out[--n] = '\0';
+    }
+    fclose(f);
+}
+
+static void compute_default_ssid_from_mac(void)
+{
+    char mac[32];
+    read_wlan0_bssid(mac, sizeof(mac));
+    unsigned int b[6] = {0};
+    if (sscanf(mac, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
+        snprintf(s_ssid, sizeof(s_ssid), "AAHU-%02X%02X", b[4] & 0xFF, b[5] & 0xFF);
+    }
+}
+
 static void load_wifi_conf(void)
 {
+    compute_default_ssid_from_mac();
+
     FILE *f = fopen(AA_WIFI_CONF_PATH, "r");
     if (!f) return;
 
@@ -77,18 +108,6 @@ static void load_wifi_conf(void)
         else if (strcmp(k, "PSK") == 0 && *v)  snprintf(s_psk, sizeof(s_psk), "%s", v);
         else if (strcmp(k, "IP") == 0 && *v)   snprintf(s_ip, sizeof(s_ip), "%s", v);
         else if (strcmp(k, "PORT") == 0 && *v) s_port = (uint16_t)atoi(v);
-    }
-    fclose(f);
-}
-
-static void read_wlan0_bssid(char *out, size_t sz)
-{
-    snprintf(out, sz, "b8:27:eb:00:00:01");
-    FILE *f = fopen("/sys/class/net/wlan0/address", "r");
-    if (!f) return;
-    if (fgets(out, (int)sz, f)) {
-        size_t n = strlen(out);
-        while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r')) out[--n] = '\0';
     }
     fclose(f);
 }
@@ -167,6 +186,7 @@ static void send_wifi_start_request(int fd)
 
 static void send_wifi_info_response(int fd)
 {
+    load_wifi_conf();
     char bssid[32];
     read_wlan0_bssid(bssid, sizeof(bssid));
 
@@ -183,6 +203,7 @@ static void send_wifi_info_response(int fd)
 
 static void handle_bt_client(int cfd)
 {
+    load_wifi_conf();
     set_status("BT RFCOMM: phone connected, sending WiFi credentials...");
     send_wifi_start_request(cfd);
 
@@ -222,8 +243,263 @@ static void handle_bt_client(int cfd)
     }
 
     close(cfd);
-    set_status("BT RFCOMM: listening on ch 8");
+    char idle_msg[128];
+    snprintf(idle_msg, sizeof(idle_msg), "BT Classic '%s': AA Wireless SDP ch %d ready", s_ssid, AA_BT_RFCOMM_CHANNEL);
+    set_status(idle_msg);
 }
+
+#ifdef RPI_HAVE_DBUS
+
+static void *client_thread_fn(void *arg)
+{
+    int fd = (int)(intptr_t)arg;
+    handle_bt_client(fd);
+    return NULL;
+}
+
+static void append_opt_str(DBusMessageIter *dict, const char *key, const char *val)
+{
+    DBusMessageIter entry, var;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &val);
+    dbus_message_iter_close_container(&entry, &var);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
+static void append_opt_u16(DBusMessageIter *dict, const char *key, dbus_uint16_t val)
+{
+    DBusMessageIter entry, var;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "q", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_UINT16, &val);
+    dbus_message_iter_close_container(&entry, &var);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
+static void append_opt_bool(DBusMessageIter *dict, const char *key, dbus_bool_t val)
+{
+    DBusMessageIter entry, var;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "b", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &val);
+    dbus_message_iter_close_container(&entry, &var);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
+static void set_adapter_alias(DBusConnection *conn, const char *alias)
+{
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.bluez", "/org/bluez/hci0",
+        "org.freedesktop.DBus.Properties", "Set");
+    if (!msg) return;
+
+    const char *iface = "org.bluez.Adapter1";
+    const char *prop  = "Alias";
+    DBusMessageIter it, var;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &prop);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &alias);
+    dbus_message_iter_close_container(&it, &var);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 2000, &err);
+    dbus_message_unref(msg);
+    if (reply) dbus_message_unref(reply);
+    if (dbus_error_is_set(&err)) dbus_error_free(&err);
+}
+
+static bool register_aa_profile(DBusConnection *conn)
+{
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.bluez", "/org/bluez",
+        "org.bluez.ProfileManager1", "RegisterProfile");
+    if (!msg) return false;
+
+    const char *path = AA_BT_PROFILE_PATH;
+    const char *uuid = AA_BT_UUID;
+    DBusMessageIter it, opts;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_OBJECT_PATH, &path);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &uuid);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &opts);
+    append_opt_str(&opts,  "Name", "Android Auto");
+    append_opt_str(&opts,  "Role", "server");
+    append_opt_u16(&opts,  "Channel", AA_BT_RFCOMM_CHANNEL);
+    append_opt_bool(&opts, "AutoConnect", TRUE);
+    append_opt_bool(&opts, "RequireAuthentication", FALSE);
+    append_opt_bool(&opts, "RequireAuthorization", FALSE);
+    dbus_message_iter_close_container(&it, &opts);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 3000, &err);
+    dbus_message_unref(msg);
+    bool ok = false;
+    if (reply) {
+        ok = (dbus_message_get_type(reply) != DBUS_MESSAGE_TYPE_ERROR);
+        dbus_message_unref(reply);
+    }
+    if (dbus_error_is_set(&err)) {
+        fprintf(stderr, "rpi_aa_bt: RegisterProfile failed: %s\n", err.message ? err.message : err.name);
+        dbus_error_free(&err);
+    }
+    return ok;
+}
+
+static void register_pairing_agent(DBusConnection *conn)
+{
+    const char *path = AA_BT_AGENT_PATH;
+    const char *cap  = "NoInputNoOutput";
+
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.bluez", "/org/bluez",
+        "org.bluez.AgentManager1", "RegisterAgent");
+    if (msg) {
+        DBusMessageIter it;
+        dbus_message_iter_init_append(msg, &it);
+        dbus_message_iter_append_basic(&it, DBUS_TYPE_OBJECT_PATH, &path);
+        dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &cap);
+        DBusError err;
+        dbus_error_init(&err);
+        DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 2000, &err);
+        dbus_message_unref(msg);
+        if (reply) dbus_message_unref(reply);
+        if (dbus_error_is_set(&err)) dbus_error_free(&err);
+    }
+
+    msg = dbus_message_new_method_call(
+        "org.bluez", "/org/bluez",
+        "org.bluez.AgentManager1", "RequestDefaultAgent");
+    if (msg) {
+        DBusMessageIter it;
+        dbus_message_iter_init_append(msg, &it);
+        dbus_message_iter_append_basic(&it, DBUS_TYPE_OBJECT_PATH, &path);
+        DBusError err;
+        dbus_error_init(&err);
+        DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 2000, &err);
+        dbus_message_unref(msg);
+        if (reply) dbus_message_unref(reply);
+        if (dbus_error_is_set(&err)) dbus_error_free(&err);
+    }
+}
+
+static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *msg, void *user_data)
+{
+    (void)user_data;
+    const char *path = dbus_message_get_path(msg);
+    if (!path) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+
+    /* 1. org.bluez.Profile1 callbacks */
+    if (strcmp(path, AA_BT_PROFILE_PATH) == 0) {
+        if (dbus_message_is_method_call(msg, "org.bluez.Profile1", "NewConnection")) {
+            DBusMessageIter it;
+            int fd = -1;
+            const char *dev = NULL;
+            if (dbus_message_iter_init(msg, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_OBJECT_PATH) {
+                dbus_message_iter_get_basic(&it, &dev);
+                if (dbus_message_iter_next(&it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_UNIX_FD) {
+                    dbus_message_iter_get_basic(&it, &fd);
+                }
+            }
+            fprintf(stderr, "rpi_aa_bt: Profile1.NewConnection dev=%s fd=%d\n", dev ? dev : "?", fd);
+            if (fd >= 0) {
+                int dup_fd = dup(fd);
+                if (dup_fd >= 0) {
+                    pthread_t ctid;
+                    if (pthread_create(&ctid, NULL, client_thread_fn, (void *)(intptr_t)dup_fd) == 0) {
+                        pthread_detach(ctid);
+                    } else {
+                        close(dup_fd);
+                    }
+                }
+            }
+            DBusMessage *reply = dbus_message_new_method_return(msg);
+            dbus_connection_send(conn, reply, NULL);
+            dbus_message_unref(reply);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+        if (dbus_message_is_method_call(msg, "org.bluez.Profile1", "RequestDisconnection") ||
+            dbus_message_is_method_call(msg, "org.bluez.Profile1", "Release")) {
+            DBusMessage *reply = dbus_message_new_method_return(msg);
+            dbus_connection_send(conn, reply, NULL);
+            dbus_message_unref(reply);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+    }
+
+    /* 2. org.bluez.Agent1 Just-Works auto-accept pairing */
+    if (strcmp(path, AA_BT_AGENT_PATH) == 0) {
+        if (dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestConfirmation") ||
+            dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestAuthorization") ||
+            dbus_message_is_method_call(msg, "org.bluez.Agent1", "AuthorizeService") ||
+            dbus_message_is_method_call(msg, "org.bluez.Agent1", "Cancel") ||
+            dbus_message_is_method_call(msg, "org.bluez.Agent1", "Release")) {
+            fprintf(stderr, "rpi_aa_bt: Agent1.%s -> auto-accepted\n", dbus_message_get_member(msg));
+            DBusMessage *reply = dbus_message_new_method_return(msg);
+            dbus_connection_send(conn, reply, NULL);
+            dbus_message_unref(reply);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+    }
+
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+
+static void *bt_thread(void *arg)
+{
+    (void)arg;
+    load_wifi_conf();
+
+    DBusError err;
+    dbus_error_init(&err);
+
+    DBusConnection *conn = NULL;
+    while (s_running && !conn) {
+        conn = dbus_bus_get_private(DBUS_BUS_SYSTEM, &err);
+        if (dbus_error_is_set(&err)) {
+            dbus_error_free(&err);
+            usleep(1000000);
+        }
+    }
+    if (!conn) return NULL;
+
+    dbus_connection_add_filter(conn, on_aa_dbus_message, NULL, NULL);
+
+    /* Wait for BlueZ and register AA Wireless SDP profile + Just-Works pairing agent */
+    bool prof_ok = false;
+    while (s_running && !prof_ok) {
+        load_wifi_conf();
+        set_adapter_alias(conn, s_ssid);
+        register_pairing_agent(conn);
+        prof_ok = register_aa_profile(conn);
+        if (!prof_ok) {
+            usleep(2000000);
+        }
+    }
+
+    if (prof_ok) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "BT Classic '%s': AA Wireless SDP ch %d ready", s_ssid, AA_BT_RFCOMM_CHANNEL);
+        set_status(msg);
+    }
+
+    while (s_running) {
+        dbus_connection_read_write_dispatch(conn, 100);
+    }
+
+    dbus_connection_close(conn);
+    dbus_connection_unref(conn);
+    return NULL;
+}
+
+#else /* !RPI_HAVE_DBUS fallback */
 
 static void *bt_thread(void *arg)
 {
@@ -269,6 +545,8 @@ static void *bt_thread(void *arg)
     if (lfd >= 0) close(lfd);
     return NULL;
 }
+
+#endif /* RPI_HAVE_DBUS */
 
 void rpi_aa_bt_start(void)
 {

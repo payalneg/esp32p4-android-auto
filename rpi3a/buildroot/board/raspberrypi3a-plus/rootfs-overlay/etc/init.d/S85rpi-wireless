@@ -25,17 +25,19 @@ case "$1" in
             ip link set can0 up 2>/dev/null || true
         fi
 
+        # Compute AA SSID from wlan0 MAC (matches ESP32-P4: AAHU-<last4hexMAC>)
+        SSID="AAHU-RPI3"
+        if [ -r /sys/class/net/wlan0/address ]; then
+            TAIL4="$(cat /sys/class/net/wlan0/address | awk -F: '{printf "%s%s", toupper($5), toupper($6)}')"
+            if [ -n "$TAIL4" ]; then
+                SSID="AAHU-${TAIL4}"
+            fi
+        fi
+
         # Bring up WiFi AP for Android Auto Wireless (192.168.4.1/24) if wlan0 is present
         if [ -d /sys/class/net/wlan0 ]; then
-            # Match original ESP32-P4 SSID format: AAHU-<last4hexMAC>
-            if [ -r /sys/class/net/wlan0/address ]; then
-                TAIL4="$(cat /sys/class/net/wlan0/address | awk -F: '{printf "%s%s", toupper($5), toupper($6)}')"
-                if [ -n "$TAIL4" ]; then
-                    SSID="AAHU-${TAIL4}"
-                    sed -i "s/^ssid=.*/ssid=${SSID}/" /etc/hostapd-aa.conf 2>/dev/null || true
-                    sed -i "s/^SSID=.*/SSID=${SSID}/" /etc/vesc-display/aa-wifi.conf 2>/dev/null || true
-                fi
-            fi
+            sed -i "s/^ssid=.*/ssid=${SSID}/" /etc/hostapd-aa.conf 2>/dev/null || true
+            sed -i "s/^SSID=.*/SSID=${SSID}/" /etc/vesc-display/aa-wifi.conf 2>/dev/null || true
             ip link set wlan0 up 2>/dev/null || true
             ip addr flush dev wlan0 2>/dev/null || true
             ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
@@ -73,7 +75,7 @@ case "$1" in
                 done
 
                 bluetoothctl power on >/dev/null 2>&1 || true
-                bluetoothctl system-alias "SuperVESCDisplay" >/dev/null 2>&1 || true
+                bluetoothctl system-alias "$SSID" >/dev/null 2>&1 || true
                 bluetoothctl pairable on >/dev/null 2>&1 || true
                 bluetoothctl discoverable-timeout 0 >/dev/null 2>&1 || true
                 bluetoothctl discoverable on >/dev/null 2>&1 || true

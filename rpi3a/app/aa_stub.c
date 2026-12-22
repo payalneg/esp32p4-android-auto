@@ -47,7 +47,7 @@ void aa_stub_init(void)
     lv_obj_set_style_pad_all(card, 28, 0);
 
     lv_obj_t *badge = lv_label_create(card);
-    lv_label_set_text(badge, "ANDROID AUTO  •  STUB");
+    lv_label_set_text(badge, "ANDROID AUTO  •  WIRELESS");
     lv_obj_set_style_text_font(badge, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(badge, lv_color_hex(0x5DF0C0), 0);
 
