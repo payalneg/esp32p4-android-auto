@@ -15,6 +15,7 @@ echo "Syncing rpi3a/buildroot -> $BR_DIR ..."
 mkdir -p "$BR_DIR/board/raspberrypi3a-plus"
 cp -r "$RPI_DIR/buildroot/board/raspberrypi3a-plus/." "$BR_DIR/board/raspberrypi3a-plus/"
 cp "$RPI_DIR/buildroot/configs/raspberrypi3a_plus_64_defconfig" "$BR_DIR/configs/"
+cp "$RPI_DIR/buildroot/configs/raspberrypi3a_plus_64_full_defconfig" "$BR_DIR/configs/"
 
 # Fix line endings and executable bits on scripts copied from Windows/NTFS
 for f in \

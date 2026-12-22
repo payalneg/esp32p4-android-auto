@@ -32,8 +32,9 @@ CFLAGS += -DENABLE_WALL_CLOCK=0
 CFLAGS += -Dg_kb_top_layer=reference
 CFLAGS += -DRPI3A_PORT=1
 
-# App dir first so our lv_conf.h (32bpp, 1MB heap, custom monotonic tick) wins.
+# App dir + POSIX RTOS/lwIP shims first so our lv_conf.h and POSIX shims win.
 CFLAGS += -I$(APP_DIR)
+CFLAGS += -I$(APP_DIR)/shim
 CFLAGS += -I$(PRJ_DIR)
 CFLAGS += -I$(PRJ_DIR)/$(LVGL_DIR_NAME)
 CFLAGS += -I$(PRJ_DIR)/$(LVGL_DIR_NAME)/src
@@ -67,9 +68,10 @@ CSRCS += vesc_config_runtime.c vesc_config_serdes.c
 CSRCS += $(notdir $(wildcard $(VC_DIR)/generated/*.c))
 CSRCS += buffer.c crc.c
 CSRCS += files_screen.c
+CSRCS += aa_frame.c aa_proto.c
 
-# RPi 3A+ HAL & entry point
-CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c
+# RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP server
+CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_server.c
 
 # Auto-generated dashboard theme registrar
 THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c

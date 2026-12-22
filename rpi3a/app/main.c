@@ -13,9 +13,13 @@
 #include "dashboard_theme.h"
 
 #include "aa_stub.h"
+#include "rpi_aa_server.h"
 #include "rpi_evdev.h"
 #include "rpi_fbdev.h"
+#include "rpi_settings.h"
 #include "rpi_tick.h"
+#include "rpi_vesc.h"
+#include "settings_wrapper.h"
 
 lv_ui guider_ui;
 
@@ -70,13 +74,27 @@ int main(int argc, char **argv)
     rpi_evdev_init(touch_dev, aa_stub_toggle);
     rpi_evdev_register_lvgl();
 
+    /* Load persisted settings before UI init so saved theme & units apply immediately */
+    rpi_settings_load();
+
     /* Initialize Super VESC Display UI */
     setup_ui(&guider_ui);
     custom_init(&guider_ui);
     aa_stub_init();
 
-    fprintf(stderr, "vesc-display (RPi 3A+): UI initialized (%d themes)\n",
-            dashboard_theme_count());
+    /* Switch to persisted dashboard theme if non-default */
+    uint8_t saved_theme = settings_wrapper_get_dashboard_theme();
+    if (saved_theme > 0 && saved_theme < (uint8_t)dashboard_theme_count()) {
+        dashboard_theme_set(saved_theme);
+    }
+
+    /* Start persistent settings autosave, VESC USB/SocketCAN telemetry, and AA TCP :5277 */
+    rpi_settings_start_autosave();
+    rpi_vesc_start();
+    rpi_aa_server_start();
+
+    fprintf(stderr, "vesc-display (RPi 3A+): UI initialized (%d themes, active=%u)\n",
+            dashboard_theme_count(), saved_theme);
 
     while (s_running) {
         uint32_t wait_ms = lv_timer_handler();
@@ -86,6 +104,9 @@ int main(int argc, char **argv)
     }
 
     fprintf(stderr, "vesc-display (RPi 3A+): shutting down\n");
+    rpi_aa_server_stop();
+    rpi_vesc_stop();
+    rpi_settings_save_now();
     rpi_evdev_deinit();
     rpi_fbdev_deinit();
     return 0;

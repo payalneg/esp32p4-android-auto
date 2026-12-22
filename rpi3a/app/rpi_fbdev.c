@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
+#include <linux/kd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,12 +12,14 @@
 #include <unistd.h>
 
 static int      s_fb_fd = -1;
+static int      s_tty_fd = -1;
 static uint8_t *s_fb_mem = NULL;
 static size_t   s_fb_size = 0;
 static uint32_t s_xres = 800;
 static uint32_t s_yres = 480;
 static uint32_t s_bpp = 32;
 static uint32_t s_line_len = 3200;
+static volatile bool s_video_active = false;
 
 static lv_disp_draw_buf_t s_draw_buf;
 static lv_disp_drv_t      s_disp_drv;
@@ -70,6 +73,17 @@ bool rpi_fbdev_init(const char *fb_path)
         return false;
     }
 
+    /* Switch tty1 into KD_GRAPHICS so fbcon never flashes terminal text over LVGL. */
+    s_tty_fd = open("/dev/tty1", O_RDWR | O_CLOEXEC);
+    if (s_tty_fd >= 0) {
+        if (ioctl(s_tty_fd, KDSETMODE, KD_GRAPHICS) == 0) {
+            fprintf(stderr, "rpi_fbdev: /dev/tty1 locked to KD_GRAPHICS\n");
+        } else {
+            close(s_tty_fd);
+            s_tty_fd = -1;
+        }
+    }
+
     /* Clear framebuffer to black so boot text does not linger at the edges. */
     memset(s_fb_mem, 0, s_fb_size);
     return true;
@@ -90,11 +104,16 @@ void rpi_fbdev_deinit(void)
         close(s_fb_fd);
         s_fb_fd = -1;
     }
+    if (s_tty_fd >= 0) {
+        ioctl(s_tty_fd, KDSETMODE, KD_TEXT);
+        close(s_tty_fd);
+        s_tty_fd = -1;
+    }
 }
 
 static void fbdev_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p)
 {
-    if (!s_fb_mem) {
+    if (!s_fb_mem || s_video_active) {
         lv_disp_flush_ready(drv);
         return;
     }
@@ -142,4 +161,17 @@ lv_disp_t *rpi_fbdev_register_lvgl(void)
     s_disp_drv.draw_buf = &s_draw_buf;
 
     return lv_disp_drv_register(&s_disp_drv);
+}
+
+uint8_t *rpi_fbdev_get_mem(uint32_t *out_w, uint32_t *out_h, uint32_t *out_stride)
+{
+    if (out_w) *out_w = s_xres;
+    if (out_h) *out_h = s_yres;
+    if (out_stride) *out_stride = s_line_len;
+    return s_fb_mem;
+}
+
+void rpi_fbdev_set_video_active(bool active)
+{
+    s_video_active = active;
 }

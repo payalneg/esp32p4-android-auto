@@ -28,6 +28,9 @@ if [ -z "${BUILD_DIR:-}" ] && [[ "$APP_DIR" == /mnt/* ]] && command -v rsync >/d
     rsync -a --delete "$REPO_ROOT/components/vesc_ui/" "$STAGE/components/vesc_ui/"
     rsync -a --delete "$REPO_ROOT/components/dev_settings/" "$STAGE/components/dev_settings/"
     rsync -a "$REPO_ROOT/main/files_screen.c" "$REPO_ROOT/main/files_screen.h" \
+        "$REPO_ROOT/main/aa_frame.c" "$REPO_ROOT/main/aa_frame.h" \
+        "$REPO_ROOT/main/aa_proto.c" "$REPO_ROOT/main/aa_proto.h" \
+        "$REPO_ROOT/main/display_video.h" \
         "$REPO_ROOT/main/ble_"*.h "$REPO_ROOT/main/vesc_"*.h "$REPO_ROOT/main/bms_battery.h" \
         "$REPO_ROOT/main/pas.h" "$REPO_ROOT/main/speed_sensor.h" "$REPO_ROOT/main/app_fs.h" \
         "$REPO_ROOT/main/ui_mode.h" "$REPO_ROOT/main/aa_service.h" \

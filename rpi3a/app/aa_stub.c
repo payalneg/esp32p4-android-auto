@@ -1,9 +1,11 @@
 #include "aa_stub.h"
+#include "rpi_aa_server.h"
 #include "lvgl/lvgl.h"
 
 #include <stdio.h>
 
 static lv_obj_t *s_overlay = NULL;
+static lv_obj_t *s_status_lbl = NULL;
 
 static void back_btn_cb(lv_event_t *e)
 {
@@ -49,15 +51,13 @@ void aa_stub_init(void)
     lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xF2F7FF), 0);
 
-    lv_obj_t *desc = lv_label_create(card);
-    lv_label_set_text(desc,
-                      "Android Auto Wireless (AAP / TLS / H.264) is not yet enabled on this build.\n"
-                      "Tap with 3 fingers or press the button below to return to Super VESC Display.");
-    lv_obj_set_style_text_font(desc, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(desc, lv_color_hex(0x9CAEC6), 0);
-    lv_obj_set_style_text_align(desc, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(desc, 560);
-    lv_label_set_long_mode(desc, LV_LABEL_LONG_WRAP);
+    s_status_lbl = lv_label_create(card);
+    lv_label_set_text(s_status_lbl, rpi_aa_server_status());
+    lv_obj_set_style_text_font(s_status_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_status_lbl, lv_color_hex(0x9CAEC6), 0);
+    lv_obj_set_style_text_align(s_status_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(s_status_lbl, 560);
+    lv_label_set_long_mode(s_status_lbl, LV_LABEL_LONG_WRAP);
 
     lv_obj_t *btn = lv_btn_create(card);
     lv_obj_set_size(btn, 280, 56);
@@ -76,6 +76,9 @@ void aa_stub_show(bool show)
 {
     if (!s_overlay) return;
     if (show) {
+        if (s_status_lbl) {
+            lv_label_set_text(s_status_lbl, rpi_aa_server_status());
+        }
         lv_obj_clear_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(s_overlay);
         fprintf(stderr, "aa_stub: shown\n");
