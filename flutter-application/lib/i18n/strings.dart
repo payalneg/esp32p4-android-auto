@@ -120,6 +120,8 @@ const _en = <String, String>{
   'fw.usb.source': 'Firmware source',
   'fw.usb.source.bundled': 'Bundled in app',
   'fw.usb.source.file': 'Custom file',
+  'fw.usb.night25':
+      'JC3248W535EN (480×320) only. Confirm the board label. USB identifies the chip, not the display.',
   'fw.usb.pick': 'Choose firmware file…',
   'fw.usb.file.none': 'No file selected',
   'fw.usb.file.merged': 'Full image (bootloader + partitions + app)',
@@ -792,6 +794,8 @@ const _ru = <String, String>{
   'fw.usb.source': 'Источник прошивки',
   'fw.usb.source.bundled': 'В приложении',
   'fw.usb.source.file': 'Свой файл',
+  'fw.usb.night25':
+      'Только для JC3248W535EN (480×320). Сверьте маркировку платы. По USB определяется чип, но не модель дисплея.',
   'fw.usb.pick': 'Выбрать файл прошивки…',
   'fw.usb.file.none': 'Файл не выбран',
   'fw.usb.file.merged': 'Полный образ (загрузчик + разделы + приложение)',

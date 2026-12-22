@@ -9,6 +9,7 @@ import 'recovery_screen.dart';
 
 import '../ble/ble_proxy.dart';
 import '../firmware/esp_image.dart';
+import '../firmware/night25.dart';
 import '../firmware/firmware_updater.dart';
 import '../firmware/usb_flasher.dart';
 import '../firmware/usb_serial_link.dart';
@@ -46,6 +47,12 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
   /// Board whose image will actually be flashed. Defaults to [_deviceModel]
   /// when it's known. Without device info the user must choose explicitly.
   String? _selectedModel;
+  String? _usbModel;
+  Uint8List? _night25;
+
+  String _usbName(String? model) => model == Night25.model
+      ? Night25.name
+      : FirmwareUpdater.displayName(model);
   String? _bundled;
 
   /// Boards this APK can flash over USB with a full merged recovery image.
@@ -107,6 +114,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
     final info = BleProxy.instance.supportsOta
         ? await BleProxy.instance.readOtaInfo()
         : null;
+    final night = await Night25.load();
     final merged = <String>{};
     for (final board in FirmwareUpdater.boards) {
       if (await FirmwareUpdater.hasMergedImage(board)) merged.add(board);
@@ -121,6 +129,8 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
       _selectedModel = FirmwareUpdater.boards.contains(detected)
           ? detected
           : null;
+      _usbModel = _selectedModel;
+      _night25 = night;
       _mergedBoards = merged;
       _bleOtaSupported = bleOta;
       _transport = bleOta ? OtaTransport.ble : OtaTransport.wifi;
@@ -180,6 +190,17 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
       }
       if (bytes == null || !mounted) return;
       final info = inspectEspImage(bytes);
+      if (Night25.matches(bytes)) {
+        await Night25.remember(bytes);
+        if (!mounted) return;
+        setState(() {
+          _night25 = bytes;
+          _usbModel = Night25.model;
+          _usbSource = _UsbSource.bundled;
+          _usbScanError = null;
+        });
+        return;
+      }
       setState(() {
         _customBytes = bytes;
         _customName = file.name;
@@ -214,7 +235,9 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
   bool get _usbCanFlash {
     if (!_usbSupported || _busy || _usbDevice == null) return false;
     if (_usbSource == _UsbSource.bundled) {
-      return FirmwareUpdater.boards.contains(_selectedModel);
+      return _usbModel == Night25.model
+          ? _night25 != null
+          : FirmwareUpdater.boards.contains(_usbModel);
     }
     final info = _customInfo;
     if (_customBytes == null || info == null || !info.isValid) return false;
@@ -228,20 +251,28 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
     String name;
     int offset;
     if (_usbSource == _UsbSource.bundled) {
-      final model = _selectedModel;
-      if (!FirmwareUpdater.boards.contains(model)) return;
-      final full = _mergedBoards.contains(model) && !_usbAppOnly;
-      if (full) {
-        final bundledImage = await FirmwareUpdater.usbImageFor(model);
-        image = bundledImage.bytes;
-        offset = 0;
-        name = '${FirmwareUpdater.displayName(model)} '
-            '${await FirmwareUpdater.bundledVersion()} (recovery)';
+      final model = _usbModel;
+      if (model == Night25.model) {
+        final night = _night25;
+        if (night == null || !Night25.matches(night)) return;
+        image = night;
+        offset = Night25.offset;
+        name = Night25.fileName;
       } else {
-        image = await FirmwareUpdater.imageFor(model);
-        offset = 0x20000;
-        name = '${FirmwareUpdater.displayName(model)} '
-            '${await FirmwareUpdater.bundledVersion()} (app)';
+        if (!FirmwareUpdater.boards.contains(model)) return;
+        final full = _mergedBoards.contains(model) && !_usbAppOnly;
+        if (full) {
+          final bundledImage = await FirmwareUpdater.usbImageFor(model);
+          image = bundledImage.bytes;
+          offset = 0;
+          name = '${FirmwareUpdater.displayName(model)} '
+              '${await FirmwareUpdater.bundledVersion()} (recovery)';
+        } else {
+          image = await FirmwareUpdater.imageFor(model);
+          offset = 0x20000;
+          name = '${FirmwareUpdater.displayName(model)} '
+              '${await FirmwareUpdater.bundledVersion()} (app)';
+        }
       }
     } else {
       image = _customBytes!;
@@ -258,7 +289,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
       '${t(context, 'fw.usb.port')}: ${device.label}',
       if (_usbSource == _UsbSource.bundled)
         '${t(context, 'fw.select')}: '
-            '${FirmwareUpdater.displayName(_selectedModel)}',
+            '${_usbName(_usbModel)}',
       '${t(context, 'fw.usb.offset')}: 0x${offset.toRadixString(16)}',
     ];
     final go = await showDialog<bool>(
@@ -334,9 +365,9 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
   /// Warning shown under the firmware picker, or null when the selection is
   /// trustworthy. Two cases: the head unit's board couldn't be read at all, or
   /// the user picked an image for a different board than the one detected.
-  String? _modelWarning(BuildContext context) {
+  String? _modelWarning(BuildContext context, String? selected) {
     if (_deviceModel == null) return t(context, 'fw.warn.undetected');
-    if (_selectedModel != _deviceModel) {
+    if (selected != _deviceModel) {
       return t(context, 'fw.warn.mismatch');
     }
     return null;
@@ -509,7 +540,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
   List<Widget> _usbBody(BuildContext context) {
     final sourceBundled = _usbSource == _UsbSource.bundled;
     final info = _customInfo;
-    final model = _selectedModel;
+    final model = _usbModel;
     final merged = model != null && _mergedBoards.contains(model);
     return [
       const SizedBox(height: 16),
@@ -539,6 +570,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
       const SizedBox(height: 12),
       if (sourceBundled) ...[
         DropdownButtonFormField<String>(
+          isExpanded: true,
           value: model,
           decoration: InputDecoration(
             labelText: t(context, 'fw.select'),
@@ -546,18 +578,25 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
             prefixIcon: const Icon(Icons.system_update_alt),
           ),
           items: [
+            if (_night25 != null)
+              const DropdownMenuItem(
+                value: Night25.model,
+                child: Text(Night25.name),
+              ),
             for (final b in FirmwareUpdater.boards)
               DropdownMenuItem(
                 value: b,
                 child: Text(FirmwareUpdater.displayName(b)),
               ),
           ],
-          onChanged: _busy ? null : (v) => setState(() => _selectedModel = v),
+          onChanged: _busy ? null : (v) => setState(() => _usbModel = v),
         ),
+        if (model == Night25.model)
+          _hint(context, t(context, 'fw.usb.night25'), Colors.orange),
         if (model == null) ...[
           const SizedBox(height: 6),
           _hint(context, t(context, 'fw.usb.board.hint'), Colors.orange),
-        ] else if (_modelWarning(context) case final w?) ...[
+        ] else if (_modelWarning(context, model) case final w?) ...[
           const SizedBox(height: 6),
           _hint(context, w, Colors.orange),
         ],
@@ -711,7 +750,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
         ],
         onChanged: _busy ? null : (v) => setState(() => _selectedModel = v),
       ),
-      if (_modelWarning(context) case final w?) ...[
+      if (_modelWarning(context, _selectedModel) case final w?) ...[
         const SizedBox(height: 6),
         _hint(context, w, Colors.orange, icon: Icons.warning_amber),
       ],
