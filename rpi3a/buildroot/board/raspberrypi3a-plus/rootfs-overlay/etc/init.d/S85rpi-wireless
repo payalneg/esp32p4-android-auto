@@ -41,10 +41,29 @@ case "$1" in
         # Power on Bluetooth Classic + BLE via bluetoothctl (serdev brings up hci0 automatically)
         if [ -x /usr/bin/bluetoothctl ]; then
             (
+                # Wait up to 15s for BCM4345C0.hcd patch upload to finish
+                i=0
+                while [ "$i" -lt 15 ] && [ ! -d /sys/class/bluetooth/hci0 ]; do
+                    sleep 1
+                    i=$((i + 1))
+                done
                 sleep 2
+                # BCM4345C0 boots with invalid default BDADDR (43:45:c0:00:1f:ac):
+                # derive a stable public BDADDR from wlan0 MAC (last byte ^ 0x01).
+                BDADDR="B8:27:EB:F0:1D:74"
+                if [ -r /sys/class/net/wlan0/address ]; then
+                    WMAC="$(cat /sys/class/net/wlan0/address)"
+                    PREFIX="$(echo "$WMAC" | cut -d: -f1-5)"
+                    LAST="$(echo "$WMAC" | cut -d: -f6)"
+                    NEXT="$(printf '%02X' $(( (0x$LAST ^ 1) & 0xFF )))"
+                    BDADDR="$(echo "${PREFIX}:${NEXT}" | tr 'a-f' 'A-F')"
+                fi
+                bluetoothctl mgmt.public-addr "$BDADDR" >/dev/null 2>&1 || true
+                sleep 1
                 bluetoothctl power on >/dev/null 2>&1 || true
                 bluetoothctl system-alias "SuperVESC-AA" >/dev/null 2>&1 || true
                 bluetoothctl pairable on >/dev/null 2>&1 || true
+                bluetoothctl discoverable-timeout 0 >/dev/null 2>&1 || true
                 bluetoothctl discoverable on >/dev/null 2>&1 || true
             ) &
         fi

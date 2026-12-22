@@ -20,15 +20,12 @@ pi() {
         root@192.168.7.2 "$@"
 }
 
-echo "Installing BCM4345C0.hcd on Pi..."
+echo "Installing BCM4345C0.hcd and updated S85rpi-wireless on Pi..."
 pi 'mkdir -p /lib/firmware/brcm && cat > /lib/firmware/brcm/BCM4345C0.hcd' < "$HCD"
+pi 'cat > /etc/init.d/S85rpi-wireless && chmod 0755 /etc/init.d/S85rpi-wireless' < "$SCRIPT_DIR/../buildroot/board/raspberrypi3a-plus/rootfs-overlay/etc/init.d/S85rpi-wireless"
 
-echo "Reloading hci_uart and powering on Bluetooth/BLE..."
-pi 'rmmod hci_uart 2>/dev/null || true
-sleep 1
-modprobe hci_uart
-sleep 2
-dmesg | grep -i -e BCM4345 -e hci0 | tail -n 15
+echo "Checking hci0 firmware and powering on Bluetooth/BLE..."
+pi 'dmesg | grep -i -e BCM4345 -e hci0 | tail -n 12
 bluetoothctl power on || true
 bluetoothctl system-alias SuperVESC-AA || true
 bluetoothctl pairable on || true
