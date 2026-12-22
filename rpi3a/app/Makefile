@@ -89,6 +89,7 @@ CSRCS += vesc_config_runtime.c vesc_config_serdes.c
 CSRCS += $(notdir $(wildcard $(VC_DIR)/generated/*.c))
 CSRCS += buffer.c crc.c
 CSRCS += files_screen.c
+CSRCS += notif_toast.c aabridge_font_24.c aabridge_font_32.c aabridge_font_48.c
 CSRCS += aa_frame.c aa_proto.c
 
 ifeq ($(HAVE_MBEDTLS),1)
@@ -103,7 +104,7 @@ THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c
 GENTHEME_TOOL := $(REPO_ROOT)/scripts/gen_dashboard_themes.py
 CSRCS += dashboard_themes_auto.c
 
-VPATH := $(VPATH):$(APP_DIR):$(BUILD_DIR):$(SIM_BACKEND):$(VC_DIR):$(VC_DIR)/generated:$(VESC_CAN_DIR):$(REPO_ROOT)/main
+VPATH := $(VPATH):$(APP_DIR):$(BUILD_DIR):$(SIM_BACKEND):$(VC_DIR):$(VC_DIR)/generated:$(VESC_CAN_DIR):$(REPO_ROOT)/main:$(REPO_ROOT)/main/fonts
 
 COBJS    := $(addprefix $(OBJ_DIR)/,$(patsubst %.c,%.o,$(notdir $(CSRCS))))
 GEN_OBJS := $(addprefix $(GEN_OBJ_DIR)/,$(patsubst %.c,%.o,$(GEN_CSRCS)))

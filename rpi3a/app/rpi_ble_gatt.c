@@ -1,6 +1,8 @@
 #define _DEFAULT_SOURCE
 #include "rpi_ble_gatt.h"
 #include "custom.h"
+#include "notif_bridge.h"
+#include "esp_timer.h"
 #include "lvgl/lvgl.h"
 
 #include <pthread.h>
@@ -24,6 +26,132 @@ static bool            s_music_dirty = false;
 static char            s_nav_text[160];
 static bool            s_nav_dirty = false;
 
+/* ---------- notif_bridge.h shared state (consumed by main/notif_toast.c) ---------- */
+#define NOTIF_RING_SIZE  20
+#define NOTIF_ICON_CACHE 10
+#define OUT_CMD_Q_SIZE   16
+#define PHONE_CLOCK_TTL_US (30LL * 1000LL * 1000LL)
+
+typedef struct {
+    uint32_t hash;
+    uint32_t last_used;
+    size_t   len;
+    uint8_t *data;
+} icon_slot_t;
+
+typedef struct {
+    uint8_t  op;
+    uint32_t arg;
+} out_cmd_t;
+
+static notif_msg_t   s_ring[NOTIF_RING_SIZE];
+static size_t        s_ring_count = 0;
+static uint32_t      s_inbox_seq = 0;
+static media_state_t s_media;
+static icon_slot_t   s_icons[NOTIF_ICON_CACHE];
+static uint32_t      s_lru_tick = 0;
+static int8_t        s_clock_hour = -1;
+static int8_t        s_clock_min  = -1;
+static int64_t       s_clock_seen_us = 0;
+
+static out_cmd_t     s_out_q[OUT_CMD_Q_SIZE];
+static size_t        s_out_head = 0, s_out_tail = 0;
+static bool          s_nb_out_notify = false;
+
+static icon_slot_t *icon_find_locked(uint32_t hash)
+{
+    for (size_t i = 0; i < NOTIF_ICON_CACHE; i++) {
+        if (s_icons[i].hash == hash && s_icons[i].data) return &s_icons[i];
+    }
+    return NULL;
+}
+
+static icon_slot_t *icon_alloc_slot_locked(void)
+{
+    icon_slot_t *empty = NULL, *oldest = NULL;
+    for (size_t i = 0; i < NOTIF_ICON_CACHE; i++) {
+        if (!s_icons[i].data) { empty = &s_icons[i]; break; }
+        if (!oldest || s_icons[i].last_used < oldest->last_used) {
+            oldest = &s_icons[i];
+        }
+    }
+    icon_slot_t *slot = empty ? empty : oldest;
+    if (slot && slot->data) {
+        free(slot->data);
+        slot->data = NULL;
+        slot->hash = 0;
+        slot->len = 0;
+    }
+    return slot;
+}
+
+const media_state_t *notif_bridge_get_media(void)
+{
+    return &s_media;
+}
+
+size_t notif_bridge_recent(notif_msg_t *out, size_t max)
+{
+    if (!out || !max) return 0;
+    pthread_mutex_lock(&s_ui_mtx);
+    size_t n = s_ring_count < max ? s_ring_count : max;
+    if (n > 0) {
+        memcpy(out, &s_ring[s_ring_count - n], n * sizeof(notif_msg_t));
+    }
+    pthread_mutex_unlock(&s_ui_mtx);
+    return n;
+}
+
+uint32_t notif_bridge_inbox_seq(void)
+{
+    pthread_mutex_lock(&s_ui_mtx);
+    uint32_t seq = s_inbox_seq;
+    pthread_mutex_unlock(&s_ui_mtx);
+    return seq;
+}
+
+bool notif_bridge_get_phone_time(int *hour, int *minute)
+{
+    pthread_mutex_lock(&s_ui_mtx);
+    int8_t h = s_clock_hour, m = s_clock_min;
+    int64_t seen = s_clock_seen_us;
+    pthread_mutex_unlock(&s_ui_mtx);
+    if (seen == 0 || h < 0 || m < 0) return false;
+    if (esp_timer_get_time() - seen > PHONE_CLOCK_TTL_US) return false;
+    if (hour)   *hour   = h;
+    if (minute) *minute = m;
+    return true;
+}
+
+const uint8_t *notif_bridge_get_icon(uint32_t hash, size_t *out_len)
+{
+    pthread_mutex_lock(&s_ui_mtx);
+    icon_slot_t *slot = icon_find_locked(hash);
+    if (slot) slot->last_used = ++s_lru_tick;
+    const uint8_t *data = slot ? slot->data : NULL;
+    size_t len = slot ? slot->len : 0;
+    pthread_mutex_unlock(&s_ui_mtx);
+    if (out_len) *out_len = len;
+    return data;
+}
+
+void notif_bridge_send_cmd(notif_op_t op, uint32_t arg)
+{
+    pthread_mutex_lock(&s_ui_mtx);
+    size_t next = (s_out_head + 1) % OUT_CMD_Q_SIZE;
+    if (next != s_out_tail) {
+        s_out_q[s_out_head].op = (uint8_t)op;
+        s_out_q[s_out_head].arg = arg;
+        s_out_head = next;
+    }
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+void notif_bridge_send_fw_choice(uint8_t choice)
+{
+    (void)choice;
+}
+
 static void set_connected(bool on)
 {
     pthread_mutex_lock(&s_ui_mtx);
@@ -33,6 +161,7 @@ static void set_connected(bool on)
         if (!on) {
             s_music_text[0] = '\0';
             s_music_dirty = true;
+            s_nb_out_notify = false;
         }
         fprintf(stderr, "rpi_ble: connection state -> %s\n", on ? "CONNECTED" : "DISCONNECTED");
     }
@@ -88,12 +217,15 @@ static void ui_ble_timer_cb(lv_timer_t *t)
 #ifdef RPI_HAVE_DBUS
 
 /* ---------- Notif Bridge chunk reassembly & TLV parser (matches main/notif_bridge.c) ---------- */
-#define CHUNK_HDR_LEN   8
+#define CHUNK_HDR_LEN    8
 #define CHUNK_FLAG_START 0x01
 #define CHUNK_FLAG_END   0x02
-#define PDU_TYPE_NOTIF  1
-#define PDU_TYPE_MEDIA  2
-#define REASM_MAX_BODY  65536
+#define PDU_TYPE_NOTIF   1
+#define PDU_TYPE_MEDIA   2
+#define PDU_TYPE_ICON    3
+#define PDU_TYPE_ART     4
+#define PDU_TYPE_CMD     5
+#define REASM_MAX_BODY   (192 * 1024)
 
 static uint8_t  s_reasm_buf[REASM_MAX_BODY];
 static uint8_t  s_reasm_type = 0;
@@ -113,6 +245,19 @@ static uint32_t rd_u32_le(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static uint64_t rd_u64_le(const uint8_t *p)
+{
+    return (uint64_t)rd_u32_le(p) | ((uint64_t)rd_u32_le(p + 4) << 32);
+}
+
+static void wr_u32_le(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
 static void copy_tlv_str(char *dst, size_t dst_sz, const uint8_t *src, uint32_t len)
 {
     if (dst_sz == 0) return;
@@ -123,23 +268,35 @@ static void copy_tlv_str(char *dst, size_t dst_sz, const uint8_t *src, uint32_t 
 
 static void handle_media_pdu(const uint8_t *body, uint32_t total)
 {
-    char title[96] = {0};
-    char artist[96] = {0};
+    media_state_t m = {0};
     uint32_t off = 0;
     while (off + 5 <= total) {
         uint8_t tag = body[off];
         uint32_t len = rd_u32_le(body + off + 1);
         off += 5;
         if (len > total - off) break;
-        if (tag == 1) copy_tlv_str(title, sizeof(title), body + off, len);
-        else if (tag == 2) copy_tlv_str(artist, sizeof(artist), body + off, len);
+        switch (tag) {
+            case 1: copy_tlv_str(m.title, sizeof(m.title), body + off, len); break;
+            case 2: copy_tlv_str(m.artist, sizeof(m.artist), body + off, len); break;
+            case 3: copy_tlv_str(m.album, sizeof(m.album), body + off, len); break;
+            case 4: if (len >= 4) m.duration_ms = rd_u32_le(body + off); break;
+            case 5: if (len >= 4) m.position_ms = rd_u32_le(body + off); break;
+            case 6: if (len >= 1) m.is_playing = (body[off] != 0); break;
+            case 7: if (len >= 4) m.album_art_hash = rd_u32_le(body + off); break;
+            case 8: copy_tlv_str(m.source_app, sizeof(m.source_app), body + off, len); break;
+        }
         off += len;
     }
+
+    pthread_mutex_lock(&s_ui_mtx);
+    s_media = m;
+    pthread_mutex_unlock(&s_ui_mtx);
+
     char combined[160];
-    if (title[0] && artist[0]) {
-        snprintf(combined, sizeof(combined), "%s — %s", title, artist);
-    } else if (title[0]) {
-        snprintf(combined, sizeof(combined), "%s", title);
+    if (m.title[0] && m.artist[0]) {
+        snprintf(combined, sizeof(combined), "%s — %s", m.title, m.artist);
+    } else if (m.title[0]) {
+        snprintf(combined, sizeof(combined), "%s", m.title);
     } else {
         combined[0] = '\0';
     }
@@ -149,19 +306,91 @@ static void handle_media_pdu(const uint8_t *body, uint32_t total)
 
 static void handle_notif_pdu(const uint8_t *body, uint32_t total)
 {
-    char app[64] = {0}, title[96] = {0}, text[128] = {0};
+    notif_msg_t n = {0};
     uint32_t off = 0;
     while (off + 5 <= total) {
         uint8_t tag = body[off];
         uint32_t len = rd_u32_le(body + off + 1);
         off += 5;
         if (len > total - off) break;
-        if (tag == 1) copy_tlv_str(app, sizeof(app), body + off, len);
-        else if (tag == 2) copy_tlv_str(title, sizeof(title), body + off, len);
-        else if (tag == 3) copy_tlv_str(text, sizeof(text), body + off, len);
+        switch (tag) {
+            case 1: if (len >= 4) n.id = rd_u32_le(body + off); break;
+            case 2: copy_tlv_str(n.package, sizeof(n.package), body + off, len); break;
+            case 3: copy_tlv_str(n.app_name, sizeof(n.app_name), body + off, len); break;
+            case 4: copy_tlv_str(n.title, sizeof(n.title), body + off, len); break;
+            case 5: copy_tlv_str(n.text, sizeof(n.text), body + off, len); break;
+            case 6: if (len >= 8) n.posted_at_ms = rd_u64_le(body + off); break;
+            case 7: if (len >= 4) n.icon_hash = rd_u32_le(body + off); break;
+            case 8: if (len >= 1) n.removed = (body[off] != 0); break;
+            case 9: n.is_navigation = (len == 10 && memcmp(body + off, "navigation", 10) == 0); break;
+        }
         off += len;
     }
-    fprintf(stderr, "rpi_ble: notif [%s] %s: %s\n", app, title, text);
+
+    pthread_mutex_lock(&s_ui_mtx);
+    if (n.removed) {
+        size_t w = 0;
+        for (size_t r = 0; r < s_ring_count; r++) {
+            if (s_ring[r].id != n.id) {
+                if (w != r) s_ring[w] = s_ring[r];
+                w++;
+            }
+        }
+        s_ring_count = w;
+    } else {
+        if (s_ring_count == NOTIF_RING_SIZE) {
+            memmove(&s_ring[0], &s_ring[1], sizeof(s_ring[0]) * (NOTIF_RING_SIZE - 1));
+            s_ring_count--;
+        }
+        s_ring[s_ring_count++] = n;
+        s_inbox_seq++;
+        if (n.is_navigation) {
+            snprintf(s_nav_text, sizeof(s_nav_text), "%s%s%s",
+                     n.title, (n.title[0] && n.text[0]) ? " — " : "", n.text);
+            s_nav_dirty = true;
+        }
+    }
+    pthread_mutex_unlock(&s_ui_mtx);
+
+    fprintf(stderr, "rpi_ble: notif %s [%s] %s: %s (icon=0x%08x)\n",
+            n.removed ? "REM" : "NEW", n.app_name, n.title, n.text, (unsigned)n.icon_hash);
+}
+
+static void handle_icon_pdu(const uint8_t *body, uint32_t total)
+{
+    uint32_t hash = 0;
+    const uint8_t *png = NULL;
+    uint32_t png_len = 0;
+    uint32_t off = 0;
+    while (off + 5 <= total) {
+        uint8_t tag = body[off];
+        uint32_t len = rd_u32_le(body + off + 1);
+        off += 5;
+        if (len > total - off) break;
+        if (tag == 1 && len >= 4) hash = rd_u32_le(body + off);
+        else if (tag == 2) { png = body + off; png_len = len; }
+        off += len;
+    }
+    if (!png || !png_len || !hash) return;
+
+    pthread_mutex_lock(&s_ui_mtx);
+    icon_slot_t *existing = icon_find_locked(hash);
+    icon_slot_t *slot = existing ? existing : icon_alloc_slot_locked();
+    if (slot) {
+        if (!existing) {
+            slot->data = (uint8_t *)malloc(png_len);
+            if (slot->data) {
+                memcpy(slot->data, png, png_len);
+                slot->len = png_len;
+                slot->hash = hash;
+            }
+        }
+        if (slot->data) {
+            slot->last_used = ++s_lru_tick;
+        }
+    }
+    pthread_mutex_unlock(&s_ui_mtx);
+    fprintf(stderr, "rpi_ble: icon hash=0x%08x len=%u\n", (unsigned)hash, (unsigned)png_len);
 }
 
 static void feed_nb_in(const uint8_t *chunk, size_t chunk_len)
@@ -204,6 +433,8 @@ static void feed_nb_in(const uint8_t *chunk, size_t chunk_len)
         handle_media_pdu(s_reasm_buf, s_reasm_got);
     } else if (type == PDU_TYPE_NOTIF) {
         handle_notif_pdu(s_reasm_buf, s_reasm_got);
+    } else if (type == PDU_TYPE_ICON || type == PDU_TYPE_ART) {
+        handle_icon_pdu(s_reasm_buf, s_reasm_got);
     } else {
         fprintf(stderr, "rpi_ble: NB_IN PDU type=%u len=%u\n", type, s_reasm_got);
     }
@@ -439,6 +670,13 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
                 if (bytes && n > 0) {
                     if (strcmp(path, APP_ROOT "/svc1/chr0") == 0) {
                         feed_nb_in(bytes, (size_t)n);
+                    } else if (strcmp(path, APP_ROOT "/svc1/chr3") == 0 && n >= 2 &&
+                               bytes[0] <= 23 && bytes[1] <= 59) {
+                        pthread_mutex_lock(&s_ui_mtx);
+                        s_clock_hour = (int8_t)bytes[0];
+                        s_clock_min  = (int8_t)bytes[1];
+                        s_clock_seen_us = esp_timer_get_time();
+                        pthread_mutex_unlock(&s_ui_mtx);
                     } else {
                         fprintf(stderr, "rpi_ble: WriteValue %s len=%d\n", path, n);
                     }
@@ -464,12 +702,22 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
         }
         if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "StartNotify")) {
             set_connected(true);
+            if (strcmp(path, APP_ROOT "/svc1/chr1") == 0) {
+                pthread_mutex_lock(&s_ui_mtx);
+                s_nb_out_notify = true;
+                pthread_mutex_unlock(&s_ui_mtx);
+            }
             DBusMessage *reply = dbus_message_new_method_return(msg);
             dbus_connection_send(conn, reply, NULL);
             dbus_message_unref(reply);
             return DBUS_HANDLER_RESULT_HANDLED;
         }
         if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "StopNotify")) {
+            if (strcmp(path, APP_ROOT "/svc1/chr1") == 0) {
+                pthread_mutex_lock(&s_ui_mtx);
+                s_nb_out_notify = false;
+                pthread_mutex_unlock(&s_ui_mtx);
+            }
             DBusMessage *reply = dbus_message_new_method_return(msg);
             dbus_connection_send(conn, reply, NULL);
             dbus_message_unref(reply);
@@ -526,6 +774,63 @@ static bool call_register_with_path(DBusConnection *conn, const char *iface,
 static pthread_t s_tid;
 static bool      s_started = false;
 
+static void flush_outbound_cmds(DBusConnection *conn)
+{
+    while (true) {
+        out_cmd_t cmd;
+        bool has = false;
+        bool can_notify = false;
+        pthread_mutex_lock(&s_ui_mtx);
+        can_notify = s_nb_out_notify;
+        if (s_out_tail != s_out_head) {
+            cmd = s_out_q[s_out_tail];
+            s_out_tail = (s_out_tail + 1) % OUT_CMD_Q_SIZE;
+            has = true;
+        }
+        pthread_mutex_unlock(&s_ui_mtx);
+        if (!has) break;
+        if (!can_notify) continue;
+
+        uint8_t frame[CHUNK_HDR_LEN + 5];
+        frame[0] = PDU_TYPE_CMD;
+        frame[1] = CHUNK_FLAG_START | CHUNK_FLAG_END;
+        frame[2] = 0;
+        frame[3] = 0;
+        wr_u32_le(&frame[4], 5);
+        frame[CHUNK_HDR_LEN + 0] = cmd.op;
+        wr_u32_le(&frame[CHUNK_HDR_LEN + 1], cmd.arg);
+
+        DBusMessage *sig = dbus_message_new_signal(
+            APP_ROOT "/svc1/chr1",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged");
+        if (!sig) continue;
+
+        const char *iface = "org.bluez.GattCharacteristic1";
+        const char *key = "Value";
+        const uint8_t *ptr = frame;
+        DBusMessageIter it, dict, entry, var, arr, inv;
+        dbus_message_iter_init_append(sig, &it);
+        dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
+        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
+        dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+        dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+        dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "ay", &var);
+        dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "y", &arr);
+        dbus_message_iter_append_fixed_array(&arr, DBUS_TYPE_BYTE, &ptr, (int)sizeof(frame));
+        dbus_message_iter_close_container(&var, &arr);
+        dbus_message_iter_close_container(&entry, &var);
+        dbus_message_iter_close_container(&dict, &entry);
+        dbus_message_iter_close_container(&it, &dict);
+        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &inv);
+        dbus_message_iter_close_container(&it, &inv);
+
+        dbus_connection_send(conn, sig, NULL);
+        dbus_connection_flush(conn);
+        dbus_message_unref(sig);
+    }
+}
+
 static void *dbus_ble_thread(void *arg)
 {
     (void)arg;
@@ -567,7 +872,8 @@ static void *dbus_ble_thread(void *arg)
     }
 
     while (s_running) {
-        dbus_connection_read_write_dispatch(conn, 100);
+        dbus_connection_read_write_dispatch(conn, 50);
+        flush_outbound_cmds(conn);
     }
 
     return NULL;

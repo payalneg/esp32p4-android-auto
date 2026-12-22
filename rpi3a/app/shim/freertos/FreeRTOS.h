@@ -1,6 +1,7 @@
 #pragma once
 /* POSIX FreeRTOS compatibility shim for Raspberry Pi 3A+ Linux port. */
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -8,6 +9,11 @@
 typedef uint32_t TickType_t;
 typedef int      BaseType_t;
 typedef unsigned UBaseType_t;
+typedef pthread_mutex_t portMUX_TYPE;
+
+#define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
+#define portENTER_CRITICAL(mux)      pthread_mutex_lock(mux)
+#define portEXIT_CRITICAL(mux)       pthread_mutex_unlock(mux)
 
 #define pdTRUE               1
 #define pdFALSE              0

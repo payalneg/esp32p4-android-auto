@@ -28,6 +28,7 @@ if [ -z "${BUILD_DIR:-}" ] && [[ "$APP_DIR" == /mnt/* ]] && command -v rsync >/d
     rsync -a --delete "$REPO_ROOT/components/vesc_ui/" "$STAGE/components/vesc_ui/"
     rsync -a --delete "$REPO_ROOT/components/dev_settings/" "$STAGE/components/dev_settings/"
     rsync -a "$REPO_ROOT/main/files_screen.c" "$REPO_ROOT/main/files_screen.h" \
+        "$REPO_ROOT/main/notif_toast.c" "$REPO_ROOT/main/notif_toast.h" "$REPO_ROOT/main/notif_bridge.h" \
         "$REPO_ROOT/main/aa_frame.c" "$REPO_ROOT/main/aa_frame.h" \
         "$REPO_ROOT/main/aa_proto.c" "$REPO_ROOT/main/aa_proto.h" \
         "$REPO_ROOT/main/aa_tls.c" "$REPO_ROOT/main/aa_tls.h" "$REPO_ROOT/main/aa_certs.h" \
@@ -39,6 +40,7 @@ if [ -z "${BUILD_DIR:-}" ] && [[ "$APP_DIR" == /mnt/* ]] && command -v rsync >/d
         "$REPO_ROOT/main/pas.h" "$REPO_ROOT/main/speed_sensor.h" "$REPO_ROOT/main/app_fs.h" \
         "$REPO_ROOT/main/ui_mode.h" \
         "$STAGE/main/" 2>/dev/null || true
+    rsync -a --delete "$REPO_ROOT/main/fonts/" "$STAGE/main/fonts/"
     rsync -a "$REPO_ROOT/scripts/gen_dashboard_themes.py" "$STAGE/scripts/"
     rsync -a --delete --exclude 'build/' "$REPO_ROOT/rpi3a/app/" "$STAGE/rpi3a/app/"
 

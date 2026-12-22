@@ -13,9 +13,9 @@
 #define LV_COLOR_MIX_ROUND_OFS 0
 #define LV_COLOR_CHROMA_KEY lv_color_hex(0x00ff00)
 
-/* Memory: 1 MB LVGL heap (Pi 3A+ has 512 MB RAM) */
+/* Memory: 2 MB LVGL heap (Pi 3A+ has 512 MB RAM; plenty for PNG icon decoding) */
 #define LV_MEM_CUSTOM 0
-#define LV_MEM_SIZE (1024U * 1024U)
+#define LV_MEM_SIZE (2048U * 1024U)
 #define LV_MEM_BUF_MAX_NUM 16
 #define LV_MEMCPY_MEMSET_STD 1
 
@@ -157,6 +157,7 @@
 #define LV_USE_WIN 1
 #define LV_USE_TEXTPROGRESS 1
 #define LV_USE_QRCODE 1
+#define LV_USE_PNG 1
 
 /* Themes & layouts */
 #define LV_USE_THEME_DEFAULT 1

@@ -13,6 +13,7 @@
 #include "dashboard_theme.h"
 
 #include "aa_stub.h"
+#include "notif_toast.h"
 #include "rpi_aa_bt.h"
 #include "rpi_aa_server.h"
 #include "rpi_ble_gatt.h"
@@ -83,6 +84,7 @@ int main(int argc, char **argv)
     setup_ui(&guider_ui);
     custom_init(&guider_ui);
     aa_stub_init();
+    notif_toast_init();
 
     /* Switch to persisted dashboard theme if non-default */
     uint8_t saved_theme = settings_wrapper_get_dashboard_theme();
