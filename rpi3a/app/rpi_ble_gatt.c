@@ -30,6 +30,10 @@ static void set_connected(bool on)
     if (s_connected != on) {
         s_connected = on;
         s_connected_dirty = true;
+        if (!on) {
+            s_music_text[0] = '\0';
+            s_music_dirty = true;
+        }
         fprintf(stderr, "rpi_ble: connection state -> %s\n", on ? "CONNECTED" : "DISCONNECTED");
     }
     pthread_mutex_unlock(&s_ui_mtx);
@@ -458,9 +462,14 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
             dbus_message_unref(reply);
             return DBUS_HANDLER_RESULT_HANDLED;
         }
-        if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "StartNotify") ||
-            dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "StopNotify")) {
+        if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "StartNotify")) {
             set_connected(true);
+            DBusMessage *reply = dbus_message_new_method_return(msg);
+            dbus_connection_send(conn, reply, NULL);
+            dbus_message_unref(reply);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+        if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "StopNotify")) {
             DBusMessage *reply = dbus_message_new_method_return(msg);
             dbus_connection_send(conn, reply, NULL);
             dbus_message_unref(reply);
