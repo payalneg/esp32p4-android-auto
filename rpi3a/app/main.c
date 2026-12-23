@@ -24,6 +24,8 @@
 #include "rpi_ble_gatt.h"
 #include "rpi_evdev.h"
 #include "rpi_fbdev.h"
+#include "rpi_http.h"
+#include "rpi_ota.h"
 #include "rpi_settings.h"
 #include "rpi_tick.h"
 #include "rpi_vesc.h"
@@ -121,18 +123,26 @@ int main(int argc, char **argv)
     rpi_aa_bt_start();
     rpi_ble_gatt_start();
     rpi_ble_central_start();
+    rpi_http_start();
 
     fprintf(stderr, "vesc-display (RPi 3A+): UI initialized (%d themes, active=%u)\n",
             dashboard_theme_count(), saved_theme);
 
-    while (s_running) {
+    bool boot_confirmed = false;
+    while (s_running && !rpi_ota_restart_requested()) {
+        if (!boot_confirmed && rpi_tick_ms() >= 5000U) {
+            rpi_ota_confirm_boot();
+            boot_confirmed = true;
+        }
         uint32_t wait_ms = lv_timer_handler();
         if (wait_ms > 16U) wait_ms = 16U;
         if (wait_ms < 2U)  wait_ms = 2U;
         usleep(wait_ms * 1000U);
     }
 
-    fprintf(stderr, "vesc-display (RPi 3A+): shutting down\n");
+    int exit_code = rpi_ota_restart_requested() ? RPI_OTA_EXIT_RESTART : 0;
+    fprintf(stderr, "vesc-display (RPi 3A+): shutting down (rc=%d)\n", exit_code);
+    rpi_http_stop();
     rpi_ble_central_stop();
     rpi_ble_gatt_stop();
     rpi_aa_bt_stop();
@@ -141,5 +151,5 @@ int main(int argc, char **argv)
     rpi_settings_save_now();
     rpi_evdev_deinit();
     rpi_fbdev_deinit();
-    return 0;
+    return exit_code;
 }

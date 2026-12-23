@@ -17,7 +17,11 @@ esp_err_t display_video_init(void)
     return ESP_OK;
 }
 
-/* Fast integer BT.601 I420 (YUV420 planar) -> 32-bit XRGB8888 blit directly to /dev/fb0. */
+/* Offscreen staging framebuffer so YUV420 + AA HUD overlay are composited in RAM
+ * and copied to /dev/fb0 in one shot (eliminates HUD flicker during LCD scanout). */
+static uint32_t s_stage_fb[800 * 480];
+
+/* Fast integer BT.601 I420 (YUV420 planar) -> 32-bit XRGB8888 blit via staging buffer. */
 esp_err_t display_video_show_yuv420(const uint8_t *yuv,
                                     uint16_t src_w, uint16_t src_h)
 {
@@ -34,6 +38,9 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
         return ESP_ERR_INVALID_STATE;
     }
 
+    bool use_stage = (dst_w == 800 && dst_h == 480 && stride == 800 * 4);
+    uint8_t *target = use_stage ? (uint8_t *)s_stage_fb : fb;
+
     const uint8_t *y_plane = yuv;
     const uint8_t *u_plane = y_plane + (size_t)src_w * src_h;
     const uint8_t *v_plane = u_plane + ((size_t)src_w * src_h) / 4U;
@@ -41,13 +48,13 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
 
     bool flip = rpi_fbdev_get_flip();
     for (uint32_t dy = 0; dy < dst_h; dy++) {
-        if (!rpi_fbdev_is_video_active()) break;
+        if (!rpi_fbdev_is_video_active()) return ESP_OK;
         uint32_t sy = (dy * src_h) / dst_h;
         const uint8_t *y_row = y_plane + sy * src_w;
         const uint8_t *u_row = u_plane + (sy >> 1) * uv_stride;
         const uint8_t *v_row = v_plane + (sy >> 1) * uv_stride;
         uint32_t out_y = flip ? (dst_h - 1U - dy) : dy;
-        uint32_t *dst_row = (uint32_t *)(fb + out_y * stride);
+        uint32_t *dst_row = (uint32_t *)(target + out_y * stride);
 
         for (uint32_t dx = 0; dx < dst_w; dx++) {
             uint32_t sx = (dx * src_w) / dst_w;
@@ -64,7 +71,10 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
     }
 
     if (rpi_fbdev_is_video_active()) {
-        rpi_aa_overlay_draw(fb, dst_w, dst_h, stride);
+        rpi_aa_overlay_draw(target, dst_w, dst_h, stride);
+        if (use_stage && rpi_fbdev_is_video_active()) {
+            memcpy(fb, s_stage_fb, sizeof s_stage_fb);
+        }
     }
 
     return ESP_OK;

@@ -685,6 +685,27 @@ static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_s
     return found;
 }
 
+static bool aa_dbus_call_device_profile(DBusConnection *conn, const char *path,
+                                        const char *uuid, int timeout_ms)
+{
+    DBusMessage *m = dbus_message_new_method_call("org.bluez", path, "org.bluez.Device1", "ConnectProfile");
+    if (!m) return false;
+    dbus_message_append_args(m, DBUS_TYPE_STRING, &uuid, DBUS_TYPE_INVALID);
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m, timeout_ms, &err);
+    dbus_message_unref(m);
+    if (rep) {
+        dbus_message_unref(rep);
+        return true;
+    }
+    if (dbus_error_is_set(&err)) {
+        fprintf(stderr, "rpi_aa_bt: ConnectProfile(%s, %s): %s\n", path, uuid, err.message);
+        dbus_error_free(&err);
+    }
+    return false;
+}
+
 static bool aa_dbus_call_device(DBusConnection *conn, const char *path,
                                 const char *method, int timeout_ms)
 {
@@ -780,7 +801,12 @@ static void *bt_thread(void *arg)
                     aa_dbus_call_device(conn, phone_path, "Disconnect", 2000);
                     usleep(500000);
                 }
-                aa_dbus_call_device(conn, phone_path, "Connect", 6000);
+                /* Explicitly dial phone's HFP-AG (0000111f) so BlueZ connects HFP-HF and
+                 * Android immediately initiates AA Wireless RFCOMM ch 8. */
+                if (!aa_dbus_call_device_profile(conn, phone_path,
+                        "0000111f-0000-1000-8000-00805f9b34fb", 6000)) {
+                    aa_dbus_call_device(conn, phone_path, "Connect", 5000);
+                }
             } else {
                 s_connecting = false;
                 set_status("No paired phone — pair AAHU in Bluetooth");
@@ -879,6 +905,27 @@ static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_s
     }
     dbus_message_unref(rep);
     return found;
+}
+
+static bool aa_dbus_call_device_profile(DBusConnection *conn, const char *path,
+                                        const char *uuid, int timeout_ms)
+{
+    DBusMessage *m = dbus_message_new_method_call("org.bluez", path, "org.bluez.Device1", "ConnectProfile");
+    if (!m) return false;
+    dbus_message_append_args(m, DBUS_TYPE_STRING, &uuid, DBUS_TYPE_INVALID);
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m, timeout_ms, &err);
+    dbus_message_unref(m);
+    if (rep) {
+        dbus_message_unref(rep);
+        return true;
+    }
+    if (dbus_error_is_set(&err)) {
+        fprintf(stderr, "rpi_aa_bt: ConnectProfile(%s, %s): %s\n", path, uuid, err.message);
+        dbus_error_free(&err);
+    }
+    return false;
 }
 
 static bool aa_dbus_call_device(DBusConnection *conn, const char *path,

@@ -923,21 +923,12 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
     if (!bound || !dev[0]) return;
 
     if (!is_connected) {
-        if (now - last_try >= 5000U) {
+        if (now - last_try >= 15000U) {
             pthread_mutex_lock(&s_lock);
             p->last_try_ms = now;
             pthread_mutex_unlock(&s_lock);
             fprintf(stderr, "rpi_ble_central: connecting %s (%s)...\n", tag, dev);
-            if (!dbus_call_simple(conn, dev, "org.bluez.Device1", "Connect", 6000)) {
-                /* Ensure device is discovered if BlueZ doesn't know it yet */
-                if (!s_discovery_active) {
-                    set_le_discovery_filter(conn);
-                    if (dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StartDiscovery", 1500)) {
-                        usleep(2500 * 1000);
-                        dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1500);
-                    }
-                }
-            }
+            dbus_call_simple(conn, dev, "org.bluez.Device1", "Connect", 4000);
         }
         return;
     }

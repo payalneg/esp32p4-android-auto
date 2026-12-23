@@ -82,7 +82,24 @@ start() {
     fi
 
     start-stop-daemon -S -q -b -m -p "${PIDFILE}" \
-        -x /bin/sh -- -c "exec ${DAEMON} >>${LOGFILE} 2>&1"
+        -x /bin/sh -- -c "while true; do
+            ${DAEMON} >>${LOGFILE} 2>&1
+            RC=\$?
+            if [ \$RC -eq 42 ]; then
+                echo 'S90vesc-display: OTA restart requested, relaunching...' >>${LOGFILE}
+                sleep 0.5 2>/dev/null || sleep 1
+                continue
+            fi
+            if [ \$RC -ne 0 ] && [ -f /vescfs/.ota_pending ] && [ -x ${DAEMON}.prev ]; then
+                echo \"S90vesc-display: new binary exited \$RC before confirm — rolling back to ${DAEMON}.prev\" >>${LOGFILE}
+                cp -f ${DAEMON}.prev ${DAEMON}.rb && chmod 755 ${DAEMON}.rb && mv -f ${DAEMON}.rb ${DAEMON}
+                rm -f /vescfs/.ota_pending
+                sync
+                sleep 1
+                continue
+            fi
+            break
+        done"
     status=$?
     if [ "$status" -eq 0 ]; then
         echo "OK"
