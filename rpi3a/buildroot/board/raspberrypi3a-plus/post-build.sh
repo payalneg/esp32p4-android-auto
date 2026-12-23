@@ -24,8 +24,9 @@ for s in /etc/init.d/S85rpi-wireless /etc/init.d/S90vesc-display /usr/bin/rpi-bl
     fi
 done
 
-# Ensure persistent app storage directory exists
+# Ensure persistent app storage directory exists and /sdcard points to rootfs
 mkdir -p "${TARGET_DIR}/vescfs"
+ln -sfn / "${TARGET_DIR}/sdcard"
 
 # Install touchscreen & backlight overlays for configfs auto-load at boot.
 mkdir -p "${TARGET_DIR}/lib/firmware/overlays"

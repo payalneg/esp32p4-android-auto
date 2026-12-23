@@ -54,8 +54,8 @@ echo "Deploying vesc-display to $PI_HOST..."
 # Stop previous demo / service / legacy ble-adv helper / leftover bluetoothctl if running
 pi 'killall pi-panel rpi-ble-adv.sh 2>/dev/null || true; killall -9 bluetoothctl 2>/dev/null || true; [ -x /etc/init.d/S90vesc-display ] && /etc/init.d/S90vesc-display stop || killall vesc-display 2>/dev/null || true'
 
-# Install binary to /usr/bin/vesc-display
-pi 'cat > /usr/bin/vesc-display.new && chmod 0755 /usr/bin/vesc-display.new && mv /usr/bin/vesc-display.new /usr/bin/vesc-display' < "$BIN"
+# Install binary to /usr/bin/vesc-display and ensure /sdcard -> / symlink
+pi 'mkdir -p /vescfs; ln -sfn / /sdcard; cat > /usr/bin/vesc-display.new && chmod 0755 /usr/bin/vesc-display.new && mv /usr/bin/vesc-display.new /usr/bin/vesc-display' < "$BIN"
 
 # Sync stripped mbedTLS & FFmpeg shared libraries if present in Buildroot target/staging
 BR_TARGET_LIB="$HOME/buildroot/output/target/usr/lib"
