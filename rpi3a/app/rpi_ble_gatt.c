@@ -1,5 +1,6 @@
 #define _DEFAULT_SOURCE
 #include "rpi_ble_gatt.h"
+#include "rpi_vesc.h"
 #include "custom.h"
 #include "notif_bridge.h"
 #include "esp_timer.h"
@@ -690,11 +691,34 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
         if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "ReadValue")) {
             DBusMessage *reply = dbus_message_new_method_return(msg);
             DBusMessageIter root, arr;
-            uint8_t zero = 0;
-            const uint8_t *ptr = &zero;
+            uint8_t buf[16] = {0};
+            int len = 1;
+            if (strcmp(path, APP_ROOT "/svc1/chr11") == 0) {
+                /* NB_BATTERY (000D): [ver=1, flags, soc, rsv, u16 v*100, u16 ah*100] */
+                int soc = -1;
+                float v = 0.0f, rem = 0.0f;
+                bool ok = false;
+                rpi_vesc_get_battery_pack(&soc, &v, &rem, &ok);
+                uint8_t flags = 0;
+                if (ok && soc >= 0) flags |= 0x01;
+                if (ok && v > 0.1f) flags |= 0x02;
+                if (ok && rem > 0.0f) flags |= 0x04;
+                uint16_t v100 = ok ? (uint16_t)(v * 100.0f + 0.5f) : 0;
+                uint16_t a100 = ok ? (uint16_t)(rem * 100.0f + 0.5f) : 0;
+                buf[0] = 1;
+                buf[1] = flags;
+                buf[2] = (soc >= 0 && soc <= 100) ? (uint8_t)soc : 0xFF;
+                buf[3] = 0;
+                buf[4] = (uint8_t)(v100 & 0xFF);
+                buf[5] = (uint8_t)(v100 >> 8);
+                buf[6] = (uint8_t)(a100 & 0xFF);
+                buf[7] = (uint8_t)(a100 >> 8);
+                len = 8;
+            }
+            const uint8_t *ptr = buf;
             dbus_message_iter_init_append(reply, &root);
             dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "y", &arr);
-            dbus_message_iter_append_fixed_array(&arr, DBUS_TYPE_BYTE, &ptr, 1);
+            dbus_message_iter_append_fixed_array(&arr, DBUS_TYPE_BYTE, &ptr, len);
             dbus_message_iter_close_container(&root, &arr);
             dbus_connection_send(conn, reply, NULL);
             dbus_message_unref(reply);

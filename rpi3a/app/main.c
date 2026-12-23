@@ -13,6 +13,7 @@
 #include "dashboard_theme.h"
 
 #include "aa_stub.h"
+#include "music_info_view.h"
 #include "notif_toast.h"
 #include "rpi_aa_bt.h"
 #include "rpi_aa_server.h"
@@ -51,12 +52,17 @@ static void on_signal(int sig)
 }
 
 /* Keep the original Montserrat default font on dashboard screens while
- * LV_FONT_DEFAULT (Orbitron) applies globally to Settings and all submenus. */
+ * LV_FONT_DEFAULT (Orbitron) applies globally to Settings and all submenus.
+ * Also attach/detach the original ESP32-P4 music_info_view (album art + controls). */
 static void on_dashboard_theme_switched(lv_obj_t *new_screen, lv_obj_t *music_tile)
 {
-    (void)music_tile;
     if (new_screen) {
         lv_obj_set_style_text_font(new_screen, &lv_font_montserrat_14, 0);
+    }
+    music_info_view_detach();
+    if (music_tile && settings_wrapper_get_music_widget_enabled()) {
+        music_info_view_set_buttons_visible(settings_wrapper_get_music_buttons_enabled());
+        music_info_view_attach(music_tile);
     }
 }
 
@@ -94,7 +100,7 @@ int main(int argc, char **argv)
     setup_ui(&guider_ui);
     custom_init(&guider_ui);
     dashboard_theme_set_switch_cb(on_dashboard_theme_switched);
-    on_dashboard_theme_switched(dashboard_theme_active_screen(), NULL);
+    dashboard_theme_reapply_chrome();
     aa_stub_init();
     notif_toast_init();
 

@@ -445,3 +445,28 @@ void rpi_vesc_get_hud(float *speed_kmh, int *batt_pct, bool *batt_valid, bool *c
         }
     }
 }
+
+void rpi_vesc_get_battery_pack(int *soc_pct, float *volts, float *rem_ah, bool *valid)
+{
+    rpi_vesc_state_t st;
+    pthread_mutex_lock(&s_lock);
+    st = s_state;
+    pthread_mutex_unlock(&s_lock);
+
+    bool ok = st.valid && ((rpi_tick_ms() - st.last_rx_ms) < 2000U);
+    if (valid) *valid = ok;
+    if (volts) *volts = ok ? st.v_in : 0.0f;
+    float cap = settings_wrapper_get_battery_capacity();
+    float rem = (ok && cap > 0.1f) ? (cap - st.amp_hours) : 0.0f;
+    if (rem < 0.0f) rem = 0.0f;
+    if (rem_ah) *rem_ah = rem;
+    if (soc_pct) {
+        if (ok && cap > 0.1f) {
+            float soc = (rem / cap) * 100.0f;
+            if (soc > 100.0f) soc = 100.0f;
+            *soc_pct = (int)(soc + 0.5f);
+        } else {
+            *soc_pct = -1;
+        }
+    }
+}
