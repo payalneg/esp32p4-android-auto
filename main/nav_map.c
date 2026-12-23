@@ -186,6 +186,22 @@ static void camera_axes(float *c, float *s)
     *s = sinf(angle);
 }
 
+/* 3D perspective tilt is active in NEON and ROADSTER styles when following the
+ * rider in heading-up (AUTO) mode (switches back to flat 2D in NORTH/CLASSIC/pan). */
+static bool nav_tilt_active(void)
+{
+    if (s_panned || s_heading_override == 0) return false;
+    const nav_style_t st = nav_style_get();
+    return (st == NAV_STYLE_NEON || st == NAV_STYLE_ROADSTER);
+}
+
+#define NAV_TILT_K 0.00135f
+
+static int nav_pivot_y(int h)
+{
+    return nav_tilt_active() ? (int)(h * 0.67f) : (h / 2);
+}
+
 bool nav_map_get_proj(nav_map_proj_t *out, int w, int h)
 {
     if (!out || !s_view.valid) return false;
@@ -196,10 +212,11 @@ bool nav_map_get_proj(nav_map_proj_t *out, int w, int h)
     out->lat_e7 = s_view.lat_e7;
     out->lon_e7 = s_view.lon_e7;
     out->cx = w / 2;
-    out->cy = h / 2;
+    out->cy = nav_pivot_y(h);
     out->kx = n / 3.6e9f;
     out->ky = out->kx / cosf((float)s_view.lat_e7 * E7_TO_RAD);
     camera_axes(&out->cos_heading, &out->sin_heading);
+    out->tilt = nav_tilt_active() ? NAV_TILT_K : 0.0f;
     return true;
 }
 
@@ -211,12 +228,18 @@ void nav_map_unproject(int x, int y, int w, int h,
         if (lon_e7) *lon_e7 = 0;
         return;
     }
-    /* The inverse of nav_map_project, and just as local: e7 degrees per
-     * pixel, stretched by the latitude for the north-south axis. */
     const float per_px = 3.6e9f / (float)((int64_t)NAV_TILE_PX << s_view.zoom);
     float c, s;
     camera_axes(&c, &s);
-    const float dx = (float)(x - w / 2), dy = (float)(y - h / 2);
+    const bool tilted = nav_tilt_active();
+    const int cy = nav_pivot_y(h);
+    float dx = (float)(x - w / 2), dy = (float)(y - cy);
+    if (tilted) {
+        float denom = 1.0f + NAV_TILT_K * dy;
+        if (denom < 0.28f) denom = 0.28f;
+        dx /= denom;
+        dy /= denom;
+    }
     if (lon_e7) {
         *lon_e7 = s_view.lon_e7 + (int32_t)lroundf((c * dx - s * dy) * per_px);
     }
@@ -354,79 +377,107 @@ static void fill(uint16_t *dst, int w, int x0, int y0, int x1, int y1, uint16_t 
     }
 }
 
-/* Draw the rider's arrow relative to the camera heading. */
+static inline uint16_t blend565_fast(uint16_t bg, uint16_t fg, uint8_t alpha)
+{
+    if (alpha >= 252) return fg;
+    if (alpha <= 3) return bg;
+    const uint32_t a = (uint32_t)alpha >> 3; /* 0..31 */
+    const uint32_t ia = 32U - a;
+    const uint32_t b32 = ((uint32_t)bg | ((uint32_t)bg << 16)) & 0x07E0F81FU;
+    const uint32_t f32 = ((uint32_t)fg | ((uint32_t)fg << 16)) & 0x07E0F81FU;
+    const uint32_t r32 = ((b32 * ia + f32 * a) >> 5) & 0x07E0F81FU;
+    return (uint16_t)(r32 | (r32 >> 16));
+}
+
+static void fill_tri(uint16_t *dst, int w, int h,
+                     int x0, int y0, int x1, int y1, int x2, int y2, uint16_t col)
+{
+    int minx = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    int maxx = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    int miny = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    int maxy = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx > w - 1) maxx = w - 1;
+    if (maxy > h - 1) maxy = h - 1;
+    const int ax[3] = { x0, x1, x2 }, ay[3] = { y0, y1, y2 };
+    int ex[3], ey[3], ec[3];
+    for (int i = 0; i < 3; i++) {
+        const int j = (i + 1) % 3;
+        ex[i] = ay[i] - ay[j];
+        ey[i] = ax[j] - ax[i];
+        ec[i] = -(ex[i] * ax[i] + ey[i] * ay[i]);
+    }
+    for (int y = miny; y <= maxy; y++) {
+        uint16_t *row = dst + (size_t)y * w;
+        for (int x = minx; x <= maxx; x++) {
+            const int e0 = ex[0] * x + ey[0] * y + ec[0];
+            const int e1 = ex[1] * x + ey[1] * y + ec[1];
+            const int e2 = ex[2] * x + ey[2] * y + ec[2];
+            if ((e0 >= 0 && e1 >= 0 && e2 >= 0) ||
+                (e0 <= 0 && e1 <= 0 && e2 <= 0)) {
+                row[x] = col;
+            }
+        }
+    }
+}
+
+/* Draw the rider's arrow relative to the camera heading, with radial neon glow
+ * aura and notched chevron silhouette in dark styles. */
 static void draw_arrow(uint16_t *dst, int w, int h, int cx, int cy,
                        float heading_deg)
 {
+    const nav_style_t style = nav_style_get();
+    const nav_style_palette_t *st = nav_style_palette();
+
+    /* Radial neon glow halo under the arrow in NEON & ROADSTER */
+    if (style == NAV_STYLE_NEON || style == NAV_STYLE_ROADSTER) {
+        const uint16_t glow_col = (style == NAV_STYLE_NEON)
+            ? (uint16_t)(((0x58 & 0xF8) << 8) | ((0xC8 & 0xFC) << 3) | (0xFF >> 3))
+            : (uint16_t)(((0xFF & 0xF8) << 8) | ((0x48 & 0xFC) << 3) | (0x28 >> 3));
+        const int gr = 38;
+        const int gr2 = gr * gr;
+        for (int dy = -gr; dy <= gr; dy++) {
+            const int yy = cy + dy;
+            if (yy < 0 || yy >= h) continue;
+            uint16_t *row = dst + (size_t)yy * w;
+            for (int dx = -gr; dx <= gr; dx++) {
+                const int xx = cx + dx;
+                if (xx < 0 || xx >= w) continue;
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= gr2) continue;
+                /* Smooth falloff: bright core around arrow, soft outer bloom */
+                const int t = gr2 - d2;
+                const uint8_t a = (uint8_t)((t * 165) / gr2);
+                row[xx] = blend565_fast(row[xx], glow_col, a);
+            }
+        }
+    }
+
     const float rad = heading_deg * DEG_TO_RAD;
     /* Screen y grows downwards, so north (heading 0) is -y. */
     const float dx = sinf(rad), dy = -cosf(rad);
     const float px = -dy, py = dx;           /* to the rider's right */
 
-    /* The body, then the same triangle grown about its own centre for the
-     * casing. Growing it rather than nudging tip, tail and width by hand is
-     * what makes the white border even — the first version did the latter and
-     * the border vanished along two edges.
-     *
-     * Three vertices from one sine and one cosine, then the fill in plain
-     * integers. That distinction is the whole cost: the first version ran the
-     * three edge tests per pixel in double precision, and on a chip whose
-     * hardware knows only single precision those two thousand pixels added
-     * nearly THIRTY milliseconds to a frame that composes in twenty. */
-    const float tipf = 19.0f, backf = 9.0f, halff = 12.0f;
-    int vx[3], vy[3];
-    vx[0] = (int)lroundf((float)cx + dx * tipf);
-    vy[0] = (int)lroundf((float)cy + dy * tipf);
-    vx[1] = (int)lroundf((float)cx - dx * backf + px * halff);
-    vy[1] = (int)lroundf((float)cy - dy * backf + py * halff);
-    vx[2] = (int)lroundf((float)cx - dx * backf - px * halff);
-    vy[2] = (int)lroundf((float)cy - dy * backf - py * halff);
-    const int gx = (vx[0] + vx[1] + vx[2]) / 3;
-    const int gy = (vy[0] + vy[1] + vy[2]) / 3;
-
-    const nav_style_palette_t *st = nav_style_palette();
     for (int pass = 0; pass < 2; pass++) {
-        /* 3/2 about the centre for the casing, then the body over it. */
-        const int num = pass == 0 ? 3 : 1, den = pass == 0 ? 2 : 1;
-        const uint16_t col = pass == 0 ? st->marker_ring : st->marker_fill;
-        int ax[3], ay[3];
-        for (int i = 0; i < 3; i++) {
-            ax[i] = gx + (vx[i] - gx) * num / den;
-            ay[i] = gy + (vy[i] - gy) * num / den;
-        }
+        const float pad = (pass == 0) ? 3.5f : 0.0f;
+        const uint16_t col = (pass == 0) ? st->marker_ring : st->marker_fill;
+        const float tipf   = 22.0f + pad * 1.4f;
+        const float backf  = 13.0f + pad * 1.1f;
+        const float halff  = 15.0f + pad * 1.1f;
+        const float notchf = 4.5f - pad * 0.5f;
 
-        int x0 = ax[0], x1 = ax[0], y0 = ay[0], y1 = ay[0];
-        for (int i = 1; i < 3; i++) {
-            if (ax[i] < x0) x0 = ax[i];
-            if (ax[i] > x1) x1 = ax[i];
-            if (ay[i] < y0) y0 = ay[i];
-            if (ay[i] > y1) y1 = ay[i];
-        }
-        if (x0 < 0) x0 = 0;
-        if (y0 < 0) y0 = 0;
-        if (x1 > w - 1) x1 = w - 1;
-        if (y1 > h - 1) y1 = h - 1;
+        const int tx = (int)lroundf((float)cx + dx * tipf);
+        const int ty = (int)lroundf((float)cy + dy * tipf);
+        const int rx = (int)lroundf((float)cx - dx * backf + px * halff);
+        const int ry = (int)lroundf((float)cy - dy * backf + py * halff);
+        const int lx = (int)lroundf((float)cx - dx * backf - px * halff);
+        const int ly = (int)lroundf((float)cy - dy * backf - py * halff);
+        const int nx = (int)lroundf((float)cx - dx * notchf);
+        const int ny = (int)lroundf((float)cy - dy * notchf);
 
-        /* Edge coefficients, so the per-pixel work is three multiply-adds. */
-        int ex[3], ey[3], ec[3];
-        for (int i = 0; i < 3; i++) {
-            const int j = (i + 1) % 3;
-            ex[i] = ay[i] - ay[j];
-            ey[i] = ax[j] - ax[i];
-            ec[i] = -(ex[i] * ax[i] + ey[i] * ay[i]);
-        }
-        for (int y = y0; y <= y1; y++) {
-            uint16_t *row = dst + (size_t)y * w;
-            for (int x = x0; x <= x1; x++) {
-                const int e0 = ex[0] * x + ey[0] * y + ec[0];
-                const int e1 = ex[1] * x + ey[1] * y + ec[1];
-                const int e2 = ex[2] * x + ey[2] * y + ec[2];
-                if ((e0 >= 0 && e1 >= 0 && e2 >= 0) ||
-                    (e0 <= 0 && e1 <= 0 && e2 <= 0)) {
-                    row[x] = col;
-                }
-            }
-        }
+        fill_tri(dst, w, h, tx, ty, rx, ry, nx, ny, col);
+        fill_tri(dst, w, h, tx, ty, nx, ny, lx, ly, col);
     }
 }
 
@@ -458,6 +509,28 @@ static void rotated_extent(int w, int h, float c, float s, int *rx, int *ry)
     *ry = (int)ceilf(fabsf(s) * hw + fabsf(c) * hh) + 1;
 }
 
+static void tilted_extent(int w, int h, float c, float s, int *rx, int *ry)
+{
+    const int cx = w / 2;
+    const int cy = nav_pivot_y(h);
+    float max_x = 0.0f, max_y = 0.0f;
+    const int corners[4][2] = { {0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1} };
+    for (int i = 0; i < 4; i++) {
+        float dy = (float)(corners[i][1] - cy);
+        float dx = (float)(corners[i][0] - cx);
+        float denom = 1.0f + NAV_TILT_K * dy;
+        if (denom < 0.28f) denom = 0.28f;
+        float u = dx / denom;
+        float v = dy / denom;
+        float mx = fabsf(u * c - v * s);
+        float my = fabsf(u * s + v * c);
+        if (mx > max_x) max_x = mx;
+        if (my > max_y) max_y = my;
+    }
+    *rx = (int)ceilf(max_x) + 4;
+    *ry = (int)ceilf(max_y) + 4;
+}
+
 bool nav_map_view_tiles(uint8_t *z, int64_t *x0, int64_t *x1,
                         int64_t *y0, int64_t *y1)
 {
@@ -465,7 +538,11 @@ bool nav_map_view_tiles(uint8_t *z, int64_t *x0, int64_t *x1,
     const int64_t cx = world_x_px(s_view.lon_e7, s_view.zoom);
     const int64_t cy = world_y_px(s_view.lat_e7, s_view.zoom);
     int rx = NAV_VIEW_W / 2, ry = NAV_VIEW_H / 2;
-    if (nav_map_camera_heading() != 0.0f) {
+    if (nav_tilt_active()) {
+        float c, s;
+        camera_axes(&c, &s);
+        tilted_extent(NAV_VIEW_W, NAV_VIEW_H, c, s, &rx, &ry);
+    } else if (nav_map_camera_heading() != 0.0f) {
         float c, s;
         camera_axes(&c, &s);
         rotated_extent(NAV_VIEW_W, NAV_VIEW_H, c, s, &rx, &ry);
@@ -671,6 +748,110 @@ uint16_t sample_pixel(sample_cell_t cell, int32_t xq, int32_t yq)
     return cell.origin[sy * NAV_TILE_PX + sx];
 }
 
+/* Scanline-perspective 3D tilted renderer (1 division per scanline, pure integer
+ * fixed-point stepping across x). Matches nav_map_project() with NAV_TILT_K. */
+static int __attribute__((optimize("O2")))
+render_tilted(uint16_t *dst, int w, int h, int64_t wx, int64_t wy,
+              float angle, int *out_wanted)
+{
+    const uint16_t bg = nav_style_palette()->bg;
+    const float c = cosf(angle), s = sinf(angle);
+    const int cx = w / 2;
+    const int cy = nav_pivot_y(h);
+
+    /* Compute max map-plane extent across the 4 tilted screen corners */
+    int rx, ry;
+    tilted_extent(w, h, c, s, &rx, &ry);
+
+    const int64_t x0 = floor_div(wx - rx, NAV_TILE_PX) * NAV_TILE_PX;
+    const int64_t y0 = floor_div(wy - ry, NAV_TILE_PX) * NAV_TILE_PX;
+    const int cols = 2 * (int)((wx + rx - x0) / NAV_TILE_PX + 1);
+    const int rows = 2 * (int)((wy + ry - y0) / NAV_TILE_PX + 1);
+    sample_cell_t cells[rows][cols];
+    const int z = s_view.zoom;
+    int have = 0, wanted = 0;
+    for (int y = 0; y < rows; y += 2) {
+        for (int x = 0; x < cols; x += 2) {
+            const int64_t tx = x0 + x * CELL_PX, ty = y0 + y * CELL_PX;
+            const uint16_t *detail = tile_at(z, tx >> 8, ty >> 8);
+            wanted++;
+            have += detail != NULL;
+            cells[y][x] = sample_cell(z, tx, ty, detail);
+            cells[y][x + 1] = sample_cell(z, tx + CELL_PX, ty, detail);
+            cells[y + 1][x] = sample_cell(z, tx, ty + CELL_PX, detail);
+            cells[y + 1][x + 1] = sample_cell(z, tx + CELL_PX, ty + CELL_PX, detail);
+        }
+    }
+
+    const int32_t base_x = (int32_t)(wx - x0);
+    const int32_t base_y = (int32_t)(wy - y0);
+
+    for (int y = 0; y < h; y++) {
+        const float dy = (float)(y - cy);
+        float denom = 1.0f + NAV_TILT_K * dy;
+        if (denom < 0.28f) denom = 0.28f;
+        const float inv = 1.0f / denom;
+        const float v = dy * inv;
+        const float u0 = -(float)cx * inv;
+
+        const float step_x = c * inv;
+        const float step_y = s * inv;
+        const int32_t dxq = (int32_t)lroundf(step_x * Q_ONE);
+        const int32_t dyq = (int32_t)lroundf(step_y * Q_ONE);
+
+        int32_t xp = (int32_t)lroundf(((float)base_x + u0 * c - v * s) * Q_ONE) + Q_ONE / 2;
+        int32_t yp = (int32_t)lroundf(((float)base_y + u0 * s + v * c) * Q_ONE) + Q_ONE / 2;
+
+        uint16_t *row = dst + (size_t)y * w;
+        for (int x = 0; x < w; x++, xp += dxq, yp += dyq) {
+            const int cx_i = xp >> (Q_BITS + CELL_BITS);
+            const int cy_i = yp >> (Q_BITS + CELL_BITS);
+            if ((unsigned)cx_i >= (unsigned)cols || (unsigned)cy_i >= (unsigned)rows) {
+                row[x] = bg;
+                continue;
+            }
+            const sample_cell_t cell = cells[cy_i][cx_i];
+            row[x] = cell.origin ? sample_pixel(cell, xp, yp) : bg;
+        }
+    }
+
+    if (out_wanted) *out_wanted = wanted;
+    return have;
+}
+
+/* Top horizon atmospheric fade + bottom HUD contrast vignette (PopkaMaps style). */
+static void apply_hud_fade(uint16_t *dst, int w, int h)
+{
+    const nav_style_t style = nav_style_get();
+    if (style != NAV_STYLE_NEON && style != NAV_STYLE_ROADSTER) return;
+    const uint16_t sky = nav_style_palette()->bg;
+
+    /* Top horizon mist: rows 0..104 fade smoothly from sky -> map */
+    const int top_h = 104;
+    for (int y = 0; y < top_h && y < h; y++) {
+        const int t = top_h - y;
+        const uint8_t a = (uint8_t)((t * t * 238) / (top_h * top_h));
+        if (a <= 3) continue;
+        uint16_t *row = dst + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            row[x] = blend565_fast(row[x], sky, a);
+        }
+    }
+
+    /* Bottom HUD readability vignette: bottom 76 rows fade softly toward sky */
+    const int bot_h = 76;
+    const int y_start = h - bot_h;
+    for (int y = (y_start > 0 ? y_start : 0); y < h; y++) {
+        const int t = y - y_start;
+        const uint8_t a = (uint8_t)((t * 135) / bot_h);
+        if (a <= 3) continue;
+        uint16_t *row = dst + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            row[x] = blend565_fast(row[x], sky, a);
+        }
+    }
+}
+
 /* Keep the pixel loop optimized even in the usual -Og firmware build. */
 static int __attribute__((optimize("O2")))
 render_rotated(uint16_t *dst, int w, int h, int64_t wx, int64_t wy,
@@ -679,7 +860,11 @@ render_rotated(uint16_t *dst, int w, int h, int64_t wx, int64_t wy,
     const uint16_t bg = nav_style_palette()->bg;
     const float c = cosf(angle), s = sinf(angle);
     int rx, ry;
-    rotated_extent(w, h, c, s, &rx, &ry);
+    if (nav_tilt_active()) {
+        tilted_extent(w, h, c, s, &rx, &ry);
+    } else {
+        rotated_extent(w, h, c, s, &rx, &ry);
+    }
     /* Align to detail tiles so each detail lookup can populate four cells. */
     const int64_t x0 = floor_div(wx - rx, NAV_TILE_PX) * NAV_TILE_PX;
     const int64_t y0 = floor_div(wy - ry, NAV_TILE_PX) * NAV_TILE_PX;
@@ -875,12 +1060,24 @@ static void label_add(label_cand_t *cand, int *n, int max,
 {
     if (!src->name[0] || *n >= max) return;
 
-    const float sx = (float)(w / 2) + (float)dx * c + (float)dy * s;
-    const float sy = (float)(h / 2) - (float)dx * s + (float)dy * c;
+    const float rdx = (float)dx * c + (float)dy * s;
+    const float rdy = -(float)dx * s + (float)dy * c;
+    const bool tilted = nav_tilt_active();
+    const int cy = nav_pivot_y(h);
+    float sx, sy;
+    if (tilted) {
+        const float denom = 1.0f - NAV_TILT_K * rdy;
+        if (denom < 0.28f) return;
+        sx = (float)(w / 2) + rdx / denom;
+        sy = (float)cy + rdy / denom;
+    } else {
+        sx = (float)(w / 2) + rdx;
+        sy = (float)cy + rdy;
+    }
     /* Keep street labels inside the open map area, clear of the right-edge
      * buttons (FIND/AUTO/+/-) and bottom HUD (speed / status / battery). */
     if (sx < 110.0f || sx > (float)w - 135.0f ||
-        sy < 28.0f || sy > (float)h - 76.0f) {
+        sy < (tilted ? 56.0f : 28.0f) || sy > (float)h - 76.0f) {
         return;
     }
 
@@ -940,7 +1137,11 @@ static void collect_labels(int w, int h, int64_t wx, int64_t wy,
     int ncand = 0;
 
     int rx, ry;
-    rotated_extent(w, h, c, s, &rx, &ry);
+    if (nav_tilt_active()) {
+        tilted_extent(w, h, c, s, &rx, &ry);
+    } else {
+        rotated_extent(w, h, c, s, &rx, &ry);
+    }
     const uint8_t z = s_view.zoom;
     const int64_t span = (int64_t)1 << z;
 
@@ -1311,9 +1512,12 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
     const int64_t wx = world_x_px(s_view.lon_e7, s_view.zoom);
     const int64_t wy = world_y_px(s_view.lat_e7, s_view.zoom);
     const float heading = nav_map_camera_heading();
-    const int have = heading == 0.0f
-        ? render_north_up(dst, w, h, wx - w / 2, wy - h / 2, out_wanted)
-        : render_rotated(dst, w, h, wx, wy, heading * DEG_TO_RAD, out_wanted);
+    const bool tilted = nav_tilt_active();
+    const int have = tilted
+        ? render_tilted(dst, w, h, wx, wy, heading * DEG_TO_RAD, out_wanted)
+        : (heading == 0.0f
+            ? render_north_up(dst, w, h, wx - w / 2, wy - h / 2, out_wanted)
+            : render_rotated(dst, w, h, wx, wy, heading * DEG_TO_RAD, out_wanted));
 
     /* The line goes over the map and under the rider. Timed on its own: it
      * is the one part of the frame whose cost depends on the route rather
@@ -1330,11 +1534,11 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
     draw_labels_on_fb(dst, w, h);
     nav_route_draw_end(dst, w, h);
 
-    /* Centred on the rider, the marker belongs in the middle by construction.
-     * Dragged away from them it does not, so place it the same way the route
-     * line is placed — and let it go off-screen, which is the honest answer
-     * when the rider is no longer in view. */
-    int mx = w / 2, my = h / 2;
+    /* Soft atmospheric horizon fade + bottom HUD vignette in NEON/ROADSTER */
+    apply_hud_fade(dst, w, h);
+
+    /* Centred on the rider, the marker belongs at (w/2, nav_pivot_y(h)). */
+    int mx = w / 2, my = nav_pivot_y(h);
     if (s_panned) {
         nav_map_proj_t proj;
         if (s_have_target && nav_map_get_proj(&proj, w, h)) {

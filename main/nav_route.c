@@ -163,6 +163,56 @@ static void draw_dash(uint16_t *dst, int w, int h, int ax, int ay,
     stamp(dst, w, h, bx, by, half, c);
 }
 
+static inline uint16_t route_blend565(uint16_t bg, uint16_t fg, uint8_t alpha)
+{
+    const uint32_t a = (uint32_t)alpha >> 3;
+    const uint32_t ia = 32U - a;
+    const uint32_t b32 = ((uint32_t)bg | ((uint32_t)bg << 16)) & 0x07E0F81FU;
+    const uint32_t f32 = ((uint32_t)fg | ((uint32_t)fg << 16)) & 0x07E0F81FU;
+    const uint32_t r32 = ((b32 * ia + f32 * a) >> 5) & 0x07E0F81FU;
+    return (uint16_t)(r32 | (r32 >> 16));
+}
+
+static void draw_glow_seg(uint16_t *dst, int w, int h,
+                          int ax, int ay, int bx, int by,
+                          int half, uint16_t col, uint8_t alpha)
+{
+    int minx = (ax < bx ? ax : bx) - half;
+    int maxx = (ax > bx ? ax : bx) + half;
+    int miny = (ay < by ? ay : by) - half;
+    int maxy = (ay > by ? ay : by) + half;
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx >= w) maxx = w - 1;
+    if (maxy >= h) maxy = h - 1;
+    if (minx > maxx || miny > maxy) return;
+
+    const float dx = (float)(bx - ax), dy = (float)(by - ay);
+    const float len2 = dx * dx + dy * dy;
+    const float inv_len2 = len2 > 1.0f ? (1.0f / len2) : 0.0f;
+    const float r2 = (float)(half * half);
+
+    for (int y = miny; y <= maxy; y++) {
+        uint16_t *row = dst + (size_t)y * w;
+        const float py = (float)(y - ay);
+        for (int x = minx; x <= maxx; x++) {
+            const float px = (float)(x - ax);
+            float t = (px * dx + py * dy) * inv_len2;
+            if (t < 0.0f) t = 0.0f;
+            else if (t > 1.0f) t = 1.0f;
+            const float ex = px - t * dx;
+            const float ey = py - t * dy;
+            const float d2 = ex * ex + ey * ey;
+            if (d2 > r2) continue;
+            if (alpha >= 250) {
+                row[x] = col;
+            } else {
+                row[x] = route_blend565(row[x], col, alpha);
+            }
+        }
+    }
+}
+
 void nav_route_draw(uint16_t *dst, int w, int h)
 {
     if (!dst || s_count < 2 || !s_pts) return;
@@ -218,10 +268,27 @@ void nav_route_draw(uint16_t *dst, int w, int h)
     }
     if (!any) return;
 
-    /* Casing first over the whole visible line, then the line itself, so the
-     * two never interleave at the joins. The dark styles use a thicker
-     * coloured casing, which reads as the route's glow on the dark ground. */
+    /* Continuous glowing neon ribbon in NEON / ROADSTER; crisp dashed line in CLASSIC. */
+    const nav_style_t style = nav_style_get();
     const nav_style_palette_t *st = nav_style_palette();
+    if (style == NAV_STYLE_NEON || style == NAV_STYLE_ROADSTER) {
+        /* Pass 0: soft wide outer bloom; Pass 1: bright inner glow; Pass 2: crisp solid core */
+        const int halves[3]   = { ROUTE_HALF + 7, ROUTE_HALF + 3, ROUTE_HALF };
+        const uint8_t alphas[3] = { 72, 148, 255 };
+        for (int pass = 0; pass < 3; pass++) {
+            for (size_t i = 0; i + 1 < s_count; i++) {
+                if (!s_on[i] && !s_on[i + 1]) continue;
+                const uint8_t type = s_types[i];
+                const uint16_t col = (pass < 2) ? st->route_casing
+                                                : st->route_fill[type < 4 ? type : 0];
+                draw_glow_seg(dst, w, h, px[i * 2], px[i * 2 + 1],
+                              px[(i + 1) * 2], px[(i + 1) * 2 + 1],
+                              halves[pass], col, alphas[pass]);
+            }
+        }
+        return;
+    }
+
     const int casing_half = ROUTE_HALF + st->route_casing_extra;
     for (int pass = 0; pass < 2; pass++) {
         const int half = pass == 0 ? casing_half : ROUTE_HALF;

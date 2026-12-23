@@ -470,8 +470,6 @@ static void *nav_render_worker(void *arg)
         int wanted = 0;
         int64_t t0 = esp_timer_get_time();
         int have = nav_map_render(fb, w, h, &wanted);
-        nav_route_draw(fb, w, h);
-        nav_route_draw_end(fb, w, h);
         uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
 
         nav_screen_set_map_coverage(have, wanted);

@@ -1018,7 +1018,8 @@ esp_err_t nav_screen_init(void)
     }
 
     s_screen = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(s_screen, lv_color_hex(0x101418), 0);
+    lv_obj_set_style_bg_color(s_screen, lv_color_hex(0x040A18), 0);
+    lv_obj_set_style_text_font(s_screen, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
     s_img = lv_img_create(s_screen);
@@ -1075,7 +1076,7 @@ esp_err_t nav_screen_init(void)
     lv_obj_set_style_text_align(s_status_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(s_status_lbl);
     lv_obj_set_style_text_color(s_status_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(s_status_lbl, &aabridge_font_24, 0);
+    lv_obj_set_style_text_font(s_status_lbl, &lv_font_Orbitron_SemiBold_16, 0);
     lv_label_set_text(s_status_lbl, "No phone");
     s_status_text = "No phone";
 
@@ -1091,7 +1092,7 @@ esp_err_t nav_screen_init(void)
     lv_obj_clear_flag(s_phone_batt_box, LV_OBJ_FLAG_SCROLLABLE);
     s_phone_batt_lbl = lv_label_create(s_phone_batt_box);
     lv_obj_set_style_text_color(s_phone_batt_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(s_phone_batt_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(s_phone_batt_lbl, &lv_font_Orbitron_SemiBold_14, 0);
     lv_label_set_text(s_phone_batt_lbl, "");
     lv_obj_center(s_phone_batt_lbl);
     set_hidden(s_phone_batt_box, true);
@@ -1137,7 +1138,7 @@ esp_err_t nav_screen_init(void)
     lv_obj_t *find_lbl = lv_label_create(find);
     s_find_lbl = find_lbl;
     lv_label_set_text(find_lbl, "FIND");
-    lv_obj_set_style_text_font(find_lbl, &aabridge_font_24, 0);
+    lv_obj_set_style_text_font(find_lbl, &lv_font_Orbitron_SemiBold_16, 0);
     lv_obj_center(find_lbl);
 
     /* The overlay: a line to type in, what came back, and a keyboard. */
@@ -1249,7 +1250,7 @@ esp_err_t nav_screen_init(void)
         lv_obj_set_width(s_rot_lbl, lv_pct(100));
         lv_label_set_long_mode(s_rot_lbl, LV_LABEL_LONG_CLIP);
         lv_obj_set_style_text_align(s_rot_lbl, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(s_rot_lbl, &aabridge_font_24, 0);
+        lv_obj_set_style_text_font(s_rot_lbl, &lv_font_Orbitron_SemiBold_16, 0);
         lv_label_set_text(s_rot_lbl, "AUTO");
         lv_obj_center(s_rot_lbl);
     }
@@ -1289,7 +1290,7 @@ esp_err_t nav_screen_init(void)
     lv_label_set_long_mode(s_style_lbl, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_align(s_style_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(s_style_lbl, nav_style_short_name(nav_style_get()));
-    lv_obj_set_style_text_font(s_style_lbl, &aabridge_font_24, 0);
+    lv_obj_set_style_text_font(s_style_lbl, &lv_font_Orbitron_SemiBold_16, 0);
     lv_obj_center(s_style_lbl);
     /* Back to the rider. Only there when the map has been dragged away from
      * them — on a screen this size an always-present button would be one more
@@ -1309,7 +1310,7 @@ esp_err_t nav_screen_init(void)
         lv_obj_t *l = lv_label_create(s_recentre_btn);
         s_recentre_lbl = l;
         lv_label_set_text(l, "GPS");
-        lv_obj_set_style_text_font(l, &aabridge_font_24, 0);
+        lv_obj_set_style_text_font(l, &lv_font_Orbitron_SemiBold_16, 0);
         lv_obj_center(l);
     }
 
@@ -1334,7 +1335,7 @@ esp_err_t nav_screen_init(void)
     s_remain_lbl = lv_label_create(s_screen);
     lv_obj_align(s_remain_lbl, LV_ALIGN_TOP_LEFT, 14, 92);
     lv_obj_set_style_text_color(s_remain_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(s_remain_lbl, &aabridge_font_24, 0);
+    lv_obj_set_style_text_font(s_remain_lbl, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_bg_color(s_remain_lbl, lv_color_hex(HUD_PLATE), 0);
     lv_obj_set_style_bg_opa(s_remain_lbl, LV_OPA_70, 0);
     lv_obj_set_style_pad_hor(s_remain_lbl, 8, 0);
