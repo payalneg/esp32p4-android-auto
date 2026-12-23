@@ -27,11 +27,23 @@
 #define COMM_GET_VALUES 4
 
 /* VESC CAN extended IDs */
-#define CAN_PACKET_STATUS   9
-#define CAN_PACKET_STATUS_2 14
-#define CAN_PACKET_STATUS_3 15
-#define CAN_PACKET_STATUS_4 16
-#define CAN_PACKET_STATUS_5 27
+#define CAN_PACKET_FILL_RX_BUFFER        5
+#define CAN_PACKET_FILL_RX_BUFFER_LONG   6
+#define CAN_PACKET_PROCESS_RX_BUFFER     7
+#define CAN_PACKET_PROCESS_SHORT_BUFFER  8
+#define CAN_PACKET_STATUS                9
+#define CAN_PACKET_STATUS_2              14
+#define CAN_PACKET_STATUS_3              15
+#define CAN_PACKET_STATUS_4              16
+#define CAN_PACKET_STATUS_5              27
+
+extern void rpi_ble_gatt_notify_nus_tx(const uint8_t *data, size_t len);
+
+static int s_can_sock_shared = -1;
+static int s_usb_fd_shared   = -1;
+static uint8_t s_can_rx_reasm[2048];
+static uint8_t s_nus_rx_buf[2048];
+static size_t  s_nus_rx_len = 0;
 
 typedef struct {
     float    temp_fet;
@@ -260,6 +272,7 @@ static void *can_thread(void *arg)
                 continue;
             }
             sock = s;
+            s_can_sock_shared = s;
             fprintf(stderr, "rpi_vesc: bound SocketCAN %s\n", ifname);
         }
 
@@ -273,6 +286,7 @@ static void *can_thread(void *arg)
         struct can_frame cf;
         ssize_t n = read(sock, &cf, sizeof(cf));
         if (n < (ssize_t)sizeof(cf)) {
+            s_can_sock_shared = -1;
             close(sock);
             sock = -1;
             continue;
@@ -282,6 +296,53 @@ static void *can_thread(void *arg)
         uint32_t eid = cf.can_id & CAN_EFF_MASK;
         uint8_t  node_id = (uint8_t)(eid & 0xFF);
         uint8_t  pkt_id  = (uint8_t)((eid >> 8) & 0xFF);
+        uint8_t  my_id   = settings_wrapper_get_controller_id();
+
+        /* Reassemble VESC CAN responses addressed to our display controller_id -> BLE NUS TX */
+        if (node_id == my_id &&
+            (pkt_id == CAN_PACKET_FILL_RX_BUFFER || pkt_id == CAN_PACKET_FILL_RX_BUFFER_LONG ||
+             pkt_id == CAN_PACKET_PROCESS_RX_BUFFER || pkt_id == CAN_PACKET_PROCESS_SHORT_BUFFER)) {
+            if (pkt_id == CAN_PACKET_FILL_RX_BUFFER && cf.can_dlc >= 2) {
+                size_t ofs = cf.data[0];
+                size_t cnt = (size_t)cf.can_dlc - 1U;
+                if (ofs + cnt <= sizeof(s_can_rx_reasm)) {
+                    memcpy(s_can_rx_reasm + ofs, cf.data + 1, cnt);
+                }
+            } else if (pkt_id == CAN_PACKET_FILL_RX_BUFFER_LONG && cf.can_dlc >= 3) {
+                size_t ofs = ((size_t)cf.data[0] << 8) | cf.data[1];
+                size_t cnt = (size_t)cf.can_dlc - 2U;
+                if (ofs + cnt <= sizeof(s_can_rx_reasm)) {
+                    memcpy(s_can_rx_reasm + ofs, cf.data + 2, cnt);
+                }
+            } else if (pkt_id == CAN_PACKET_PROCESS_RX_BUFFER && cf.can_dlc >= 6) {
+                uint16_t plen = ((uint16_t)cf.data[2] << 8) | cf.data[3];
+                uint16_t rcrc = ((uint16_t)cf.data[4] << 8) | cf.data[5];
+                if (plen > 0 && plen <= sizeof(s_can_rx_reasm) && crc16(s_can_rx_reasm, plen) == rcrc) {
+                    uint8_t pkt[2056];
+                    size_t pos = 0;
+                    if (plen <= 255) { pkt[pos++] = 2; pkt[pos++] = (uint8_t)plen; }
+                    else { pkt[pos++] = 3; pkt[pos++] = (uint8_t)(plen >> 8); pkt[pos++] = (uint8_t)(plen & 0xFF); }
+                    memcpy(pkt + pos, s_can_rx_reasm, plen);
+                    pos += plen;
+                    pkt[pos++] = (uint8_t)(rcrc >> 8);
+                    pkt[pos++] = (uint8_t)(rcrc & 0xFF);
+                    pkt[pos++] = 3;
+                    rpi_ble_gatt_notify_nus_tx(pkt, pos);
+                }
+            } else if (pkt_id == CAN_PACKET_PROCESS_SHORT_BUFFER && cf.can_dlc >= 3) {
+                size_t plen = (size_t)cf.can_dlc - 2U;
+                uint16_t c = crc16(cf.data + 2, (uint32_t)plen);
+                uint8_t pkt[16];
+                pkt[0] = 2; pkt[1] = (uint8_t)plen;
+                memcpy(pkt + 2, cf.data + 2, plen);
+                pkt[2 + plen] = (uint8_t)(c >> 8);
+                pkt[3 + plen] = (uint8_t)(c & 0xFF);
+                pkt[4 + plen] = 3;
+                rpi_ble_gatt_notify_nus_tx(pkt, plen + 5U);
+            }
+            continue;
+        }
+
         uint8_t  target  = settings_wrapper_get_target_vesc_id();
         if (target != 255 && node_id != target) continue;
 
@@ -330,8 +391,136 @@ static void *can_thread(void *arg)
         pthread_mutex_unlock(&s_lock);
     }
 
-    if (sock >= 0) close(sock);
+    if (sock >= 0) {
+        s_can_sock_shared = -1;
+        close(sock);
+    }
     return NULL;
+}
+
+static void send_can_frame_raw(int sock, uint32_t eid, const uint8_t *data, uint8_t dlc)
+{
+    if (sock < 0 || dlc > 8) return;
+    struct can_frame cf;
+    memset(&cf, 0, sizeof(cf));
+    cf.can_id  = CAN_EFF_FLAG | (eid & CAN_EFF_MASK);
+    cf.can_dlc = dlc;
+    memcpy(cf.data, data, dlc);
+    ssize_t wr = write(sock, &cf, sizeof(cf));
+    (void)wr;
+}
+
+static void forward_vesc_payload_to_can(const uint8_t *payload, size_t plen)
+{
+    int sock = s_can_sock_shared;
+    if (sock < 0 || plen == 0) return;
+
+    uint8_t target = settings_wrapper_get_target_vesc_id();
+    if (target == 255) target = 0;
+    uint8_t my_id = settings_wrapper_get_controller_id();
+
+    if (plen <= 6) {
+        uint8_t buf[8];
+        buf[0] = my_id;
+        buf[1] = 0; /* commands_send: send response back */
+        memcpy(buf + 2, payload, plen);
+        send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_SHORT_BUFFER << 8) | target,
+                           buf, (uint8_t)(plen + 2U));
+        return;
+    }
+
+    size_t off = 0;
+    while (off < plen) {
+        uint8_t buf[8];
+        if (off <= 255) {
+            size_t chunk = plen - off;
+            if (chunk > 7) chunk = 7;
+            buf[0] = (uint8_t)off;
+            memcpy(buf + 1, payload + off, chunk);
+            send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_FILL_RX_BUFFER << 8) | target,
+                               buf, (uint8_t)(chunk + 1U));
+            off += chunk;
+        } else {
+            size_t chunk = plen - off;
+            if (chunk > 6) chunk = 6;
+            buf[0] = (uint8_t)(off >> 8);
+            buf[1] = (uint8_t)(off & 0xFF);
+            memcpy(buf + 2, payload + off, chunk);
+            send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_FILL_RX_BUFFER_LONG << 8) | target,
+                               buf, (uint8_t)(chunk + 2U));
+            off += chunk;
+        }
+    }
+
+    uint16_t c = crc16(payload, (uint32_t)plen);
+    uint8_t proc[6] = {
+        my_id, 0,
+        (uint8_t)(plen >> 8), (uint8_t)(plen & 0xFF),
+        (uint8_t)(c >> 8), (uint8_t)(c & 0xFF)
+    };
+    send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_RX_BUFFER << 8) | target, proc, 6);
+}
+
+void rpi_vesc_nus_rx(const uint8_t *data, size_t len)
+{
+    if (!data || len == 0) return;
+
+    /* If USB serial VESC is active, forward raw bytes directly */
+    if (s_usb_fd_shared >= 0) {
+        ssize_t wr = write(s_usb_fd_shared, data, len);
+        (void)wr;
+        return;
+    }
+
+    /* Otherwise frame VESC UART packet and forward over SocketCAN */
+    if (s_nus_rx_len + len > sizeof(s_nus_rx_buf)) {
+        s_nus_rx_len = 0;
+    }
+    if (len > sizeof(s_nus_rx_buf)) return;
+    memcpy(s_nus_rx_buf + s_nus_rx_len, data, len);
+    s_nus_rx_len += len;
+
+    while (s_nus_rx_len >= 5) {
+        size_t hdr_len = 0, plen = 0;
+        if (s_nus_rx_buf[0] == 2) {
+            hdr_len = 2;
+            plen = s_nus_rx_buf[1];
+        } else if (s_nus_rx_buf[0] == 3) {
+            hdr_len = 3;
+            plen = ((size_t)s_nus_rx_buf[1] << 8) | s_nus_rx_buf[2];
+        } else {
+            memmove(s_nus_rx_buf, s_nus_rx_buf + 1, --s_nus_rx_len);
+            continue;
+        }
+        size_t total = hdr_len + plen + 3U;
+        if (total > sizeof(s_nus_rx_buf)) {
+            s_nus_rx_len = 0;
+            break;
+        }
+        if (s_nus_rx_len < total) break;
+        if (s_nus_rx_buf[total - 1] == 3) {
+            uint16_t rcrc = ((uint16_t)s_nus_rx_buf[hdr_len + plen] << 8) |
+                             s_nus_rx_buf[hdr_len + plen + 1];
+            if (crc16(s_nus_rx_buf + hdr_len, (uint32_t)plen) == rcrc) {
+                forward_vesc_payload_to_can(s_nus_rx_buf + hdr_len, plen);
+            }
+        }
+        memmove(s_nus_rx_buf, s_nus_rx_buf + total, s_nus_rx_len - total);
+        s_nus_rx_len -= total;
+    }
+}
+
+void rpi_vesc_apply_can_bitrate(uint8_t speed_index)
+{
+    static const unsigned long rates[] = { 125000UL, 250000UL, 500000UL, 1000000UL };
+    unsigned long bps = (speed_index < 4) ? rates[speed_index] : 500000UL;
+    if (access("/sys/class/net/can0", F_OK) != 0) return;
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd),
+             "ip link set can0 down 2>/dev/null; ip link set can0 type can bitrate %lu 2>/dev/null; ip link set can0 up 2>/dev/null",
+             bps);
+    int rc = system(cmd);
+    fprintf(stderr, "rpi_vesc: applied can0 bitrate %lu bps (rc=%d)\n", bps, rc);
 }
 
 static void ui_update_timer_cb(lv_timer_t *t)

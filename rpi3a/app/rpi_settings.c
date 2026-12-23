@@ -20,6 +20,9 @@
 #define BACKLIGHT_PATH "/sys/class/backlight/rpi_backlight/brightness"
 
 static int s_last_backlight_pct = -1;
+static int s_last_can_speed_idx = -1;
+
+extern void rpi_vesc_apply_can_bitrate(uint8_t speed_index);
 
 static void apply_backlight(uint8_t pct)
 {
@@ -159,6 +162,8 @@ void rpi_settings_load(void)
     s_have_snap = true;
     apply_backlight(s_last_saved.brightness);
     rpi_fbdev_set_flip(s_last_saved.display_flip);
+    s_last_can_speed_idx = (int)s_last_saved.can_speed_index;
+    rpi_vesc_apply_can_bitrate(s_last_saved.can_speed_index);
     fprintf(stderr, "rpi_settings: loaded %d keys from %s (theme=%u, brightness=%u%%, flip=%d)\n",
             loaded, SETTINGS_PATH, s_last_saved.dashboard_theme, s_last_saved.brightness,
             s_last_saved.display_flip ? 1 : 0);
@@ -225,6 +230,11 @@ static void backlight_timer_cb(lv_timer_t *t)
     (void)t;
     apply_backlight(settings_wrapper_get_brightness());
     rpi_fbdev_set_flip(settings_wrapper_get_display_flip());
+    int cidx = (int)settings_wrapper_get_can_speed_index();
+    if (cidx != s_last_can_speed_idx) {
+        s_last_can_speed_idx = cidx;
+        rpi_vesc_apply_can_bitrate((uint8_t)cidx);
+    }
 }
 
 static void autosave_timer_cb(lv_timer_t *t)

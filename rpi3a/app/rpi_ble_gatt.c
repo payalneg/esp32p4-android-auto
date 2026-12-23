@@ -69,6 +69,34 @@ static nav_notify_item_t s_nav_q[NAV_NOTIFY_Q_SIZE];
 static size_t s_nav_head = 0, s_nav_tail = 0;
 static bool   s_nav_ctrl_notify = false;
 
+#define NUS_TX_Q_SIZE 32
+typedef struct {
+    uint8_t data[240];
+    uint16_t len;
+} nus_tx_item_t;
+static nus_tx_item_t s_nus_q[NUS_TX_Q_SIZE];
+static size_t s_nus_head = 0, s_nus_tail = 0;
+static bool   s_nus_tx_notify = false;
+
+void rpi_ble_gatt_notify_nus_tx(const uint8_t *data, size_t len)
+{
+    if (!data || len == 0) return;
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > sizeof(s_nus_q[0].data)) chunk = sizeof(s_nus_q[0].data);
+        pthread_mutex_lock(&s_ui_mtx);
+        size_t next = (s_nus_head + 1) % NUS_TX_Q_SIZE;
+        if (next != s_nus_tail) {
+            memcpy(s_nus_q[s_nus_head].data, data + off, chunk);
+            s_nus_q[s_nus_head].len = (uint16_t)chunk;
+            s_nus_head = next;
+        }
+        pthread_mutex_unlock(&s_ui_mtx);
+        off += chunk;
+    }
+}
+
 void rpi_ble_gatt_notify_nav_ctrl(const uint8_t *data, size_t len)
 {
     if (!data || len == 0 || len > sizeof(s_nav_q[0].data)) return;
@@ -187,6 +215,7 @@ static void set_connected(bool on)
             s_music_dirty = true;
             s_nb_out_notify = false;
             s_nav_ctrl_notify = false;
+            s_nus_tx_notify = false;
             ble_nav_on_disconnect();
         }
         fprintf(stderr, "rpi_ble: connection state -> %s\n", on ? "CONNECTED" : "DISCONNECTED");
@@ -694,7 +723,9 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
                 dbus_message_iter_get_fixed_array(&arr, &bytes, &n);
                 set_connected(true);
                 if (bytes && n > 0) {
-                    if (strcmp(path, APP_ROOT "/svc1/chr0") == 0) {
+                    if (strcmp(path, APP_ROOT "/svc0/chr0") == 0) {
+                        rpi_vesc_nus_rx(bytes, (size_t)n);
+                    } else if (strcmp(path, APP_ROOT "/svc1/chr0") == 0) {
                         feed_nb_in(bytes, (size_t)n);
                     } else if (strcmp(path, APP_ROOT "/svc1/chr9") == 0) {
                         ble_nav_ctrl_write(bytes, (uint16_t)n);
@@ -755,7 +786,11 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
         }
         if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "StartNotify")) {
             set_connected(true);
-            if (strcmp(path, APP_ROOT "/svc1/chr1") == 0) {
+            if (strcmp(path, APP_ROOT "/svc0/chr1") == 0) {
+                pthread_mutex_lock(&s_ui_mtx);
+                s_nus_tx_notify = true;
+                pthread_mutex_unlock(&s_ui_mtx);
+            } else if (strcmp(path, APP_ROOT "/svc1/chr1") == 0) {
                 pthread_mutex_lock(&s_ui_mtx);
                 s_nb_out_notify = true;
                 pthread_mutex_unlock(&s_ui_mtx);
@@ -771,7 +806,11 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
             return DBUS_HANDLER_RESULT_HANDLED;
         }
         if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "StopNotify")) {
-            if (strcmp(path, APP_ROOT "/svc1/chr1") == 0) {
+            if (strcmp(path, APP_ROOT "/svc0/chr1") == 0) {
+                pthread_mutex_lock(&s_ui_mtx);
+                s_nus_tx_notify = false;
+                pthread_mutex_unlock(&s_ui_mtx);
+            } else if (strcmp(path, APP_ROOT "/svc1/chr1") == 0) {
                 pthread_mutex_lock(&s_ui_mtx);
                 s_nb_out_notify = false;
                 pthread_mutex_unlock(&s_ui_mtx);
@@ -910,6 +949,52 @@ static void flush_outbound_cmds(DBusConnection *conn)
 
         DBusMessage *sig = dbus_message_new_signal(
             APP_ROOT "/svc1/chr9",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged");
+        if (!sig) continue;
+
+        const char *iface = "org.bluez.GattCharacteristic1";
+        const char *key = "Value";
+        const uint8_t *ptr = item.data;
+        DBusMessageIter it, dict, entry, var, arr, inv;
+        dbus_message_iter_init_append(sig, &it);
+        dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
+        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
+        dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+        dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+        dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "ay", &var);
+        dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "y", &arr);
+        dbus_message_iter_append_fixed_array(&arr, DBUS_TYPE_BYTE, &ptr, (int)item.len);
+        dbus_message_iter_close_container(&var, &arr);
+        dbus_message_iter_close_container(&entry, &var);
+        dbus_message_iter_close_container(&dict, &entry);
+        dbus_message_iter_close_container(&it, &dict);
+        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &inv);
+        dbus_message_iter_close_container(&it, &inv);
+
+        dbus_connection_send(conn, sig, NULL);
+        dbus_connection_flush(conn);
+        dbus_message_unref(sig);
+    }
+
+    /* Flush queued NUS TX (svc0/chr1, 6e400003) notifications for VESC Tool */
+    while (true) {
+        nus_tx_item_t item;
+        bool has = false;
+        bool can_notify = false;
+        pthread_mutex_lock(&s_ui_mtx);
+        can_notify = s_nus_tx_notify;
+        if (s_nus_tail != s_nus_head) {
+            item = s_nus_q[s_nus_tail];
+            s_nus_tail = (s_nus_tail + 1) % NUS_TX_Q_SIZE;
+            has = true;
+        }
+        pthread_mutex_unlock(&s_ui_mtx);
+        if (!has) break;
+        if (!can_notify) continue;
+
+        DBusMessage *sig = dbus_message_new_signal(
+            APP_ROOT "/svc0/chr1",
             "org.freedesktop.DBus.Properties",
             "PropertiesChanged");
         if (!sig) continue;
