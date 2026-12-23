@@ -8,12 +8,14 @@
 #include "esp_timer.h"
 #include "lvgl/lvgl.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #ifdef RPI_HAVE_DBUS
@@ -616,11 +618,57 @@ static void append_service_props(DBusMessageIter *props, const gatt_svc_def_t *s
     append_dict_bool(props, "Primary", TRUE);
 }
 
+static int s_nav_write_fd = -1;
+static int s_ota_write_fd = -1;
+
+static void close_acquire_fd(int *pfd)
+{
+    if (*pfd >= 0) {
+        close(*pfd);
+        *pfd = -1;
+    }
+}
+
+static void drain_acquire_write_fds(void)
+{
+    uint8_t buf[600];
+    if (s_nav_write_fd >= 0) {
+        for (;;) {
+            ssize_t n = recv(s_nav_write_fd, buf, sizeof(buf), MSG_DONTWAIT);
+            if (n > 0) {
+                ble_nav_data_write(buf, (uint16_t)n);
+            } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                close_acquire_fd(&s_nav_write_fd);
+                break;
+            } else {
+                break;
+            }
+        }
+    }
+    if (s_ota_write_fd >= 0) {
+        for (;;) {
+            ssize_t n = recv(s_ota_write_fd, buf, sizeof(buf), MSG_DONTWAIT);
+            if (n > 0) {
+                rpi_ota_ble_data_write(buf, (size_t)n);
+            } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                close_acquire_fd(&s_ota_write_fd);
+                break;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 static void append_char_props(DBusMessageIter *props, const gatt_chr_def_t *c)
 {
     append_dict_string(props, "UUID", c->uuid);
     append_dict_objpath(props, "Service", c->svc_path);
     append_dict_str_array(props, "Flags", c->flags);
+    if (strcmp(c->path, APP_ROOT "/svc1/chr10") == 0 ||
+        strcmp(c->path, APP_ROOT "/svc1/chr6") == 0) {
+        append_dict_bool(props, "WriteAcquired", FALSE);
+    }
 }
 
 static void append_adv_props(DBusMessageIter *props)
@@ -737,6 +785,60 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
 
     /* 4. GattCharacteristic1 WriteValue / ReadValue / StartNotify / StopNotify */
     if (strncmp(path, APP_ROOT "/svc", strlen(APP_ROOT "/svc")) == 0) {
+        if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "AcquireWrite")) {
+            uint16_t mtu = 517;
+            DBusMessageIter it, dict;
+            if (dbus_message_iter_init(msg, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+                dbus_message_iter_recurse(&it, &dict);
+                while (dbus_message_iter_get_arg_type(&dict) == DBUS_TYPE_DICT_ENTRY) {
+                    DBusMessageIter ent, var;
+                    const char *k = NULL;
+                    dbus_message_iter_recurse(&dict, &ent);
+                    dbus_message_iter_get_basic(&ent, &k);
+                    if (k && strcmp(k, "mtu") == 0 && dbus_message_iter_next(&ent)) {
+                        dbus_message_iter_recurse(&ent, &var);
+                        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_UINT16) {
+                            dbus_message_iter_get_basic(&var, &mtu);
+                        }
+                    }
+                    dbus_message_iter_next(&dict);
+                }
+            }
+            int sv[2] = { -1, -1 };
+            if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv) == 0) {
+                int rcvbuf = 262144;
+                setsockopt(sv[0], SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+                setsockopt(sv[1], SOL_SOCKET, SO_SNDBUF, &rcvbuf, sizeof(rcvbuf));
+                if (strcmp(path, APP_ROOT "/svc1/chr10") == 0) {
+                    close_acquire_fd(&s_nav_write_fd);
+                    s_nav_write_fd = sv[0];
+                } else if (strcmp(path, APP_ROOT "/svc1/chr6") == 0) {
+                    close_acquire_fd(&s_ota_write_fd);
+                    s_ota_write_fd = sv[0];
+                } else {
+                    close(sv[0]);
+                    sv[0] = -1;
+                }
+                set_connected(true);
+                fprintf(stderr, "rpi_ble: AcquireWrite %s mtu=%u (direct socket)\n", path, (unsigned)mtu);
+                DBusMessage *reply = dbus_message_new_method_return(msg);
+                int fd_arg = sv[1];
+                dbus_uint16_t mtu_arg = mtu;
+                dbus_message_append_args(reply,
+                    DBUS_TYPE_UNIX_FD, &fd_arg,
+                    DBUS_TYPE_UINT16, &mtu_arg,
+                    DBUS_TYPE_INVALID);
+                dbus_connection_send(conn, reply, NULL);
+                dbus_connection_flush(conn);
+                dbus_message_unref(reply);
+                close(sv[1]);
+                return DBUS_HANDLER_RESULT_HANDLED;
+            }
+            DBusMessage *err = dbus_message_new_error(msg, "org.bluez.Error.Failed", "socketpair failed");
+            dbus_connection_send(conn, err, NULL);
+            dbus_message_unref(err);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
         if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "WriteValue")) {
             DBusMessageIter it, arr;
             if (dbus_message_iter_init(msg, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
@@ -1152,9 +1254,17 @@ static void *dbus_ble_thread(void *arg)
     }
 
     while (s_running) {
-        dbus_connection_read_write_dispatch(conn, 50);
+        drain_acquire_write_fds();
+        int wait_ms = (s_nav_write_fd >= 0 || s_ota_write_fd >= 0) ? 2 : 20;
+        dbus_connection_read_write(conn, wait_ms);
+        while (dbus_connection_dispatch(conn) == DBUS_DISPATCH_DATA_REMAINS) {
+            drain_acquire_write_fds();
+        }
+        drain_acquire_write_fds();
         flush_outbound_cmds(conn);
     }
+    close_acquire_fd(&s_nav_write_fd);
+    close_acquire_fd(&s_ota_write_fd);
 
     /* Cleanly unregister BLE advertisement & GATT app so BlueZ drops ActiveInstances immediately. */
     if (adv_ok) {
