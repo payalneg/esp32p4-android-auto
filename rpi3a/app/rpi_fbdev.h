@@ -12,4 +12,7 @@ uint8_t *rpi_fbdev_get_mem(uint32_t *out_w, uint32_t *out_h, uint32_t *out_strid
 void rpi_fbdev_set_video_active(bool active);
 bool rpi_fbdev_is_video_active(void);
 
+void rpi_fbdev_set_flip(bool flip);
+bool rpi_fbdev_get_flip(void);
+
 #endif /* RPI_FBDEV_H */

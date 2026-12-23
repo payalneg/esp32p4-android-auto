@@ -1,4 +1,5 @@
 #include "rpi_evdev.h"
+#include "rpi_fbdev.h"
 #include "rpi_tick.h"
 #include "touch_input.h"
 
@@ -283,16 +284,23 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
         }
     }
 
+    int32_t out_x = s_x;
+    int32_t out_y = s_y;
+    if (rpi_fbdev_get_flip()) {
+        out_x = (LV_HOR_RES_MAX - 1) - out_x;
+        out_y = (LV_VER_RES_MAX - 1) - out_y;
+    }
+
     if (rpi_touch_get_mode() == TOUCH_MODE_AA) {
-        rpi_touch_forward_to_aa((uint16_t)s_x, (uint16_t)s_y, s_pressed);
-        data->point.x = (lv_coord_t)s_x;
-        data->point.y = (lv_coord_t)s_y;
+        rpi_touch_forward_to_aa((uint16_t)out_x, (uint16_t)out_y, s_pressed);
+        data->point.x = (lv_coord_t)out_x;
+        data->point.y = (lv_coord_t)out_y;
         data->state   = LV_INDEV_STATE_RELEASED;
         return;
     }
 
-    data->point.x = (lv_coord_t)s_x;
-    data->point.y = (lv_coord_t)s_y;
+    data->point.x = (lv_coord_t)out_x;
+    data->point.y = (lv_coord_t)out_y;
     data->state   = s_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 

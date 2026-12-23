@@ -11,11 +11,15 @@ GENIMAGE_TMP="${BUILD_DIR}/genimage.tmp"
 install -m 0644 "${BOARD_DIR}/config.txt"  "${BINARIES_DIR}/rpi-firmware/config.txt"
 install -m 0644 "${BOARD_DIR}/cmdline.txt" "${BINARIES_DIR}/rpi-firmware/cmdline.txt"
 
-# 2. Compile mini-UART console overlay into rpi-firmware/overlays/
+# 2. Compile mini-UART console overlay & copy MCP2515 CAN overlay into rpi-firmware/overlays/
 mkdir -p "${BINARIES_DIR}/rpi-firmware/overlays"
 "${DTC}" -q -@ -I dts -O dtb \
     -o "${BINARIES_DIR}/rpi-firmware/overlays/pi3a-mini-uart-console.dtbo" \
     "${BOARD_DIR}/pi3a-mini-uart-console.dts"
+MCP_DTBO="${BUILD_DIR}/linux-custom/arch/arm/boot/dts/overlays/mcp2515-can0.dtbo"
+if [ -f "${MCP_DTBO}" ]; then
+    install -m 0644 "${MCP_DTBO}" "${BINARIES_DIR}/rpi-firmware/overlays/mcp2515-can0.dtbo"
+fi
 
 # 3. Generate DMA-fixed DTB (bcm2837-rpi-3-a-plus-sd-dma.dtb) from the freshly built DTB.
 #    Adds peripheral bus window <0x7e000000 0x3f000000 0x01000000> to /soc/dma-ranges

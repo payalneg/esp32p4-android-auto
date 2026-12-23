@@ -839,7 +839,7 @@ static void *dbus_ble_thread(void *arg)
 
     DBusConnection *conn = NULL;
     while (s_running && !conn) {
-        conn = dbus_bus_get(DBUS_BUS_SYSTEM, &err);
+        conn = dbus_bus_get_private(DBUS_BUS_SYSTEM, &err);
         if (dbus_error_is_set(&err)) {
             dbus_error_free(&err);
             usleep(1000000);
@@ -876,6 +876,31 @@ static void *dbus_ble_thread(void *arg)
         flush_outbound_cmds(conn);
     }
 
+    /* Cleanly unregister BLE advertisement & GATT app so BlueZ drops ActiveInstances immediately. */
+    if (adv_ok) {
+        DBusMessage *m = dbus_message_new_method_call("org.bluez", "/org/bluez/hci0",
+            "org.bluez.LEAdvertisingManager1", "UnregisterAdvertisement");
+        if (m) {
+            const char *p = ADV_PATH;
+            dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &p, DBUS_TYPE_INVALID);
+            DBusMessage *r = dbus_connection_send_with_reply_and_block(conn, m, 1000, NULL);
+            if (r) dbus_message_unref(r);
+            dbus_message_unref(m);
+        }
+    }
+    if (gatt_ok) {
+        DBusMessage *m = dbus_message_new_method_call("org.bluez", "/org/bluez/hci0",
+            "org.bluez.GattManager1", "UnregisterApplication");
+        if (m) {
+            const char *p = APP_ROOT;
+            dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &p, DBUS_TYPE_INVALID);
+            DBusMessage *r = dbus_connection_send_with_reply_and_block(conn, m, 1000, NULL);
+            if (r) dbus_message_unref(r);
+            dbus_message_unref(m);
+        }
+    }
+    dbus_connection_close(conn);
+    dbus_connection_unref(conn);
     return NULL;
 }
 #endif /* RPI_HAVE_DBUS */

@@ -3,11 +3,12 @@
 
 #include <stdint.h>
 
-/* 800x480 MIPI DSI panel on Raspberry Pi 3 Model A+ (32 bpp XRGB8888 /dev/fb0) */
+/* 800x480 MIPI DSI panel on Raspberry Pi 3 Model A+ (LVGL RGB565 -> 32 bpp XRGB8888 /dev/fb0)
+ * RGB565 matches ESP32-P4 1:1 so nav_map, aa_overlay, and GUI Guider RGB565 assets work unmodified. */
 #define LV_HOR_RES_MAX (800)
 #define LV_VER_RES_MAX (480)
 
-#define LV_COLOR_DEPTH 32
+#define LV_COLOR_DEPTH 16
 #define LV_COLOR_16_SWAP 0
 #define LV_COLOR_SCREEN_TRANSP 0
 #define LV_COLOR_MIX_ROUND_OFS 0

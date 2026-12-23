@@ -1,5 +1,6 @@
 #define _DEFAULT_SOURCE
 #include "rpi_settings.h"
+#include "rpi_fbdev.h"
 #include "settings_wrapper.h"
 #include "lvgl/lvgl.h"
 
@@ -157,8 +158,10 @@ void rpi_settings_load(void)
     capture_snap(&s_last_saved);
     s_have_snap = true;
     apply_backlight(s_last_saved.brightness);
-    fprintf(stderr, "rpi_settings: loaded %d keys from %s (theme=%u, brightness=%u%%)\n",
-            loaded, SETTINGS_PATH, s_last_saved.dashboard_theme, s_last_saved.brightness);
+    rpi_fbdev_set_flip(s_last_saved.display_flip);
+    fprintf(stderr, "rpi_settings: loaded %d keys from %s (theme=%u, brightness=%u%%, flip=%d)\n",
+            loaded, SETTINGS_PATH, s_last_saved.dashboard_theme, s_last_saved.brightness,
+            s_last_saved.display_flip ? 1 : 0);
 }
 
 void rpi_settings_save_now(void)
@@ -221,6 +224,7 @@ static void backlight_timer_cb(lv_timer_t *t)
 {
     (void)t;
     apply_backlight(settings_wrapper_get_brightness());
+    rpi_fbdev_set_flip(settings_wrapper_get_display_flip());
 }
 
 static void autosave_timer_cb(lv_timer_t *t)

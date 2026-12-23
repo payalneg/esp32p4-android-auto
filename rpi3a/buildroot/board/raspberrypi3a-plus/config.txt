@@ -16,3 +16,7 @@ core_freq=250
 
 # USB peripheral mode (g_ether/RNDIS SSH debug link on usb0).
 dtoverlay=dwc2,dr_mode=peripheral
+
+# SPI0 CAN controller (MCP2515 with 8 MHz crystal, INT on GPIO25 / Pin 22).
+dtparam=spi=on
+dtoverlay=mcp2515-can0,oscillator=8000000,interrupt=25

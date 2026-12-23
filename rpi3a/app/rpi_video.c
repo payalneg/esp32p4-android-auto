@@ -38,13 +38,15 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
     const uint8_t *v_plane = u_plane + ((size_t)src_w * src_h) / 4U;
     uint32_t uv_stride = src_w / 2U;
 
+    bool flip = rpi_fbdev_get_flip();
     for (uint32_t dy = 0; dy < dst_h; dy++) {
         if (!rpi_fbdev_is_video_active()) break;
         uint32_t sy = (dy * src_h) / dst_h;
         const uint8_t *y_row = y_plane + sy * src_w;
         const uint8_t *u_row = u_plane + (sy >> 1) * uv_stride;
         const uint8_t *v_row = v_plane + (sy >> 1) * uv_stride;
-        uint32_t *dst_row = (uint32_t *)(fb + dy * stride);
+        uint32_t out_y = flip ? (dst_h - 1U - dy) : dy;
+        uint32_t *dst_row = (uint32_t *)(fb + out_y * stride);
 
         for (uint32_t dx = 0; dx < dst_w; dx++) {
             uint32_t sx = (dx * src_w) / dst_w;
@@ -55,7 +57,8 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
             uint8_t r = clamp_u8((c + 409 * v) >> 8);
             uint8_t g = clamp_u8((c - 100 * u - 208 * v) >> 8);
             uint8_t b = clamp_u8((c + 516 * u) >> 8);
-            dst_row[dx] = 0xFF000000U | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+            uint32_t out_x = flip ? (dst_w - 1U - dx) : dx;
+            dst_row[out_x] = 0xFF000000U | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
         }
     }
 
