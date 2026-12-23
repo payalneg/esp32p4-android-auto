@@ -382,6 +382,7 @@ void show_speed_settings(void)
     lv_obj_set_size(s_screen, UI_W, UI_H);
     lv_obj_set_style_bg_color(s_screen, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_opa(s_screen, 255, 0);
+    lv_obj_set_style_text_font(s_screen, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
     /* header */
@@ -437,7 +438,7 @@ void show_speed_settings(void)
     /* Live speed — big, right under the status, so pairing is instantly
      * verifiable by spinning the wheel. */
     lv_obj_t *sprow = row_base(list, "Speed", 64);
-    s_speed_lbl = live_cell(sprow, COL_CYAN, &lv_font_montserrat_48);
+    s_speed_lbl = live_cell(sprow, COL_CYAN, &lv_font_Orbitron_Bold_36);
     lv_obj_t *trrow = row_base(list, "Trip", 40);
     s_trip_lbl = live_cell(trrow, COL_TEXT, NULL);
     lv_obj_t *odrow = row_base(list, "Odometer", 40);

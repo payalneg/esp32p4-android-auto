@@ -412,6 +412,7 @@ void show_pas_settings(void)
     lv_obj_set_size(s_screen, UI_W, UI_H);
     lv_obj_set_style_bg_color(s_screen, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_opa(s_screen, 255, 0);
+    lv_obj_set_style_text_font(s_screen, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
     /* header */
@@ -454,7 +455,7 @@ void show_pas_settings(void)
     /* Live cadence — right next to the sensor status/battery so it's the first
      * thing the rider sees (signed RPM = direction). */
     lv_obj_t *rpmrow = row_base(list, "RPM (cadence)", 64);
-    s_rpm_lbl = live_cell(rpmrow, COL_CYAN, &lv_font_montserrat_48);
+    s_rpm_lbl = live_cell(rpmrow, COL_CYAN, &lv_font_Orbitron_Bold_36);
     lv_obj_t *dirrow = row_base(list, "Direction", 40);
     s_dir_lbl = live_cell(dirrow, COL_DIM, NULL);
     lv_obj_t *asrow = row_base(list, "Assist current", 40);

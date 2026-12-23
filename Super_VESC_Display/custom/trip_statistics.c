@@ -564,6 +564,7 @@ static void build_screen(void)
     lv_obj_set_size(s_screen, UI_W, UI_H);
     lv_obj_set_style_bg_color(s_screen, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_opa(s_screen, 255, 0);
+    lv_obj_set_style_text_font(s_screen, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
     /* header */

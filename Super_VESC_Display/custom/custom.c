@@ -2408,6 +2408,7 @@ static void qr_open_btn_event_cb(lv_event_t *e) {
     lv_obj_set_size(s_qr_screen, UI_W, UI_H);
     lv_obj_set_style_bg_color(s_qr_screen, lv_color_hex(0x111111), 0);
     lv_obj_set_style_bg_opa(s_qr_screen, 255, 0);
+    lv_obj_set_style_text_font(s_qr_screen, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_clear_flag(s_qr_screen, LV_OBJ_FLAG_SCROLLABLE);
 
     /* Back button — same style as the logs screen. */

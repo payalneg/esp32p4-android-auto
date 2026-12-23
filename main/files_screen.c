@@ -575,7 +575,7 @@ static void open_action_sheet(void)
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     lv_obj_set_width(title, UI_SX(480));
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &lv_font_Orbitron_SemiBold_20, 0);
     lv_obj_set_pos(title, 20, 14);
 
     int y = 56;
@@ -614,7 +614,7 @@ static void open_info_modal(void)
     lv_obj_t *title = lv_label_create(m);
     lv_label_set_text(title, "File info");
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &lv_font_Orbitron_SemiBold_20, 0);
     lv_obj_set_pos(title, 20, 14);
 
     make_modal_button(m, "Close", on_modal_close,
@@ -684,7 +684,7 @@ static void open_rename_modal(void)
     lv_obj_t *title = lv_label_create(m);
     lv_label_set_text(title, "Rename");
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &lv_font_Orbitron_SemiBold_20, 0);
     lv_obj_set_pos(title, 20, 14);
 
     char base[MAX_NAME];
@@ -771,7 +771,7 @@ static void open_text_view_modal(void)
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     lv_obj_set_width(title, UI_SX(600));
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &lv_font_Orbitron_SemiBold_20, 0);
     lv_obj_set_pos(title, 20, 14);
 
     make_modal_button(m, "Close", on_modal_close,
@@ -895,7 +895,7 @@ static void open_image_view_modal(void)
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     lv_obj_set_width(title, UI_SX(600));
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &lv_font_Orbitron_SemiBold_20, 0);
     lv_obj_set_pos(title, 20, 14);
 
     make_modal_button(m, "Close", on_modal_close,
@@ -950,7 +950,7 @@ static void open_delete_confirm(void)
     lv_obj_t *title = lv_label_create(m);
     lv_label_set_text(title, "Delete?");
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &lv_font_Orbitron_SemiBold_20, 0);
     lv_obj_set_pos(title, 20, 14);
 
     lv_obj_t *info = lv_label_create(m);
@@ -1091,6 +1091,7 @@ void files_screen_show(void)
     s_st.screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_st.screen, lv_color_hex(0x101418), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_st.screen, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_st.screen, &lv_font_Orbitron_SemiBold_14, LV_PART_MAIN);
     lv_obj_clear_flag(s_st.screen, LV_OBJ_FLAG_SCROLLABLE);
 
     /* Header row: title left, "Move here" (hidden until move-pick mode),
@@ -1098,7 +1099,7 @@ void files_screen_show(void)
     s_st.title_lbl = lv_label_create(s_st.screen);
     lv_label_set_text(s_st.title_lbl, "Files");
     lv_obj_set_style_text_color(s_st.title_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(s_st.title_lbl, &lv_font_montserrat_32, 0);
+    lv_obj_set_style_text_font(s_st.title_lbl, &lv_font_Orbitron_SemiBold_20, 0);
     lv_obj_set_pos(s_st.title_lbl, 20, 8);
 
     s_st.btn_move_here = lv_btn_create(s_st.screen);
