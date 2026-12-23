@@ -30,7 +30,8 @@ CFLAGS += -DLV_SIMSHIM=1
 CFLAGS += -DSVD_WIDE_UI=1
 CFLAGS += -DENABLE_WALL_CLOCK=0
 CFLAGS += -Dg_kb_top_layer=reference
-CFLAGS += -DRPI3A_PORT=1
+RPI_VER := $(shell tr -d '\r\n' < $(REPO_ROOT)/version.txt 2>/dev/null || echo 1.4.4)-rpi3a
+CFLAGS += -DRPI3A_PORT=1 -DRPI_APP_VERSION=\"$(RPI_VER)\"
 CFLAGS += -DBSP_SD_MOUNT_POINT=\"/vescfs\"
 
 # App dir + POSIX RTOS/lwIP shims first so our lv_conf.h and POSIX shims win.

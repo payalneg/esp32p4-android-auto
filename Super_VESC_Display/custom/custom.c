@@ -3873,6 +3873,17 @@ void settings_ui_init(lv_ui *ui) {
     if (!s_can_health_tmr) {
         s_can_health_tmr = lv_timer_create(settings_can_health_timer_cb, 1000, NULL);
     }
+#elif defined(RPI3A_PORT)
+    lv_obj_t *fw_label = lv_label_create(parent);
+#ifndef RPI_APP_VERSION
+#define RPI_APP_VERSION "1.4.4-rpi3a"
+#endif
+    lv_label_set_text_fmt(fw_label, "Firmware versions:\n  Host     : %s\n  Platform : RPi 3A+ (Linux)",
+                          RPI_APP_VERSION);
+    lv_obj_set_pos(fw_label, 20, y_pos);
+    lv_obj_set_style_text_color(fw_label, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_text_font(fw_label, &lv_font_Orbitron_SemiBold_14, 0);
+    lv_obj_set_style_text_line_space(fw_label, 4, 0);
 #endif
 
     /* Uniform SPS HUD monochrome restyle pass over every Settings page. */
