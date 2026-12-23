@@ -1,0 +1,1305 @@
+/*
+ * rpi_ble_central.c — Real BlueZ D-Bus BLE Central client for RPi 3A+
+ *
+ * Implements:
+ *   - JK-BMS battery monitor (service 0xFFE0 / char 0xFFE1, 300-byte JK02 24S/32S & JK04)
+ *   - VESC over BLE (Nordic UART Service 6E400001 / RX 0002 / TX 0003, framed VESC packets)
+ *   - BLE Cadence / PAS (service cad00001) & Wheel Speed (CSC 0x1816) discovery
+ *
+ * Uses a dedicated private System D-Bus connection on a background pthread so
+ * scanning, connecting, polling and GATT notifications never block LVGL or the
+ * BLE Peripheral GATT server (rpi_ble_gatt.c).
+ */
+#define _DEFAULT_SOURCE
+#include "rpi_ble_central.h"
+#include "rpi_tick.h"
+#include "rpi_vesc.h"
+#include "settings_wrapper.h"
+#include "vesc_can/crc.h"
+
+#include "ble_cadence_client.h"
+#include "ble_speed_client.h"
+#include "ble_vesc_client.h"
+#include "bms_battery.h"
+#include "vesc_ble_link.h"
+
+#include <ctype.h>
+#include <dbus/dbus.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+
+#define ADAPTER_PATH     "/org/bluez/hci0"
+#define CENTRAL_CONF     "/vescfs/ble_central.conf"
+
+#define JK_SVC_SUB       "0000ffe0"
+#define JK_CHR_SUB       "0000ffe1"
+#define NUS_SVC_SUB      "6e400001"
+#define NUS_RX_SUB       "6e400002"
+#define NUS_TX_SUB       "6e400003"
+#define PAS_SVC_SUB      "cad00001"
+#define CSC_SVC_SUB      "00001816"
+
+#define JK_FRAME_SIZE    300
+#define JK_TYPE_CELL     0x02
+#define JK_TYPE_DEVINFO  0x03
+
+#define COMM_GET_VALUES  4
+#define COMM_FORWARD_CAN 34
+
+static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t       s_tid;
+static volatile bool   s_running = false;
+static bool            s_started = false;
+
+/* Scan state */
+enum {
+    SCAN_NONE = 0,
+    SCAN_BMS  = 1 << 0,
+    SCAN_VESC = 1 << 1,
+    SCAN_PAS  = 1 << 2,
+    SCAN_SPD  = 1 << 3,
+};
+
+static uint32_t s_scan_mask = 0;
+static uint32_t s_scan_deadline_ms = 0;
+static bool     s_discovery_active = false;
+
+static bms_scan_cb_t         s_bms_scan_cb = NULL;
+static ble_vesc_scan_cb_t    s_vesc_scan_cb = NULL;
+static ble_cadence_scan_cb_t s_pas_scan_cb = NULL;
+static ble_speed_scan_cb_t   s_spd_scan_cb = NULL;
+
+/* Bound device state */
+typedef struct {
+    bool     bound;
+    uint8_t  addr[6];
+    uint8_t  addr_type;
+    char     mac_str[18];      /* "AA:BB:CC:DD:EE:FF" */
+    char     dev_path[96];     /* "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF" */
+    char     rx_chr_path[128]; /* write characteristic path */
+    char     tx_chr_path[128]; /* notify characteristic path */
+    bool     connected;
+    bool     subscribed;
+    bool     need_disconnect;
+    uint32_t last_try_ms;
+    uint32_t last_poll_ms;
+    uint32_t last_rx_ms;
+    uint32_t reconnects;
+    uint32_t requests;
+    uint32_t replies;
+    bool     devinfo_sent;
+} ble_peer_t;
+
+static ble_peer_t s_bms;
+static ble_peer_t s_vesc;
+static bms_telem_t s_bms_telem;
+
+/* JK-BMS 300-byte reassembly */
+static uint8_t s_jk_buf[640];
+static size_t  s_jk_len = 0;
+
+/* VESC BLE packet reassembly */
+static uint8_t s_vesc_rx[2048];
+static size_t  s_vesc_rx_len = 0;
+
+/* ---------------- MAC & Config helpers ---------------- */
+
+static void addr_to_mac(const uint8_t addr[6], char out[18])
+{
+    /* NimBLE native addr is little-endian: addr[5] is MSB */
+    snprintf(out, 18, "%02X:%02X:%02X:%02X:%02X:%02X",
+             addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
+}
+
+static bool mac_to_addr(const char *mac, uint8_t out[6])
+{
+    unsigned b[6];
+    if (!mac || sscanf(mac, "%x:%x:%x:%x:%x:%x",
+                       &b[5], &b[4], &b[3], &b[2], &b[1], &b[0]) != 6) {
+        return false;
+    }
+    for (int i = 0; i < 6; i++) out[i] = (uint8_t)b[i];
+    return true;
+}
+
+static void mac_to_dev_path(const char *mac, char out[96])
+{
+    char u[18];
+    size_t i;
+    for (i = 0; i < 17 && mac[i]; i++) {
+        u[i] = (mac[i] == ':') ? '_' : (char)toupper((unsigned char)mac[i]);
+    }
+    u[i] = '\0';
+    snprintf(out, 96, "%s/dev_%s", ADAPTER_PATH, u);
+}
+
+static void save_bindings_locked(void)
+{
+    FILE *f = fopen(CENTRAL_CONF ".tmp", "w");
+    if (!f) return;
+    if (s_bms.bound) {
+        fprintf(f, "bms_mac=%s\nbms_type=%u\n", s_bms.mac_str, (unsigned)s_bms.addr_type);
+    }
+    if (s_vesc.bound) {
+        fprintf(f, "vesc_mac=%s\nvesc_type=%u\n", s_vesc.mac_str, (unsigned)s_vesc.addr_type);
+    }
+    fclose(f);
+    rename(CENTRAL_CONF ".tmp", CENTRAL_CONF);
+}
+
+static void load_bindings_locked(void)
+{
+    FILE *f = fopen(CENTRAL_CONF, "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        if (strncmp(line, "bms_mac=", 8) == 0) {
+            if (mac_to_addr(line + 8, s_bms.addr)) {
+                s_bms.bound = true;
+                addr_to_mac(s_bms.addr, s_bms.mac_str);
+                mac_to_dev_path(s_bms.mac_str, s_bms.dev_path);
+            }
+        } else if (strncmp(line, "bms_type=", 9) == 0) {
+            s_bms.addr_type = (uint8_t)atoi(line + 9);
+        } else if (strncmp(line, "vesc_mac=", 9) == 0) {
+            if (mac_to_addr(line + 9, s_vesc.addr)) {
+                s_vesc.bound = true;
+                addr_to_mac(s_vesc.addr, s_vesc.mac_str);
+                mac_to_dev_path(s_vesc.mac_str, s_vesc.dev_path);
+            }
+        } else if (strncmp(line, "vesc_type=", 10) == 0) {
+            s_vesc.addr_type = (uint8_t)atoi(line + 10);
+        }
+    }
+    fclose(f);
+}
+
+static bool ci_contains(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !*needle) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        if (strncasecmp(p, needle, nlen) == 0) return true;
+    }
+    return false;
+}
+
+/* ---------------- JK-BMS frame parser (ported 1:1 from main/ble_bms_client.c) ---------------- */
+
+static uint16_t rd_u16(const uint8_t *p, int off)
+{
+    return (uint16_t)(p[off] | ((uint16_t)p[off + 1] << 8));
+}
+static int16_t rd_i16(const uint8_t *p, int off) { return (int16_t)rd_u16(p, off); }
+static uint32_t rd_u32(const uint8_t *p, int off)
+{
+    return (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) |
+           ((uint32_t)p[off + 2] << 16) | ((uint32_t)p[off + 3] << 24);
+}
+static int32_t rd_i32(const uint8_t *p, int off) { return (int32_t)rd_u32(p, off); }
+static float rd_f32(const uint8_t *p, int off)
+{
+    uint32_t u = rd_u32(p, off);
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+static float plaus(float v, float lo, float hi) { return (v >= lo && v <= hi) ? v : NAN; }
+static int iabs_i(int v) { return v < 0 ? -v : v; }
+
+static bool jk_layout_matches(const uint8_t *d, int cells, int mask_off,
+                              int avg_off, int delta_off, int *score)
+{
+    int count = __builtin_popcount(rd_u32(d, mask_off));
+    if (count < 1 || count > cells) return false;
+    int avg = rd_u16(d, avg_off);
+    int delta = rd_u16(d, delta_off);
+    if (avg < 1000 || avg > 5000 || delta > 2000) return false;
+    int live = 0, sum = 0, vmin = 10000, vmax = 0;
+    for (int i = 0; i < cells; i++) {
+        int v = rd_u16(d, 6 + i * 2);
+        if (v >= 1000 && v <= 5000) {
+            live++;
+            sum += v;
+            if (v < vmin) vmin = v;
+            if (v > vmax) vmax = v;
+        }
+    }
+    if (live != count) return false;
+    int mean = sum / live;
+    if (iabs_i(avg - mean) > 20) return false;
+    if (iabs_i((vmax - vmin) - delta) > 20) return false;
+    *score = iabs_i(avg - mean);
+    return true;
+}
+
+static bool jk_layout_count_matches(const uint8_t *d, int cells, int mask_off)
+{
+    int count = __builtin_popcount(rd_u32(d, mask_off));
+    if (count < 1 || count > cells) return false;
+    int live = 0;
+    for (int i = 0; i < cells; i++) {
+        int v = rd_u16(d, 6 + i * 2);
+        if (v >= 1000 && v <= 5000) live++;
+    }
+    return live == count;
+}
+
+static void jk_parse_cell_info(const uint8_t *d)
+{
+    uint16_t mv0 = rd_u16(d, 6);
+    if (!(mv0 >= 1000 && mv0 <= 5000)) {
+        float vf0 = rd_f32(d, 6);
+        if (vf0 >= 1.0f && vf0 <= 5.0f) {
+            /* JK04 float frame */
+            float cells_v[BMS_BATTERY_MAX_CELLS];
+            for (int i = 0; i < BMS_BATTERY_MAX_CELLS; i++) cells_v[i] = NAN;
+            float vmin = 100.0f, vmax = -100.0f, voltage = 0.0f;
+            int imin = 0, imax = 0, n = 0;
+            for (int i = 0; i < 24; i++) {
+                float v = rd_f32(d, 6 + i * 4);
+                if (!(v > 0.5f && v < 5.0f)) continue;
+                cells_v[i] = v;
+                voltage += v;
+                n++;
+                if (v < vmin) { vmin = v; imin = i + 1; }
+                if (v > vmax) { vmax = v; imax = i + 1; }
+            }
+            if (n == 0 || voltage < 1.0f) return;
+            pthread_mutex_lock(&s_lock);
+            s_bms_telem.soc = NAN;
+            s_bms_telem.remaining_ah = NAN;
+            s_bms_telem.full_ah = NAN;
+            s_bms_telem.voltage = voltage;
+            s_bms_telem.current = NAN;
+            s_bms_telem.power = NAN;
+            s_bms_telem.temp1 = s_bms_telem.temp2 = s_bms_telem.temp_mos = NAN;
+            s_bms_telem.cell_min = vmin;
+            s_bms_telem.cell_max = vmax;
+            s_bms_telem.cell_delta = vmax - vmin;
+            s_bms_telem.cell_min_index = imin;
+            s_bms_telem.cell_max_index = imax;
+            s_bms_telem.cell_count = n;
+            memcpy(s_bms_telem.cells, cells_v, sizeof cells_v);
+            s_bms_telem.soh = NAN;
+            s_bms_telem.balancing = d[220] != 0;
+            s_bms_telem.has_data = true;
+            s_bms_telem.connected = true;
+            s_bms.last_rx_ms = rpi_tick_ms();
+            s_bms.replies++;
+            pthread_mutex_unlock(&s_lock);
+            return;
+        }
+    }
+
+    int score24 = 0, score32 = 0;
+    bool m24 = jk_layout_matches(d, 24, 54, 58, 60, &score24);
+    bool m32 = jk_layout_matches(d, 32, 70, 74, 76, &score32);
+    bool is32;
+    if (m32 && (!m24 || score32 <= score24)) {
+        is32 = true;
+    } else if (m24) {
+        is32 = false;
+    } else {
+        bool c24 = jk_layout_count_matches(d, 24, 54);
+        bool c32 = jk_layout_count_matches(d, 32, 70);
+        if (c32 && !c24) is32 = true;
+        else if (c24 && !c32) is32 = false;
+        else is32 = rd_u16(d, 60) > 1000;
+    }
+
+    int cells = is32 ? 32 : 24;
+    int o = is32 ? 32 : 0;
+
+    float cells_v[BMS_BATTERY_MAX_CELLS];
+    for (int i = 0; i < BMS_BATTERY_MAX_CELLS; i++) cells_v[i] = 0.0f;
+    float vmin = 100.0f, vmax = -100.0f;
+    int imin = 0, imax = 0, n = 0;
+    for (int i = 0; i < cells; i++) {
+        float v = rd_u16(d, 6 + i * 2) / 1000.0f;
+        cells_v[i] = v;
+        if (v > 0.05f) {
+            n++;
+            if (v < vmin) { vmin = v; imin = i + 1; }
+            if (v > vmax) { vmax = v; imax = i + 1; }
+        }
+    }
+    if (n == 0) return;
+
+    float voltage = rd_u32(d, 118 + o) / 1000.0f;
+    float current = rd_i32(d, 126 + o) / 1000.0f;
+    float t1 = rd_i16(d, 130 + o) / 10.0f;
+    float t2 = rd_i16(d, 132 + o) / 10.0f;
+    float tmos = (is32 ? rd_i16(d, 112 + o) : rd_i16(d, 134 + o)) / 10.0f;
+    float soc = d[141 + o];
+    float rem = rd_u32(d, 142 + o) / 1000.0f;
+    float full = rd_u32(d, 146 + o) / 1000.0f;
+    uint32_t cycles = rd_u32(d, 150 + o);
+    float soh = d[158 + o];
+
+    if (voltage < 1.0f || voltage > 200.0f) return;
+    if (full <= 0.0f || full > 20000.0f) return;
+
+    pthread_mutex_lock(&s_lock);
+    s_bms_telem.soc = (soc <= 100.0f) ? soc : NAN;
+    s_bms_telem.remaining_ah = rem;
+    s_bms_telem.full_ah = full;
+    s_bms_telem.voltage = voltage;
+    s_bms_telem.current = current;
+    s_bms_telem.power = voltage * current;
+    s_bms_telem.temp1 = plaus(t1, -60.0f, 150.0f);
+    s_bms_telem.temp2 = plaus(t2, -60.0f, 150.0f);
+    s_bms_telem.temp_mos = plaus(tmos, -60.0f, 150.0f);
+    s_bms_telem.cell_min = vmin;
+    s_bms_telem.cell_max = vmax;
+    s_bms_telem.cell_delta = vmax - vmin;
+    s_bms_telem.cell_min_index = imin;
+    s_bms_telem.cell_max_index = imax;
+    s_bms_telem.cell_count = n;
+    memcpy(s_bms_telem.cells, cells_v, sizeof(float) * (size_t)cells);
+    s_bms_telem.cycles = cycles;
+    s_bms_telem.soh = (soh > 0 && soh <= 100) ? soh : NAN;
+    s_bms_telem.balancing = d[140 + o] != 0;
+    s_bms_telem.charging_mos = d[166 + o] != 0;
+    s_bms_telem.discharging_mos = d[167 + o] != 0;
+    s_bms_telem.heating = d[183 + o] != 0;
+    s_bms_telem.has_data = true;
+    s_bms_telem.connected = true;
+    s_bms.last_rx_ms = rpi_tick_ms();
+    if (s_bms.replies == 0) {
+        fprintf(stderr, "rpi_ble_central: JK-BMS live: %.0f%% %.2f/%.2fAh %.2fV %.2fA (%dS)\n",
+                soc, rem, full, voltage, current, n);
+    }
+    s_bms.replies++;
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void jk_parse_devinfo(const uint8_t *d)
+{
+    char model[sizeof s_bms_telem.model];
+    size_t n = 0;
+    while (n < sizeof(model) - 1 && d[6 + n] != 0) {
+        char c = (char)d[6 + n];
+        model[n] = (c >= 32 && c < 127) ? c : '?';
+        n++;
+    }
+    model[n] = '\0';
+    pthread_mutex_lock(&s_lock);
+    snprintf(s_bms_telem.model, sizeof s_bms_telem.model, "%s", model);
+    pthread_mutex_unlock(&s_lock);
+    if (model[0]) {
+        fprintf(stderr, "rpi_ble_central: JK-BMS model: %s\n", model);
+    }
+}
+
+static void jk_feed_bytes(const uint8_t *data, size_t len)
+{
+    if (!data || len == 0) return;
+    if (s_jk_len + len > sizeof s_jk_buf) {
+        s_jk_len = 0;
+        if (len > sizeof s_jk_buf) return;
+    }
+    memcpy(s_jk_buf + s_jk_len, data, len);
+    s_jk_len += len;
+
+    while (s_jk_len >= 4) {
+        size_t start = 0;
+        while (start + 4 <= s_jk_len &&
+               !(s_jk_buf[start] == 0x55 && s_jk_buf[start + 1] == 0xAA &&
+                 s_jk_buf[start + 2] == 0xEB && s_jk_buf[start + 3] == 0x90)) {
+            start++;
+        }
+        if (start > 0) {
+            memmove(s_jk_buf, s_jk_buf + start, s_jk_len - start);
+            s_jk_len -= start;
+        }
+        if (s_jk_len < JK_FRAME_SIZE) break;
+
+        uint32_t sum = 0;
+        for (int i = 0; i < JK_FRAME_SIZE - 1; i++) sum += s_jk_buf[i];
+        if ((uint8_t)(sum & 0xFF) == s_jk_buf[JK_FRAME_SIZE - 1]) {
+            if (s_jk_buf[4] == JK_TYPE_CELL) {
+                jk_parse_cell_info(s_jk_buf);
+            } else if (s_jk_buf[4] == JK_TYPE_DEVINFO) {
+                jk_parse_devinfo(s_jk_buf);
+            }
+            memmove(s_jk_buf, s_jk_buf + JK_FRAME_SIZE, s_jk_len - JK_FRAME_SIZE);
+            s_jk_len -= JK_FRAME_SIZE;
+        } else {
+            memmove(s_jk_buf, s_jk_buf + 4, s_jk_len - 4);
+            s_jk_len -= 4;
+        }
+    }
+}
+
+/* ---------------- VESC BLE packet framing ---------------- */
+
+static void vesc_ble_feed_bytes(const uint8_t *data, size_t len)
+{
+    if (!data || len == 0) return;
+    if (s_vesc_rx_len + len > sizeof s_vesc_rx) s_vesc_rx_len = 0;
+    if (len > sizeof s_vesc_rx) return;
+    memcpy(s_vesc_rx + s_vesc_rx_len, data, len);
+    s_vesc_rx_len += len;
+
+    while (s_vesc_rx_len >= 6) {
+        size_t hdr = 0, plen = 0;
+        if (s_vesc_rx[0] == 2) {
+            hdr = 2;
+            plen = s_vesc_rx[1];
+        } else if (s_vesc_rx[0] == 3) {
+            hdr = 3;
+            plen = ((size_t)s_vesc_rx[1] << 8) | s_vesc_rx[2];
+        } else {
+            memmove(s_vesc_rx, s_vesc_rx + 1, --s_vesc_rx_len);
+            continue;
+        }
+        size_t total = hdr + plen + 3;
+        if (plen == 0 || total > sizeof s_vesc_rx) {
+            memmove(s_vesc_rx, s_vesc_rx + 1, --s_vesc_rx_len);
+            continue;
+        }
+        if (s_vesc_rx_len < total) break;
+        if (s_vesc_rx[total - 1] == 3) {
+            uint16_t got = ((uint16_t)s_vesc_rx[hdr + plen] << 8) | s_vesc_rx[hdr + plen + 1];
+            uint16_t calc = crc16(s_vesc_rx + hdr, (unsigned)plen);
+            if (got == calc) {
+                pthread_mutex_lock(&s_lock);
+                s_vesc.last_rx_ms = rpi_tick_ms();
+                s_vesc.replies++;
+                pthread_mutex_unlock(&s_lock);
+                rpi_vesc_feed_packet(s_vesc_rx + hdr, (int)plen);
+            }
+            memmove(s_vesc_rx, s_vesc_rx + total, s_vesc_rx_len - total);
+            s_vesc_rx_len -= total;
+        } else {
+            memmove(s_vesc_rx, s_vesc_rx + 1, --s_vesc_rx_len);
+        }
+    }
+}
+
+/* ---------------- D-Bus helpers ---------------- */
+
+static bool dbus_call_simple(DBusConnection *conn, const char *path,
+                             const char *iface, const char *method, int timeout_ms)
+{
+    DBusMessage *msg = dbus_message_new_method_call("org.bluez", path, iface, method);
+    if (!msg) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, timeout_ms, &err);
+    dbus_message_unref(msg);
+    if (rep) {
+        dbus_message_unref(rep);
+        return true;
+    }
+    if (dbus_error_is_set(&err)) {
+        dbus_error_free(&err);
+    }
+    return false;
+}
+
+static bool dbus_write_chr(DBusConnection *conn, const char *chr_path,
+                           const uint8_t *data, size_t len, bool with_resp)
+{
+    if (!chr_path || !*chr_path) return false;
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.bluez", chr_path, "org.bluez.GattCharacteristic1", "WriteValue");
+    if (!msg) return false;
+
+    DBusMessageIter iter, arr, opts, entry, var;
+    dbus_message_iter_init_append(msg, &iter);
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "y", &arr);
+    dbus_message_iter_append_fixed_array(&arr, DBUS_TYPE_BYTE, &data, (int)len);
+    dbus_message_iter_close_container(&iter, &arr);
+
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &opts);
+    const char *k = "type";
+    const char *v = with_resp ? "request" : "command";
+    dbus_message_iter_open_container(&opts, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &k);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
+    dbus_message_iter_close_container(&entry, &var);
+    dbus_message_iter_close_container(&opts, &entry);
+    dbus_message_iter_close_container(&iter, &opts);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, 1500, &err);
+    dbus_message_unref(msg);
+    if (rep) {
+        dbus_message_unref(rep);
+        return true;
+    }
+    if (dbus_error_is_set(&err)) dbus_error_free(&err);
+    return false;
+}
+
+static void set_le_discovery_filter(DBusConnection *conn)
+{
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.bluez", ADAPTER_PATH, "org.bluez.Adapter1", "SetDiscoveryFilter");
+    if (!msg) return;
+    DBusMessageIter iter, dict, entry, var;
+    dbus_message_iter_init_append(msg, &iter);
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
+
+    const char *k1 = "Transport", *v1 = "le";
+    dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &k1);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v1);
+    dbus_message_iter_close_container(&entry, &var);
+    dbus_message_iter_close_container(&dict, &entry);
+
+    const char *k2 = "DuplicateData";
+    dbus_bool_t v2 = TRUE;
+    dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &k2);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "b", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &v2);
+    dbus_message_iter_close_container(&entry, &var);
+    dbus_message_iter_close_container(&dict, &entry);
+
+    dbus_message_iter_close_container(&iter, &dict);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, 1500, &err);
+    dbus_message_unref(msg);
+    if (rep) dbus_message_unref(rep);
+    else if (dbus_error_is_set(&err)) dbus_error_free(&err);
+}
+
+/* Parse an org.bluez.Device1 property dict and dispatch to active scan callbacks */
+static void inspect_device_props(const char *obj_path, DBusMessageIter *props_dict,
+                                 bool *out_connected, bool *out_resolved)
+{
+    char mac[32] = "";
+    char name[64] = "";
+    uint8_t addr_type = 0;
+    int16_t rssi = -70;
+    bool has_bms = false, has_vesc = false, has_pas = false, has_csc = false;
+    bool connected = false, resolved = false;
+
+    DBusMessageIter it = *props_dict;
+    while (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_DICT_ENTRY) {
+        DBusMessageIter ent, val;
+        const char *key = NULL;
+        dbus_message_iter_recurse(&it, &ent);
+        dbus_message_iter_get_basic(&ent, &key);
+        dbus_message_iter_next(&ent);
+        dbus_message_iter_recurse(&ent, &val);
+        int vt = dbus_message_iter_get_arg_type(&val);
+
+        if (strcmp(key, "Address") == 0 && vt == DBUS_TYPE_STRING) {
+            const char *s = NULL;
+            dbus_message_iter_get_basic(&val, &s);
+            if (s) snprintf(mac, sizeof mac, "%s", s);
+        } else if ((strcmp(key, "Name") == 0 || strcmp(key, "Alias") == 0) && vt == DBUS_TYPE_STRING) {
+            const char *s = NULL;
+            dbus_message_iter_get_basic(&val, &s);
+            if (s && !name[0]) snprintf(name, sizeof name, "%s", s);
+        } else if (strcmp(key, "AddressType") == 0 && vt == DBUS_TYPE_STRING) {
+            const char *s = NULL;
+            dbus_message_iter_get_basic(&val, &s);
+            if (s && strcmp(s, "random") == 0) addr_type = 1;
+        } else if (strcmp(key, "RSSI") == 0 && vt == DBUS_TYPE_INT16) {
+            dbus_message_iter_get_basic(&val, &rssi);
+        } else if (strcmp(key, "Connected") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+            dbus_bool_t b = FALSE;
+            dbus_message_iter_get_basic(&val, &b);
+            connected = (b != FALSE);
+        } else if (strcmp(key, "ServicesResolved") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+            dbus_bool_t b = FALSE;
+            dbus_message_iter_get_basic(&val, &b);
+            resolved = (b != FALSE);
+        } else if (strcmp(key, "UUIDs") == 0 && vt == DBUS_TYPE_ARRAY) {
+            DBusMessageIter u;
+            dbus_message_iter_recurse(&val, &u);
+            while (dbus_message_iter_get_arg_type(&u) == DBUS_TYPE_STRING) {
+                const char *uuid = NULL;
+                dbus_message_iter_get_basic(&u, &uuid);
+                if (uuid) {
+                    if (ci_contains(uuid, JK_SVC_SUB))  has_bms = true;
+                    if (ci_contains(uuid, NUS_SVC_SUB)) has_vesc = true;
+                    if (ci_contains(uuid, PAS_SVC_SUB)) has_pas = true;
+                    if (ci_contains(uuid, CSC_SVC_SUB)) has_csc = true;
+                }
+                dbus_message_iter_next(&u);
+            }
+        }
+        dbus_message_iter_next(&it);
+    }
+
+    if (out_connected) *out_connected = connected;
+    if (out_resolved)  *out_resolved = resolved;
+
+    if (ci_contains(name, "JK-") || ci_contains(name, "JK_") || ci_contains(name, "JKBMS")) has_bms = true;
+    if (ci_contains(name, "VESC")) has_vesc = true;
+    if (ci_contains(name, "Cadence") || ci_contains(name, "BK6LS")) has_pas = true;
+
+    (void)obj_path;
+    uint8_t addr[6];
+    if (!mac_to_addr(mac, addr)) return;
+
+    pthread_mutex_lock(&s_lock);
+    uint32_t mask = s_scan_mask;
+    bms_scan_cb_t bms_cb = s_bms_scan_cb;
+    ble_vesc_scan_cb_t vesc_cb = s_vesc_scan_cb;
+    ble_cadence_scan_cb_t pas_cb = s_pas_scan_cb;
+    ble_speed_scan_cb_t spd_cb = s_spd_scan_cb;
+    pthread_mutex_unlock(&s_lock);
+
+    const char *disp = name[0] ? name : mac;
+    if ((mask & SCAN_BMS) && has_bms && bms_cb) {
+        bms_cb(addr, addr_type, disp, (int8_t)rssi);
+    }
+    if ((mask & SCAN_VESC) && has_vesc && vesc_cb) {
+        vesc_cb(addr, addr_type, disp, (int8_t)rssi);
+    }
+    if ((mask & SCAN_PAS) && has_pas && pas_cb) {
+        pas_cb(addr, addr_type, disp, (int8_t)rssi);
+    }
+    if ((mask & SCAN_SPD) && has_csc && spd_cb) {
+        spd_cb(addr, addr_type, disp, (int8_t)rssi);
+    }
+}
+
+/* Walk GetManagedObjects to:
+ *  - dispatch matching devices during scan
+ *  - find GATT characteristics for bound BMS / VESC devices
+ */
+static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
+                                 bool *bms_conn, bool *bms_res,
+                                 bool *vesc_conn, bool *vesc_res)
+{
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
+    if (!msg) return;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, 2500, &err);
+    dbus_message_unref(msg);
+    if (!rep) {
+        if (dbus_error_is_set(&err)) dbus_error_free(&err);
+        return;
+    }
+
+    char bms_dev[96] = "", vesc_dev[96] = "";
+    pthread_mutex_lock(&s_lock);
+    if (s_bms.bound)  snprintf(bms_dev, sizeof bms_dev, "%s", s_bms.dev_path);
+    if (s_vesc.bound) snprintf(vesc_dev, sizeof vesc_dev, "%s", s_vesc.dev_path);
+    pthread_mutex_unlock(&s_lock);
+
+    DBusMessageIter root, objs;
+    if (dbus_message_iter_init(rep, &root) &&
+        dbus_message_iter_get_arg_type(&root) == DBUS_TYPE_ARRAY) {
+        dbus_message_iter_recurse(&root, &objs);
+        while (dbus_message_iter_get_arg_type(&objs) == DBUS_TYPE_DICT_ENTRY) {
+            DBusMessageIter oent, ifaces;
+            const char *opath = NULL;
+            dbus_message_iter_recurse(&objs, &oent);
+            dbus_message_iter_get_basic(&oent, &opath);
+            dbus_message_iter_next(&oent);
+            dbus_message_iter_recurse(&oent, &ifaces);
+
+            while (dbus_message_iter_get_arg_type(&ifaces) == DBUS_TYPE_DICT_ENTRY) {
+                DBusMessageIter ient, props;
+                const char *iname = NULL;
+                dbus_message_iter_recurse(&ifaces, &ient);
+                dbus_message_iter_get_basic(&ient, &iname);
+                dbus_message_iter_next(&ient);
+                dbus_message_iter_recurse(&ient, &props);
+
+                if (strcmp(iname, "org.bluez.Device1") == 0 && opath) {
+                    bool c = false, r = false;
+                    if (dispatch_scan || (bms_dev[0] && strcmp(opath, bms_dev) == 0) ||
+                        (vesc_dev[0] && strcmp(opath, vesc_dev) == 0)) {
+                        inspect_device_props(opath, &props, &c, &r);
+                    }
+                    if (bms_dev[0] && strcmp(opath, bms_dev) == 0) {
+                        if (bms_conn) *bms_conn = c;
+                        if (bms_res)  *bms_res = r;
+                    }
+                    if (vesc_dev[0] && strcmp(opath, vesc_dev) == 0) {
+                        if (vesc_conn) *vesc_conn = c;
+                        if (vesc_res)  *vesc_res = r;
+                    }
+                } else if (strcmp(iname, "org.bluez.GattCharacteristic1") == 0 && opath) {
+                    const char *uuid = NULL;
+                    bool has_notify = false, has_write = false;
+                    DBusMessageIter pit = props;
+                    while (dbus_message_iter_get_arg_type(&pit) == DBUS_TYPE_DICT_ENTRY) {
+                        DBusMessageIter pent, pval;
+                        const char *pk = NULL;
+                        dbus_message_iter_recurse(&pit, &pent);
+                        dbus_message_iter_get_basic(&pent, &pk);
+                        dbus_message_iter_next(&pent);
+                        dbus_message_iter_recurse(&pent, &pval);
+                        if (strcmp(pk, "UUID") == 0 &&
+                            dbus_message_iter_get_arg_type(&pval) == DBUS_TYPE_STRING) {
+                            dbus_message_iter_get_basic(&pval, &uuid);
+                        } else if (strcmp(pk, "Flags") == 0 &&
+                                   dbus_message_iter_get_arg_type(&pval) == DBUS_TYPE_ARRAY) {
+                            DBusMessageIter fit;
+                            dbus_message_iter_recurse(&pval, &fit);
+                            while (dbus_message_iter_get_arg_type(&fit) == DBUS_TYPE_STRING) {
+                                const char *fl = NULL;
+                                dbus_message_iter_get_basic(&fit, &fl);
+                                if (fl) {
+                                    if (strcmp(fl, "notify") == 0 || strcmp(fl, "indicate") == 0)
+                                        has_notify = true;
+                                    if (strcmp(fl, "write") == 0 || strcmp(fl, "write-without-response") == 0)
+                                        has_write = true;
+                                }
+                                dbus_message_iter_next(&fit);
+                            }
+                        }
+                        dbus_message_iter_next(&pit);
+                    }
+                    if (uuid && bms_dev[0] && strncmp(opath, bms_dev, strlen(bms_dev)) == 0 &&
+                        ci_contains(uuid, JK_CHR_SUB)) {
+                        pthread_mutex_lock(&s_lock);
+                        if (has_notify && !s_bms.tx_chr_path[0])
+                            snprintf(s_bms.tx_chr_path, sizeof s_bms.tx_chr_path, "%s", opath);
+                        if (has_write && !s_bms.rx_chr_path[0])
+                            snprintf(s_bms.rx_chr_path, sizeof s_bms.rx_chr_path, "%s", opath);
+                        pthread_mutex_unlock(&s_lock);
+                    }
+                    if (uuid && vesc_dev[0] && strncmp(opath, vesc_dev, strlen(vesc_dev)) == 0) {
+                        pthread_mutex_lock(&s_lock);
+                        if (ci_contains(uuid, NUS_RX_SUB))
+                            snprintf(s_vesc.rx_chr_path, sizeof s_vesc.rx_chr_path, "%s", opath);
+                        if (ci_contains(uuid, NUS_TX_SUB))
+                            snprintf(s_vesc.tx_chr_path, sizeof s_vesc.tx_chr_path, "%s", opath);
+                        pthread_mutex_unlock(&s_lock);
+                    }
+                }
+                dbus_message_iter_next(&ifaces);
+            }
+            dbus_message_iter_next(&objs);
+        }
+    }
+    dbus_message_unref(rep);
+}
+
+static void handle_signal(DBusMessage *msg)
+{
+    const char *path = dbus_message_get_path(msg);
+    if (!path) return;
+
+    if (dbus_message_is_signal(msg, "org.freedesktop.DBus.Properties", "PropertiesChanged")) {
+        DBusMessageIter it, dict;
+        const char *iface = NULL;
+        if (!dbus_message_iter_init(msg, &it) ||
+            dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_STRING) return;
+        dbus_message_iter_get_basic(&it, &iface);
+        if (!dbus_message_iter_next(&it) ||
+            dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_ARRAY) return;
+        dbus_message_iter_recurse(&it, &dict);
+
+        if (strcmp(iface, "org.bluez.GattCharacteristic1") == 0) {
+            bool is_bms_tx = false, is_vesc_tx = false;
+            pthread_mutex_lock(&s_lock);
+            is_bms_tx = (s_bms.tx_chr_path[0] && strcmp(path, s_bms.tx_chr_path) == 0);
+            is_vesc_tx = (s_vesc.tx_chr_path[0] && strcmp(path, s_vesc.tx_chr_path) == 0);
+            pthread_mutex_unlock(&s_lock);
+
+            if (!is_bms_tx && !is_vesc_tx) return;
+
+            while (dbus_message_iter_get_arg_type(&dict) == DBUS_TYPE_DICT_ENTRY) {
+                DBusMessageIter ent, val;
+                const char *key = NULL;
+                dbus_message_iter_recurse(&dict, &ent);
+                dbus_message_iter_get_basic(&ent, &key);
+                dbus_message_iter_next(&ent);
+                dbus_message_iter_recurse(&ent, &val);
+                if (strcmp(key, "Value") == 0 &&
+                    dbus_message_iter_get_arg_type(&val) == DBUS_TYPE_ARRAY) {
+                    DBusMessageIter arr;
+                    const uint8_t *bytes = NULL;
+                    int n = 0;
+                    dbus_message_iter_recurse(&val, &arr);
+                    dbus_message_iter_get_fixed_array(&arr, &bytes, &n);
+                    if (bytes && n > 0) {
+                        if (is_bms_tx)  jk_feed_bytes(bytes, (size_t)n);
+                        if (is_vesc_tx) vesc_ble_feed_bytes(bytes, (size_t)n);
+                    }
+                }
+                dbus_message_iter_next(&dict);
+            }
+        }
+    }
+}
+
+static void jk_send_cmd(DBusConnection *conn, const char *chr_path, uint8_t cmd)
+{
+    uint8_t pkt[20];
+    memset(pkt, 0, sizeof pkt);
+    pkt[0] = 0xAA;
+    pkt[1] = 0x55;
+    pkt[2] = 0x90;
+    pkt[3] = 0xEB;
+    pkt[4] = cmd;
+    uint32_t sum = 0;
+    for (int i = 0; i < 19; i++) sum += pkt[i];
+    pkt[19] = (uint8_t)(sum & 0xFF);
+    dbus_write_chr(conn, chr_path, pkt, sizeof pkt, false);
+}
+
+static void vesc_ble_poll_values(DBusConnection *conn, const char *chr_path)
+{
+    uint8_t payload[4];
+    uint16_t plen = 0;
+    uint8_t route = settings_wrapper_get_vesc_ble_route();
+    if (route == 2 /* Forward CAN */) {
+        payload[plen++] = COMM_FORWARD_CAN;
+        payload[plen++] = settings_wrapper_get_target_vesc_id();
+    }
+    payload[plen++] = COMM_GET_VALUES;
+
+    uint8_t frame[16];
+    size_t pos = 0;
+    frame[pos++] = 2;
+    frame[pos++] = (uint8_t)plen;
+    memcpy(frame + pos, payload, plen);
+    pos += plen;
+    uint16_t c = crc16(payload, plen);
+    frame[pos++] = (uint8_t)(c >> 8);
+    frame[pos++] = (uint8_t)(c & 0xFF);
+    frame[pos++] = 3;
+
+    if (dbus_write_chr(conn, chr_path, frame, pos, false)) {
+        pthread_mutex_lock(&s_lock);
+        s_vesc.requests++;
+        pthread_mutex_unlock(&s_lock);
+    }
+}
+
+static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
+                         bool is_connected, bool is_resolved, uint32_t now, bool is_bms)
+{
+    char dev[96], rx[128], tx[128];
+    bool bound, need_disc, sub;
+    uint32_t last_try, last_poll;
+
+    pthread_mutex_lock(&s_lock);
+    bound = p->bound;
+    need_disc = p->need_disconnect;
+    p->need_disconnect = false;
+    sub = p->subscribed;
+    last_try = p->last_try_ms;
+    last_poll = p->last_poll_ms;
+    snprintf(dev, sizeof dev, "%s", p->dev_path);
+    snprintf(rx, sizeof rx, "%s", p->rx_chr_path);
+    snprintf(tx, sizeof tx, "%s", p->tx_chr_path);
+    if (!is_connected && p->connected) {
+        p->connected = false;
+        p->subscribed = false;
+        p->rx_chr_path[0] = '\0';
+        p->tx_chr_path[0] = '\0';
+        p->devinfo_sent = false;
+        p->reconnects++;
+    } else {
+        p->connected = is_connected;
+    }
+    pthread_mutex_unlock(&s_lock);
+
+    if (need_disc && dev[0]) {
+        dbus_call_simple(conn, dev, "org.bluez.Device1", "Disconnect", 1500);
+        return;
+    }
+    if (!bound || !dev[0]) return;
+
+    if (!is_connected) {
+        if (now - last_try >= 5000U) {
+            pthread_mutex_lock(&s_lock);
+            p->last_try_ms = now;
+            pthread_mutex_unlock(&s_lock);
+            fprintf(stderr, "rpi_ble_central: connecting %s (%s)...\n", tag, dev);
+            if (!dbus_call_simple(conn, dev, "org.bluez.Device1", "Connect", 6000)) {
+                /* Ensure device is discovered if BlueZ doesn't know it yet */
+                if (!s_discovery_active) {
+                    set_le_discovery_filter(conn);
+                    if (dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StartDiscovery", 1500)) {
+                        usleep(2500 * 1000);
+                        dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1500);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    if (is_resolved && !sub && tx[0]) {
+        if (dbus_call_simple(conn, tx, "org.bluez.GattCharacteristic1", "StartNotify", 2000)) {
+            fprintf(stderr, "rpi_ble_central: %s subscribed (%s)\n", tag, tx);
+            pthread_mutex_lock(&s_lock);
+            p->subscribed = true;
+            p->devinfo_sent = false;
+            pthread_mutex_unlock(&s_lock);
+            sub = true;
+        }
+    }
+
+    if (sub && rx[0]) {
+        uint32_t period = is_bms ? 1000U : 150U;
+        if (now - last_poll >= period) {
+            pthread_mutex_lock(&s_lock);
+            p->last_poll_ms = now;
+            bool need_info = is_bms && !p->devinfo_sent;
+            if (need_info) p->devinfo_sent = true;
+            pthread_mutex_unlock(&s_lock);
+
+            if (is_bms) {
+                if (need_info) jk_send_cmd(conn, rx, 0x97);
+                jk_send_cmd(conn, rx, 0x96);
+            } else {
+                vesc_ble_poll_values(conn, rx);
+            }
+        }
+    }
+}
+
+static void *central_thread(void *arg)
+{
+    (void)arg;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get_private(DBUS_BUS_SYSTEM, &err);
+    if (!conn || dbus_error_is_set(&err)) {
+        fprintf(stderr, "rpi_ble_central: D-Bus connect failed: %s\n",
+                dbus_error_is_set(&err) ? err.message : "unknown");
+        if (dbus_error_is_set(&err)) dbus_error_free(&err);
+        return NULL;
+    }
+
+    dbus_bus_add_match(conn,
+        "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'",
+        &err);
+    if (dbus_error_is_set(&err)) dbus_error_free(&err);
+    dbus_connection_flush(conn);
+
+    fprintf(stderr, "rpi_ble_central: BlueZ BLE Central worker started\n");
+
+    uint32_t last_obj_poll_ms = 0;
+
+    while (s_running) {
+        while (dbus_connection_read_write_dispatch(conn, 40)) {
+            DBusMessage *msg = dbus_connection_pop_message(conn);
+            if (!msg) break;
+            handle_signal(msg);
+            dbus_message_unref(msg);
+        }
+
+        uint32_t now = rpi_tick_ms();
+
+        pthread_mutex_lock(&s_lock);
+        if (s_scan_mask != 0 && now >= s_scan_deadline_ms) {
+            s_scan_mask = 0;
+        }
+        bool want_disc = (s_scan_mask != 0);
+        pthread_mutex_unlock(&s_lock);
+
+        if (want_disc && !s_discovery_active) {
+            set_le_discovery_filter(conn);
+            if (dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StartDiscovery", 2000)) {
+                s_discovery_active = true;
+                fprintf(stderr, "rpi_ble_central: LE discovery started\n");
+            }
+        } else if (!want_disc && s_discovery_active) {
+            dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1500);
+            s_discovery_active = false;
+            fprintf(stderr, "rpi_ble_central: LE discovery stopped\n");
+        }
+
+        uint32_t poll_interval = want_disc ? 600U : 1000U;
+        if (now - last_obj_poll_ms >= poll_interval) {
+            last_obj_poll_ms = now;
+            bool bms_c = false, bms_r = false, vesc_c = false, vesc_r = false;
+            scan_managed_objects(conn, want_disc, &bms_c, &bms_r, &vesc_c, &vesc_r);
+            if (!want_disc) {
+                service_peer(conn, &s_bms,  "JK-BMS", bms_c,  bms_r,  now, true);
+                service_peer(conn, &s_vesc, "VESC",   vesc_c, vesc_r, now, false);
+            }
+        } else if (!want_disc) {
+            /* Fast 150ms VESC BLE polling when already connected & subscribed */
+            if (s_vesc.connected && s_vesc.subscribed) {
+                service_peer(conn, &s_vesc, "VESC", true, true, now, false);
+            }
+        }
+    }
+
+    if (s_discovery_active) {
+        dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1000);
+    }
+    dbus_connection_close(conn);
+    dbus_connection_unref(conn);
+    return NULL;
+}
+
+void rpi_ble_central_start(void)
+{
+    if (s_running) return;
+    pthread_mutex_lock(&s_lock);
+    memset(&s_bms, 0, sizeof s_bms);
+    memset(&s_vesc, 0, sizeof s_vesc);
+    memset(&s_bms_telem, 0, sizeof s_bms_telem);
+    s_bms_telem.soc = NAN;
+    s_bms_telem.remaining_ah = NAN;
+    s_bms_telem.full_ah = NAN;
+    s_bms_telem.temp1 = s_bms_telem.temp2 = s_bms_telem.temp_mos = NAN;
+    s_bms_telem.soh = NAN;
+    load_bindings_locked();
+    pthread_mutex_unlock(&s_lock);
+
+    s_running = true;
+    if (pthread_create(&s_tid, NULL, central_thread, NULL) == 0) {
+        s_started = true;
+    }
+}
+
+void rpi_ble_central_stop(void)
+{
+    if (!s_running) return;
+    s_running = false;
+    if (s_started) {
+        pthread_join(s_tid, NULL);
+        s_started = false;
+    }
+}
+
+/* ---------------- Public API: JK-BMS (bms_battery_*) ---------------- */
+
+void bms_battery_init(void) { }
+
+void bms_battery_scan_start(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask |= SCAN_BMS;
+    s_scan_deadline_ms = rpi_tick_ms() + 12000U;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void bms_battery_scan_stop(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask &= ~SCAN_BMS;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void bms_battery_set_scan_cb(bms_scan_cb_t cb)
+{
+    pthread_mutex_lock(&s_lock);
+    s_bms_scan_cb = cb;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void bms_battery_select(const uint8_t addr[6], uint8_t addr_type)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask &= ~SCAN_BMS;
+    memcpy(s_bms.addr, addr, 6);
+    s_bms.addr_type = addr_type;
+    s_bms.bound = true;
+    s_bms.connected = false;
+    s_bms.subscribed = false;
+    s_bms.rx_chr_path[0] = '\0';
+    s_bms.tx_chr_path[0] = '\0';
+    s_bms.last_try_ms = 0;
+    addr_to_mac(addr, s_bms.mac_str);
+    mac_to_dev_path(s_bms.mac_str, s_bms.dev_path);
+    save_bindings_locked();
+    pthread_mutex_unlock(&s_lock);
+    fprintf(stderr, "rpi_ble_central: bound JK-BMS %s\n", s_bms.mac_str);
+}
+
+void bms_battery_forget(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_bms.bound = false;
+    s_bms.need_disconnect = true;
+    s_bms.connected = false;
+    s_bms.subscribed = false;
+    s_bms_telem.has_data = false;
+    s_bms_telem.connected = false;
+    save_bindings_locked();
+    pthread_mutex_unlock(&s_lock);
+}
+
+bool bms_battery_is_bound(void)
+{
+    pthread_mutex_lock(&s_lock);
+    bool b = s_bms.bound;
+    pthread_mutex_unlock(&s_lock);
+    return b;
+}
+
+void bms_battery_get(bms_telem_t *out)
+{
+    if (!out) return;
+    uint32_t now = rpi_tick_ms();
+    pthread_mutex_lock(&s_lock);
+    *out = s_bms_telem;
+    out->bound = s_bms.bound;
+    out->subscribed = s_bms.subscribed;
+    out->scanning = (s_scan_mask & SCAN_BMS) != 0;
+    out->age_ms = s_bms_telem.has_data ? (now - s_bms.last_rx_ms) : UINT32_MAX;
+    out->fresh = s_bms_telem.has_data && (out->age_ms < 10000U);
+    out->connected = s_bms.connected && s_bms_telem.has_data;
+    pthread_mutex_unlock(&s_lock);
+}
+
+/* ---------------- Public API: VESC BLE (ble_vesc_* / vesc_ble_link_*) ---------------- */
+
+void ble_vesc_set_scan_cb(ble_vesc_scan_cb_t cb)
+{
+    pthread_mutex_lock(&s_lock);
+    s_vesc_scan_cb = cb;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void ble_vesc_scan_start(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask |= SCAN_VESC;
+    s_scan_deadline_ms = rpi_tick_ms() + 12000U;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void ble_vesc_scan_stop(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask &= ~SCAN_VESC;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void vesc_ble_link_select(const uint8_t addr[6], uint8_t addr_type)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask &= ~SCAN_VESC;
+    memcpy(s_vesc.addr, addr, 6);
+    s_vesc.addr_type = addr_type;
+    s_vesc.bound = true;
+    s_vesc.connected = false;
+    s_vesc.subscribed = false;
+    s_vesc.rx_chr_path[0] = '\0';
+    s_vesc.tx_chr_path[0] = '\0';
+    s_vesc.last_try_ms = 0;
+    addr_to_mac(addr, s_vesc.mac_str);
+    mac_to_dev_path(s_vesc.mac_str, s_vesc.dev_path);
+    save_bindings_locked();
+    pthread_mutex_unlock(&s_lock);
+    fprintf(stderr, "rpi_ble_central: bound VESC BLE %s\n", s_vesc.mac_str);
+}
+
+void vesc_ble_link_forget(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_vesc.bound = false;
+    s_vesc.need_disconnect = true;
+    s_vesc.connected = false;
+    s_vesc.subscribed = false;
+    save_bindings_locked();
+    pthread_mutex_unlock(&s_lock);
+}
+
+void vesc_ble_link_get_telem(vesc_ble_telem_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&s_lock);
+    out->bound = s_vesc.bound;
+    out->connected = s_vesc.connected;
+    out->ready = s_vesc.connected && s_vesc.subscribed;
+    out->scanning = (s_scan_mask & SCAN_VESC) != 0;
+    out->mtu = out->connected ? 247 : 0;
+    out->reconnects = s_vesc.reconnects;
+    out->requests = s_vesc.requests;
+    out->replies = s_vesc.replies;
+    out->peer = (s_vesc.replies > 0) ? VESC_BLE_PEER_CONTROLLER : VESC_BLE_PEER_UNKNOWN;
+    out->peer_id = settings_wrapper_get_target_vesc_id();
+    out->wrapping = (settings_wrapper_get_vesc_ble_route() == 2);
+    pthread_mutex_unlock(&s_lock);
+}
+
+/* ---------------- Public API: PAS Cadence & Wheel Speed discovery ---------------- */
+
+void ble_cadence_client_init(void) { }
+void ble_cadence_on_ble_sync(uint8_t t) { (void)t; }
+void ble_cadence_set_scan_cb(ble_cadence_scan_cb_t cb)
+{
+    pthread_mutex_lock(&s_lock);
+    s_pas_scan_cb = cb;
+    pthread_mutex_unlock(&s_lock);
+}
+void ble_cadence_scan_start(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask |= SCAN_PAS;
+    s_scan_deadline_ms = rpi_tick_ms() + 12000U;
+    pthread_mutex_unlock(&s_lock);
+}
+void ble_cadence_scan_stop(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask &= ~SCAN_PAS;
+    pthread_mutex_unlock(&s_lock);
+}
+void ble_cadence_bind(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
+void ble_cadence_forget(void) { }
+bool ble_cadence_is_bound(void) { return false; }
+void ble_cadence_get(ble_cadence_state_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&s_lock);
+    out->scanning = (s_scan_mask & SCAN_PAS) != 0;
+    pthread_mutex_unlock(&s_lock);
+    out->battery = 0xFF;
+}
+
+void ble_speed_client_init(void) { }
+void ble_speed_on_ble_sync(uint8_t t) { (void)t; }
+void ble_speed_set_scan_cb(ble_speed_scan_cb_t cb)
+{
+    pthread_mutex_lock(&s_lock);
+    s_spd_scan_cb = cb;
+    pthread_mutex_unlock(&s_lock);
+}
+void ble_speed_scan_start(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask |= SCAN_SPD;
+    s_scan_deadline_ms = rpi_tick_ms() + 12000U;
+    pthread_mutex_unlock(&s_lock);
+}
+void ble_speed_scan_stop(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_scan_mask &= ~SCAN_SPD;
+    pthread_mutex_unlock(&s_lock);
+}
+void ble_speed_bind(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
+void ble_speed_forget(void) { }
+bool ble_speed_is_bound(void) { return false; }
+void ble_speed_get(ble_speed_state_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&s_lock);
+    out->scanning = (s_scan_mask & SCAN_SPD) != 0;
+    pthread_mutex_unlock(&s_lock);
+    out->battery = 0xFF;
+}

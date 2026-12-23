@@ -163,64 +163,7 @@ void speed_sensor_get_telem(speed_telem_t *out)
     out->battery          = -1;
 }
 
-/* ------------------------------------------------- BLE sensor scans (no fake devices) */
-static ble_cadence_scan_cb_t s_cad_cb;
-static ble_speed_scan_cb_t   s_spd_cb;
-static bms_scan_cb_t         s_bms_cb;
-static bool                  s_bms_bound = false, s_bms_scanning = false;
-
-void ble_cadence_client_init(void) { }
-void ble_cadence_on_ble_sync(uint8_t t) { (void)t; }
-void ble_cadence_scan_start(void) { s_pas_scanning = false; }
-void ble_cadence_scan_stop(void) { s_pas_scanning = false; }
-void ble_cadence_set_scan_cb(ble_cadence_scan_cb_t cb) { s_cad_cb = cb; }
-void ble_cadence_bind(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
-void ble_cadence_forget(void) { s_pas_bound = false; }
-bool ble_cadence_is_bound(void) { return s_pas_bound; }
-
-void ble_cadence_get(ble_cadence_state_t *out)
-{
-    if (!out) return;
-    memset(out, 0, sizeof *out);
-    out->bound    = s_pas_bound;
-    out->scanning = s_pas_scanning;
-    out->battery  = -1;
-}
-
-void ble_speed_client_init(void) { }
-void ble_speed_on_ble_sync(uint8_t t) { (void)t; }
-void ble_speed_scan_start(void) { s_spd_scanning = false; }
-void ble_speed_scan_stop(void) { s_spd_scanning = false; }
-void ble_speed_set_scan_cb(ble_speed_scan_cb_t cb) { s_spd_cb = cb; }
-void ble_speed_bind(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
-void ble_speed_forget(void) { s_spd_bound = false; }
-bool ble_speed_is_bound(void) { return s_spd_bound; }
-
-void ble_speed_get(ble_speed_state_t *out)
-{
-    if (!out) return;
-    memset(out, 0, sizeof *out);
-    out->bound    = s_spd_bound;
-    out->scanning = s_spd_scanning;
-}
-
-/* ------------------------------------------------------- JK-BMS (real: disconnected until paired) */
-
-void bms_battery_init(void) { }
-void bms_battery_scan_start(void) { s_bms_scanning = false; }
-void bms_battery_scan_stop(void) { s_bms_scanning = false; }
-void bms_battery_set_scan_cb(bms_scan_cb_t cb) { s_bms_cb = cb; }
-void bms_battery_select(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
-void bms_battery_forget(void) { s_bms_bound = false; }
-bool bms_battery_is_bound(void) { return s_bms_bound; }
-
-void bms_battery_get(bms_telem_t *out)
-{
-    if (!out) return;
-    memset(out, 0, sizeof *out);
-    out->bound    = s_bms_bound;
-    out->scanning = s_bms_scanning;
-}
+/* BLE Central clients (JK-BMS, VESC BLE, PAS, Speed) live in rpi_ble_central.c */
 
 /* ------------------------------------------------------ VESC live telemetry (real) */
 
@@ -595,18 +538,7 @@ size_t strlcat(char *dst, const char *src, size_t sz)
 
 void files_screen_show(void);
 
-/* ------------------------------------------------------- VESC link (real: disconnected) */
-static ble_vesc_scan_cb_t s_vesc_scan_cb;
-void ble_vesc_set_scan_cb(ble_vesc_scan_cb_t cb) { s_vesc_scan_cb = cb; }
-void ble_vesc_scan_start(void) { }
-void ble_vesc_scan_stop(void) { }
-void vesc_ble_link_select(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
-void vesc_ble_link_forget(void) { }
-
-void vesc_ble_link_get_telem(vesc_ble_telem_t *out)
-{
-    if (out) memset(out, 0, sizeof *out);
-}
+/* VESC BLE link (ble_vesc_* / vesc_ble_link_*) lives in rpi_ble_central.c */
 
 /* ------------------------------------------------------ CAN scan (no fake devices) */
 static can_scan_status_t s_sim_scan;

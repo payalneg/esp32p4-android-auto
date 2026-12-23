@@ -2,6 +2,7 @@
 #include "rpi_vesc.h"
 #include "rpi_tick.h"
 #include "custom.h"
+#include "bms_battery.h"
 #include "dashboard_theme.h"
 #include "settings_wrapper.h"
 #include "vesc_can/buffer.h"
@@ -134,6 +135,16 @@ static void send_vesc_packet(int fd, const uint8_t *payload, uint16_t len)
     frame[pos++] = 3;
     ssize_t wr = write(fd, frame, pos);
     (void)wr;
+}
+
+static void parse_comm_get_values(const uint8_t *data, int len);
+
+void rpi_vesc_feed_packet(const uint8_t *payload, int len)
+{
+    if (!payload || len <= 0) return;
+    if (payload[0] == COMM_GET_VALUES) {
+        parse_comm_get_values(payload, len);
+    }
 }
 
 static void parse_comm_get_values(const uint8_t *data, int len)
@@ -585,6 +596,19 @@ static void ui_update_timer_cb(lv_timer_t *t)
     update_cruise_control_status(false);
 
     if (!connected) {
+        /* When Battery Calculation == BMS (2), show live JK-BMS SOC/Ah/Voltage even with ESC offline */
+        if ((int)settings_wrapper_get_battery_calc_mode() == 2) {
+            bms_telem_t bms;
+            bms_battery_get(&bms);
+            if (bms.fresh) {
+                update_battery_proc(bms.soc);
+                update_amp_hours(bms.remaining_ah);
+                update_battery_voltage(bms.voltage);
+            } else {
+                update_battery_proc(NAN);
+                update_range(NAN);
+            }
+        }
         return;
     }
 
