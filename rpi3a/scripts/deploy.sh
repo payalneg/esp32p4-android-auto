@@ -25,7 +25,7 @@ if [ ! -f "$BIN" ]; then
     bash "$SCRIPT_DIR/build.sh"
 fi
 
-# Resolve FT5406 touchscreen overlay
+# Resolve FT5406 touchscreen & backlight overlays
 DTBO=""
 for cand in \
     "$HOME/buildroot/output/build/linux-custom/arch/arm/boot/dts/overlays/rpi-ft5406.dtbo" \
@@ -35,6 +35,11 @@ for cand in \
         break
     fi
 done
+
+BL_DTBO=""
+if [ -f "$HOME/buildroot/output/build/linux-custom/arch/arm/boot/dts/overlays/rpi-backlight.dtbo" ]; then
+    BL_DTBO="$HOME/buildroot/output/build/linux-custom/arch/arm/boot/dts/overlays/rpi-backlight.dtbo"
+fi
 
 pi() {
     ssh -i "$PI_KEY" \
@@ -71,9 +76,12 @@ if [ -d "$BR_TARGET_LIB" ]; then
     fi
 fi
 
-# Install touchscreen overlay to /lib/firmware/overlays/rpi-ft5406.dtbo
+# Install touchscreen & backlight overlays to /lib/firmware/overlays/
 if [ -n "$DTBO" ]; then
     pi 'mkdir -p /lib/firmware/overlays && cat > /lib/firmware/overlays/rpi-ft5406.dtbo' < "$DTBO"
+fi
+if [ -n "$BL_DTBO" ]; then
+    pi 'mkdir -p /lib/firmware/overlays && cat > /lib/firmware/overlays/rpi-backlight.dtbo' < "$BL_DTBO"
 fi
 
 # Install auto-start init scripts

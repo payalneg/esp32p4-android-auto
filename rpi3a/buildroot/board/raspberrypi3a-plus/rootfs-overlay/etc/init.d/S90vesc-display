@@ -14,6 +14,8 @@ PIDFILE=/var/run/${NAME}.pid
 LOGFILE=/var/log/${NAME}.log
 DTBO=/lib/firmware/overlays/rpi-ft5406.dtbo
 OVERLAY_DIR=/sys/kernel/config/device-tree/overlays/pi-touch
+BL_DTBO=/lib/firmware/overlays/rpi-backlight.dtbo
+BL_OVERLAY_DIR=/sys/kernel/config/device-tree/overlays/pi-backlight
 
 setup_touch() {
     # Load touchscreen driver module
@@ -30,6 +32,17 @@ setup_touch() {
             if [ ! -d "${OVERLAY_DIR}" ]; then
                 mkdir -p "${OVERLAY_DIR}"
                 cat "${DTBO}" > "${OVERLAY_DIR}/dtbo" || true
+            fi
+        fi
+    fi
+
+    # Load DSI backlight driver & overlay so /sys/class/backlight/rpi_backlight is available
+    modprobe rpi_backlight 2>/dev/null || true
+    if [ ! -d /sys/class/backlight/rpi_backlight ]; then
+        if [ -f "${BL_DTBO}" ] && [ -d /sys/kernel/config/device-tree/overlays ]; then
+            if [ ! -d "${BL_OVERLAY_DIR}" ]; then
+                mkdir -p "${BL_OVERLAY_DIR}"
+                cat "${BL_DTBO}" > "${BL_OVERLAY_DIR}/dtbo" || true
             fi
         fi
     fi

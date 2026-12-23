@@ -27,7 +27,7 @@ done
 # Ensure persistent app storage directory exists
 mkdir -p "${TARGET_DIR}/vescfs"
 
-# Install touchscreen overlay (rpi-ft5406.dtbo) for configfs auto-load at boot.
+# Install touchscreen & backlight overlays for configfs auto-load at boot.
 mkdir -p "${TARGET_DIR}/lib/firmware/overlays"
 KERNEL_DTBO="${BUILD_DIR}/linux-custom/arch/arm/boot/dts/overlays/rpi-ft5406.dtbo"
 if [ -f "${KERNEL_DTBO}" ]; then
@@ -36,6 +36,10 @@ elif [ -x "${DTC}" ] && [ -f "${BOARD_DIR}/rpi-ft5406-overlay.dts" ]; then
     "${DTC}" -q -@ -I dts -O dtb \
         -o "${TARGET_DIR}/lib/firmware/overlays/rpi-ft5406.dtbo" \
         "${BOARD_DIR}/rpi-ft5406-overlay.dts"
+fi
+BL_DTBO="${BUILD_DIR}/linux-custom/arch/arm/boot/dts/overlays/rpi-backlight.dtbo"
+if [ -f "${BL_DTBO}" ]; then
+    install -m 0644 "${BL_DTBO}" "${TARGET_DIR}/lib/firmware/overlays/rpi-backlight.dtbo"
 fi
 
 # Install vesc-display binary if available (prebuilt or via VESC_DISPLAY_BIN).

@@ -13,9 +13,27 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define SETTINGS_DIR  "/vescfs"
-#define SETTINGS_PATH "/vescfs/settings.conf"
-#define SETTINGS_TMP  "/vescfs/settings.conf.tmp"
+#define SETTINGS_DIR   "/vescfs"
+#define SETTINGS_PATH  "/vescfs/settings.conf"
+#define SETTINGS_TMP   "/vescfs/settings.conf.tmp"
+#define BACKLIGHT_PATH "/sys/class/backlight/rpi_backlight/brightness"
+
+static int s_last_backlight_pct = -1;
+
+static void apply_backlight(uint8_t pct)
+{
+    if ((int)pct == s_last_backlight_pct) return;
+    if (pct > 100) pct = 100;
+    /* Keep minimum usable luminance (15/255) so user cannot accidentally black out the screen. */
+    int raw = 15 + ((int)pct * 240) / 100;
+    if (raw > 255) raw = 255;
+
+    FILE *f = fopen(BACKLIGHT_PATH, "w");
+    if (!f) return;
+    fprintf(f, "%d\n", raw);
+    fclose(f);
+    s_last_backlight_pct = (int)pct;
+}
 
 typedef struct {
     uint8_t  target_vesc_id;
@@ -138,8 +156,9 @@ void rpi_settings_load(void)
 
     capture_snap(&s_last_saved);
     s_have_snap = true;
-    fprintf(stderr, "rpi_settings: loaded %d keys from %s (theme=%u)\n",
-            loaded, SETTINGS_PATH, s_last_saved.dashboard_theme);
+    apply_backlight(s_last_saved.brightness);
+    fprintf(stderr, "rpi_settings: loaded %d keys from %s (theme=%u, brightness=%u%%)\n",
+            loaded, SETTINGS_PATH, s_last_saved.dashboard_theme, s_last_saved.brightness);
 }
 
 void rpi_settings_save_now(void)
@@ -198,6 +217,12 @@ void rpi_settings_save_now(void)
     fprintf(stderr, "rpi_settings: saved %s (theme=%u)\n", SETTINGS_PATH, cur.dashboard_theme);
 }
 
+static void backlight_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    apply_backlight(settings_wrapper_get_brightness());
+}
+
 static void autosave_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -206,5 +231,7 @@ static void autosave_timer_cb(lv_timer_t *t)
 
 void rpi_settings_start_autosave(void)
 {
+    apply_backlight(settings_wrapper_get_brightness());
+    lv_timer_create(backlight_timer_cb, 50, NULL);
     lv_timer_create(autosave_timer_cb, 1000, NULL);
 }
