@@ -4,8 +4,9 @@
 #include <stdio.h>
 
 #include "aa_reconnect.h"
-#include "bsp/esp-bsp.h"
-#include "esp_log.h"
+#include "pal_err.h"
+#include "pal_log.h"
+#include "pal_ui.h"
 #include "lvgl.h"
 
 static const char *TAG = "idle_screen";
@@ -33,18 +34,18 @@ static void apply_cached(void)
 static void connect_btn_cb(lv_event_t *e)
 {
     (void)e;
-    ESP_LOGI(TAG, "Connect button tapped — restarting the AA link");
+    PAL_LOGI(TAG, "Connect button tapped — restarting the AA link");
     aa_reconnect_manual();
 }
 
 esp_err_t idle_screen_init(void)
 {
     if (s_initialized) {
-        return ESP_OK;
+        return PAL_OK;
     }
-    if (bsp_display_lock(1000) != ESP_OK) {
-        ESP_LOGE(TAG, "lvgl lock timeout");
-        return ESP_FAIL;
+    if (!pal_ui_lock(1000)) {
+        PAL_LOGE(TAG, "lvgl lock timeout");
+        return PAL_FAIL;
     }
 
     s_root = lv_obj_create(lv_scr_act());
@@ -85,7 +86,7 @@ esp_err_t idle_screen_init(void)
     lv_obj_set_style_text_color(btn_lbl, lv_color_white(), 0);
     lv_obj_center(btn_lbl);
 
-    bsp_display_unlock();
+    pal_ui_unlock();
     s_initialized = true;
     return ESP_OK;
 }
@@ -98,10 +99,10 @@ void idle_screen_show(const char *line1, const char *line2)
     if (!s_initialized) {
         return;
     }
-    if (bsp_display_lock(200) == ESP_OK) {
+    if (pal_ui_lock(200)) {
         apply_cached();
         lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
-        bsp_display_unlock();
+        pal_ui_unlock();
     }
 }
 
@@ -120,9 +121,9 @@ void idle_screen_set_state(idle_screen_state_t state, const char *detail)
     if (!s_initialized) {
         return;
     }
-    if (bsp_display_lock(200) == ESP_OK) {
+    if (pal_ui_lock(200)) {
         apply_cached();
-        bsp_display_unlock();
+        pal_ui_unlock();
     }
 }
 
@@ -132,9 +133,9 @@ void idle_screen_set_info(const char *info)
     if (!s_initialized) {
         return;
     }
-    if (bsp_display_lock(200) == ESP_OK) {
+    if (pal_ui_lock(200)) {
         lv_label_set_text(s_info, s_info_txt);
-        bsp_display_unlock();
+        pal_ui_unlock();
     }
 }
 
@@ -143,14 +144,14 @@ void idle_screen_refresh(void)
     if (!s_initialized) {
         return;
     }
-    if (bsp_display_lock(200) == ESP_OK) {
+    if (pal_ui_lock(200)) {
         apply_cached();
         lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
         /* The video sink wrote the last AA frame straight to the panel
          * framebuffer; LVGL only redraws dirty regions, so without this
          * the user would see a frozen frame instead of the idle text. */
         lv_obj_invalidate(lv_scr_act());
-        bsp_display_unlock();
+        pal_ui_unlock();
     }
 }
 
@@ -159,9 +160,9 @@ void idle_screen_hide(void)
     if (!s_initialized) {
         return;
     }
-    if (bsp_display_lock(200) == ESP_OK) {
+    if (pal_ui_lock(200)) {
         lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
-        bsp_display_unlock();
+        pal_ui_unlock();
     }
 }
 
@@ -170,12 +171,12 @@ void idle_screen_set_connect_visible(bool visible)
     if (!s_initialized) {
         return;
     }
-    if (bsp_display_lock(200) == ESP_OK) {
+    if (pal_ui_lock(200)) {
         if (visible) {
             lv_obj_clear_flag(s_connect_btn, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(s_connect_btn, LV_OBJ_FLAG_HIDDEN);
         }
-        bsp_display_unlock();
+        pal_ui_unlock();
     }
 }

@@ -22,8 +22,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "bsp/esp-bsp.h"
-#include "esp_log.h"
+#include "pal_err.h"
+#include "pal_log.h"
+#include "pal_ui.h"
 #include "lvgl.h"
 
 #include "notif_bridge.h"
@@ -224,10 +225,10 @@ static void poll_cb(lv_timer_t *t)
 
 esp_err_t notif_toast_init(void)
 {
-    if (s_initialized) return ESP_OK;
-    if (bsp_display_lock(1000) != ESP_OK) {
-        ESP_LOGE(TAG, "lvgl lock timeout");
-        return ESP_FAIL;
+    if (s_initialized) return PAL_OK;
+    if (!pal_ui_lock(1000)) {
+        PAL_LOGE(TAG, "lvgl lock timeout");
+        return PAL_FAIL;
     }
 
     s_card = lv_obj_create(lv_layer_top());
@@ -317,8 +318,8 @@ esp_err_t notif_toast_init(void)
 
     s_poll = lv_timer_create(poll_cb, POLL_PERIOD_MS, NULL);
 
-    bsp_display_unlock();
+    pal_ui_unlock();
     s_initialized = true;
-    ESP_LOGI(TAG, "toast overlay ready");
-    return ESP_OK;
+    PAL_LOGI(TAG, "toast overlay ready");
+    return PAL_OK;
 }

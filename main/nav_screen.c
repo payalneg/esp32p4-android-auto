@@ -11,12 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "bsp/esp-bsp.h"
-#include "esp_cache.h"
-#include "esp_private/esp_cache_private.h"
-#include "esp_heap_caps.h"
-#include "esp_log.h"
-#include "esp_timer.h"
+#include "pal_err.h"
+#include "pal_log.h"
+#include "pal_mem.h"
+#include "pal_time.h"
+#include "pal_ui.h"
 
 #include "dev_settings.h"
 #include "fonts/aabridge_fonts.h"
@@ -172,12 +171,12 @@ void nav_screen_set_map_coverage(int have, int wanted)
 void nav_screen_set_activity(const char *text)
 {
     atomic_store(&s_activity, text);
-    atomic_store(&s_activity_until_us, esp_timer_get_time() + 1200000);
+    atomic_store(&s_activity_until_us, pal_time_us() + 1200000);
 }
 
 void nav_screen_position_received(void)
 {
-    atomic_store(&s_last_position_us, esp_timer_get_time());
+    atomic_store(&s_last_position_us, pal_time_us());
 }
 
 /* The same two readouts Android Auto gets painted over its video, in the same
@@ -761,7 +760,7 @@ static void show_committed_frame(void)
     lv_img_set_src(s_img, &s_dsc);
     lv_obj_invalidate(s_img);
     atomic_store(&s_frames, atomic_load(&s_frames) + 1);
-    atomic_store(&s_last_frame_us, esp_timer_get_time());
+    atomic_store(&s_last_frame_us, pal_time_us());
 }
 
 /* Names the compositor placed on the last frame. The map rotates; these do
@@ -967,11 +966,11 @@ static void tick_cb(lv_timer_t *t)
         set_status("No phone");
     } else if (!atomic_load(&s_streaming)) {
         set_status("Waiting for app");
-    } else if (esp_timer_get_time() < atomic_load(&s_activity_until_us)) {
+    } else if (pal_time_us() < atomic_load(&s_activity_until_us)) {
         set_status(atomic_load(&s_activity));
     } else if (!have_frame) {
         set_status("Loading map...");
-    } else if (esp_timer_get_time() - atomic_load(&s_last_position_us) > 1500000) {
+    } else if (pal_time_us() - atomic_load(&s_last_position_us) > 1500000) {
         set_status("Waiting for GPS");
     } else if (atomic_load(&s_map_missing)) {
         set_status("Loading map...");
@@ -980,9 +979,9 @@ static void tick_cb(lv_timer_t *t)
     }
 }
 
-esp_err_t nav_screen_init(void)
+pal_err_t nav_screen_init(void)
 {
-    if (s_screen) return ESP_OK;
+    if (s_screen) return PAL_OK;
 
     /* Before the buffers, because it decides how big they are. LVGL is up by
      * now — display_init runs first — and this needs no lock: it reads the
@@ -994,27 +993,23 @@ esp_err_t nav_screen_init(void)
         s_scr_h = (int)ver;
     }
 
-    size_t line = 64;
-    if (esp_cache_get_alignment(MALLOC_CAP_SPIRAM, &line) != ESP_OK || line == 0) {
-        line = 64;
-    }
+    size_t line = pal_cache_line_size();
     s_fb_bytes = ((size_t)s_scr_w * s_scr_h * 2 + line - 1) & ~(line - 1);
     for (int i = 0; i < 2; i++) {
         /* The JPEG decoder and the PPA both write here over DMA. */
-        s_fb[i] = heap_caps_aligned_calloc(line, 1, s_fb_bytes,
-                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+        s_fb[i] = pal_aligned_calloc_dma(line, 1, s_fb_bytes);
         if (!s_fb[i]) {
-            ESP_LOGE(TAG, "no PSRAM for a %u-byte framebuffer", (unsigned)s_fb_bytes);
+            PAL_LOGE(TAG, "no PSRAM for a %u-byte framebuffer", (unsigned)s_fb_bytes);
             for (int j = 0; j < 2; j++) {
-                if (s_fb[j]) { heap_caps_free(s_fb[j]); s_fb[j] = NULL; }
+                if (s_fb[j]) { pal_free(s_fb[j]); s_fb[j] = NULL; }
             }
-            return ESP_ERR_NO_MEM;
+            return PAL_ERR_NO_MEM;
         }
     }
 
-    if (bsp_display_lock(1000) != ESP_OK) {
-        ESP_LOGE(TAG, "lvgl lock timeout");
-        return ESP_FAIL;
+    if (!pal_ui_lock(1000)) {
+        PAL_LOGE(TAG, "lvgl lock timeout");
+        return PAL_FAIL;
     }
 
     s_screen = lv_obj_create(NULL);
@@ -1351,10 +1346,10 @@ esp_err_t nav_screen_init(void)
 
     s_tick = lv_timer_create(tick_cb, TICK_PERIOD_MS, NULL);
 
-    bsp_display_unlock();
-    ESP_LOGI(TAG, "navigator screen ready (%dx%d, 2 x %u-byte framebuffers)",
+    pal_ui_unlock();
+    PAL_LOGI(TAG, "navigator screen ready (%dx%d, 2 x %u-byte framebuffers)",
              s_scr_w, s_scr_h, (unsigned)s_fb_bytes);
-    return ESP_OK;
+    return PAL_OK;
 }
 
 lv_obj_t *nav_screen_get(void) { return s_screen; }

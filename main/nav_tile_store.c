@@ -5,20 +5,19 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include "bsp/esp-bsp.h"          /* BSP_SD_MOUNT_POINT, bsp_sdcard_mount */
-#include "esp_heap_caps.h"
-#include "esp_log.h"
-#include "esp_timer.h"
+#include "pal_log.h"
+#include "pal_mem.h"
+#include "pal_time.h"
+#include "pal_ui.h"
 
 #include "nav_tiles.h"            /* NAV_TILE_FMT_* */
 
 static const char *TAG = "nav_tile_store";
 
-#define ROOT  BSP_SD_MOUNT_POINT "/navtiles"
-/* The mapgen README and the earlier Kraków preview put vector tiles here.
- * Accepted as a fallback so an existing `/sdcard/vtiles` package does not
- * have to be renamed; newly packed tiles go to ROOT. */
-#define VEC_ROOT BSP_SD_MOUNT_POINT "/vtiles"
+static void nav_root_path(char *buf, size_t cap, const char *sub)
+{
+    snprintf(buf, cap, "%s/%s", pal_storage_root(), sub);
+}
 
 /* How often to look for a card while there is none.
  *
@@ -85,7 +84,7 @@ static void note_failure(void)
     if (++s_fails < FAILS_BEFORE_REMOUNT) return;
     /* Treat it as no card at all: the next ready() remounts, and until then
      * the map behaves exactly as it does without one. */
-    ESP_LOGW(TAG, "%d failures in a row — dropping the card until it mounts again",
+    PAL_LOGW(TAG, "%d failures in a row — dropping the card until it mounts again",
              s_fails);
     s_ready = false;
     s_fails = 0;
@@ -95,7 +94,7 @@ static void note_failure(void)
     s_retry_us = MOUNT_RETRY_MIN_US;
     s_stats.ready = false;
     s_stats.vector = false;
-    s_next_try_us = esp_timer_get_time() + s_retry_us;
+    s_next_try_us = pal_time_us() + s_retry_us;
     memset(s_miss, 0, sizeof s_miss);
 }
 
@@ -104,17 +103,16 @@ static void note_success(void) { s_fails = 0; }
 bool nav_tile_store_ready(void)
 {
     if (s_ready) return true;
-    const int64_t now = esp_timer_get_time();
+    const int64_t now = pal_time_us();
     if (now < s_next_try_us) return false;
     s_next_try_us = now + s_retry_us;
     if (s_retry_us < MOUNT_RETRY_MAX_US) s_retry_us *= 2;
 
-    const esp_err_t e = bsp_sdcard_mount();
-    /* Already mounted is the normal case: the file browser, the web server
-     * and the splash all mount the same card. */
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return false;
-    if (mkdir(ROOT, 0777) != 0 && errno != EEXIST) {
-        ESP_LOGW(TAG, "cannot use %s: %s", ROOT, strerror(errno));
+    if (pal_storage_mount() != PAL_OK) return false;
+    char root[64];
+    nav_root_path(root, sizeof root, "navtiles");
+    if (mkdir(root, 0777) != 0 && errno != EEXIST) {
+        PAL_LOGW(TAG, "cannot use %s: %s", root, strerror(errno));
         return false;
     }
     s_retry_us = MOUNT_RETRY_MIN_US;
@@ -123,7 +121,7 @@ bool nav_tile_store_ready(void)
     s_vec_checked = false;
     s_vec_ready = false;
     s_stats.ready = true;
-    ESP_LOGI(TAG, "tile cache on the card at %s", ROOT);
+    PAL_LOGI(TAG, "tile cache on the card at %s", root);
     return true;
 }
 
@@ -137,10 +135,13 @@ static void vector_probe(void)
     s_vec_ready = false;
     if (!s_ready) return;
 
-    FILE *f = fopen(ROOT "/vector.idx", "rb");
+    char idx[96];
+    nav_root_path(idx, sizeof idx, "navtiles/vector.idx");
+    FILE *f = fopen(idx, "rb");
     if (!f) {
         /* The earlier mapgen layout keeps it under /sdcard/vtiles. */
-        f = fopen(VEC_ROOT "/vector.idx", "rb");
+        nav_root_path(idx, sizeof idx, "vtiles/vector.idx");
+        f = fopen(idx, "rb");
     }
     if (!f) return;
     uint8_t h[32];
@@ -148,19 +149,19 @@ static void vector_probe(void)
     fclose(f);
     if (n < 32 || h[0] != 'N' || h[1] != 'V' || h[2] != 'T' || h[3] != 'I' ||
         h[4] != 1) {
-        ESP_LOGW(TAG, "vector.idx is not a version-1 index");
+        PAL_LOGW(TAG, "vector.idx is not a version-1 index");
         return;
     }
     const uint8_t zmin = h[5], zmax = h[6];
     if (zmin > zmax || zmin == 0 || zmax > 22) {
-        ESP_LOGW(TAG, "vector.idx zooms %u..%u are not sane", zmin, zmax);
+        PAL_LOGW(TAG, "vector.idx zooms %u..%u are not sane", zmin, zmax);
         return;
     }
     s_vec_ready = true;
     s_vec_zmin = zmin;
     s_vec_zmax = zmax;
     s_stats.vector = true;
-    ESP_LOGI(TAG, "vector package on the card, z%u..z%u", zmin, zmax);
+    PAL_LOGI(TAG, "vector package on the card, z%u..z%u", zmin, zmax);
 }
 
 bool nav_tile_store_vector_ready(void)
@@ -190,25 +191,26 @@ void nav_tile_store_vector_zooms(uint8_t *zmin, uint8_t *zmax)
 static void tile_path(char *buf, size_t n, uint8_t z, uint32_t x, uint32_t y,
                       const char *ext)
 {
-    snprintf(buf, n, ROOT "/%u/%lu/%lu.%s", (unsigned)z, (unsigned long)x,
-             (unsigned long)y, ext);
+    snprintf(buf, n, "%s/navtiles/%u/%lu/%lu.%s", pal_storage_root(),
+             (unsigned)z, (unsigned long)x, (unsigned long)y, ext);
 }
 
 static void tile_path_vec_fallback(char *buf, size_t n, uint8_t z, uint32_t x,
                                    uint32_t y)
 {
-    snprintf(buf, n, VEC_ROOT "/%u/%lu/%lu.vtile", (unsigned)z,
-             (unsigned long)x, (unsigned long)y);
+    snprintf(buf, n, "%s/vtiles/%u/%lu/%lu.vtile", pal_storage_root(),
+             (unsigned)z, (unsigned long)x, (unsigned long)y);
 }
 
 /* Make ROOT/z and ROOT/z/x. Only called after a write failed for want of
  * them, so the common case is two syscalls lighter. */
 static bool make_dirs(uint8_t z, uint32_t x)
 {
-    char dir[64];
-    snprintf(dir, sizeof dir, ROOT "/%u", (unsigned)z);
+    char dir[80];
+    snprintf(dir, sizeof dir, "%s/navtiles/%u", pal_storage_root(), (unsigned)z);
     if (mkdir(dir, 0777) != 0 && errno != EEXIST) return false;
-    snprintf(dir, sizeof dir, ROOT "/%u/%lu", (unsigned)z, (unsigned long)x);
+    snprintf(dir, sizeof dir, "%s/navtiles/%u/%lu", pal_storage_root(), (unsigned)z,
+             (unsigned long)x);
     if (mkdir(dir, 0777) != 0 && errno != EEXIST) return false;
     return true;
 }
@@ -236,19 +238,19 @@ bool nav_tile_store_save(uint8_t z, uint32_t x, uint32_t y, uint8_t fmt,
     tile_path(path, sizeof path, z, x, y, "png");
     /* Write beside the real name and rename: a card pulled out mid-write
      * then leaves no half tile for the next ride to decode. */
-    snprintf(tmp, sizeof tmp, ROOT "/%u/%lu/%lu.tmp", (unsigned)z,
-             (unsigned long)x, (unsigned long)y);
+    snprintf(tmp, sizeof tmp, "%s/navtiles/%u/%lu/%lu.tmp", pal_storage_root(),
+             (unsigned)z, (unsigned long)x, (unsigned long)y);
 
     bool ok = write_file(tmp, data, len);
     if (!ok && errno != ENOSPC && make_dirs(z, x)) ok = write_file(tmp, data, len);
     if (!ok) {
         remove(tmp);
         if (errno == ENOSPC) {
-            ESP_LOGW(TAG, "card full — keeping what is on it, storing no more");
+            PAL_LOGW(TAG, "card full — keeping what is on it, storing no more");
             s_full = true;
             return false;
         }
-        ESP_LOGD(TAG, "save %s: %s", path, strerror(errno));
+        PAL_LOGD(TAG, "save %s: %s", path, strerror(errno));
         note_failure();
         return false;
     }
@@ -276,9 +278,9 @@ static uint8_t *read_file(const char *path, size_t *out_len)
     long len = 0;
     if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0 &&
         len <= NAV_TILE_STORE_MAX_BYTES && fseek(f, 0, SEEK_SET) == 0) {
-        buf = heap_caps_malloc((size_t)len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        buf = pal_malloc_ext((size_t)len);
         if (buf && fread(buf, 1, (size_t)len, f) != (size_t)len) {
-            heap_caps_free(buf);
+            pal_free(buf);
             buf = NULL;
         }
     }

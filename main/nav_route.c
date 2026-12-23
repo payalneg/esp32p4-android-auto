@@ -1,10 +1,11 @@
 #include "nav_route.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "esp_heap_caps.h"
-#include "esp_log.h"
+#include "pal_log.h"
+#include "pal_mem.h"
 
 #include "nav_map.h"
 #include "nav_style.h"
@@ -30,12 +31,11 @@ bool nav_route_set(const uint8_t *points, size_t bytes, bool typed)
     const size_t stride = typed ? 9 : 8;
     const size_t n = bytes / stride;
     if (!points || bytes % stride || n < 2 || n > NAV_ROUTE_MAX_POINTS) {
-        ESP_LOGW(TAG, "route of %u points rejected", (unsigned)n);
+        PAL_LOGW(TAG, "route of %u points rejected", (unsigned)n);
         return false;
     }
     if (!s_pts) {
-        s_pts = heap_caps_malloc(NAV_ROUTE_MAX_POINTS * 8,
-                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_pts = pal_malloc_ext(NAV_ROUTE_MAX_POINTS * 8);
         if (!s_pts) return false;
     }
     for (size_t i = 0; i < n; i++) {
@@ -43,7 +43,7 @@ bool nav_route_set(const uint8_t *points, size_t bytes, bool typed)
         s_types[i] = typed ? points[i * stride + 8] : 0;
     }
     s_count = n;
-    ESP_LOGI(TAG, "route of %u points", (unsigned)n);
+    PAL_LOGI(TAG, "route of %u points", (unsigned)n);
     return true;
 }
 
@@ -217,13 +217,11 @@ void nav_route_draw(uint16_t *dst, int w, int h)
 {
     if (!dst || s_count < 2 || !s_pts) return;
     if (!s_px) {
-        s_px = heap_caps_malloc(NAV_ROUTE_MAX_POINTS * sizeof(int32_t) * 2,
-                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        s_on = heap_caps_malloc(NAV_ROUTE_MAX_POINTS,
-                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_px = pal_malloc_ext(NAV_ROUTE_MAX_POINTS * sizeof(int32_t) * 2);
+        s_on = pal_malloc_ext(NAV_ROUTE_MAX_POINTS);
         if (!s_px || !s_on) {
-            heap_caps_free(s_px);
-            heap_caps_free(s_on);
+            pal_free(s_px);
+            pal_free(s_on);
             s_px = NULL;
             s_on = NULL;
             return;

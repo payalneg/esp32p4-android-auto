@@ -24,8 +24,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "esp_log.h"
-#include "esp_heap_caps.h"
+#include "pal_err.h"
+#include "pal_log.h"
+#include "pal_mem.h"
 #include "img_jpeg.h"
 
 #include "notif_bridge.h"
@@ -125,7 +126,7 @@ static bool is_video_mode(void)
 static void btn_prev_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        ESP_LOGI(TAG, "user tapped media PREV");
+        PAL_LOGI(TAG, "user tapped media PREV");
         notif_bridge_send_cmd(NOTIF_OP_PREV, 0);
     }
 }
@@ -135,7 +136,7 @@ static void btn_play_cb(lv_event_t *e)
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
         const media_state_t *m = notif_bridge_get_media();
         notif_op_t op = m->is_playing ? NOTIF_OP_PAUSE : NOTIF_OP_PLAY;
-        ESP_LOGI(TAG, "user tapped media %s", op == NOTIF_OP_PAUSE ? "PAUSE" : "PLAY");
+        PAL_LOGI(TAG, "user tapped media %s", op == NOTIF_OP_PAUSE ? "PAUSE" : "PLAY");
         notif_bridge_send_cmd(op, 0);
         if (s_lbl_play) {
             lv_label_set_text(s_lbl_play, (op == NOTIF_OP_PLAY) ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
@@ -146,7 +147,7 @@ static void btn_play_cb(lv_event_t *e)
 static void btn_next_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        ESP_LOGI(TAG, "user tapped media NEXT");
+        PAL_LOGI(TAG, "user tapped media NEXT");
         notif_bridge_send_cmd(NOTIF_OP_NEXT, 0);
     }
 }
@@ -155,7 +156,7 @@ static void btn_next_cb(lv_event_t *e)
 static void sim_overlay_click_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        ESP_LOGI(TAG, "sim: tapped video preview -> NEXT");
+        PAL_LOGI(TAG, "sim: tapped video preview -> NEXT");
         notif_bridge_send_cmd(NOTIF_OP_NEXT, 0);
     }
 }
@@ -411,12 +412,12 @@ static void apply_art(uint32_t hash)
         }
 
         show_art();
-        ESP_LOGI(TAG, "art hash=0x%08X jpeg_len=%u -> %ux%u rgb565 (%s)",
+        PAL_LOGI(TAG, "art hash=0x%08X jpeg_len=%u -> %ux%u rgb565 (%s)",
                  (unsigned)hash, (unsigned)len,
                  (unsigned)s_art_w, (unsigned)s_art_h,
                  is_video ? "video 16:9" : "music 1:1");
     } else if (bytes && len > 0) {
-        ESP_LOGW(TAG, "art hash=0x%08X len=%u -- decode rejected",
+        PAL_LOGW(TAG, "art hash=0x%08X len=%u -- decode rejected",
                  (unsigned)hash, (unsigned)len);
         return;
     } else {
@@ -505,10 +506,10 @@ static esp_err_t init_jpeg_pipeline(void)
     if (r != ESP_OK) return r;
     s_art_decoded = img_jpeg_alloc_rgb565(ART_BUF_SIZE);
     if (!s_art_decoded) {
-        ESP_LOGE(TAG, "no PSRAM for %u-byte art buffer", (unsigned)ART_BUF_SIZE);
+        PAL_LOGE(TAG, "no PSRAM for %u-byte art buffer", (unsigned)ART_BUF_SIZE);
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "jpeg pipeline ready, %u-byte rgb565 framebuffer",
+    PAL_LOGI(TAG, "jpeg pipeline ready, %u-byte rgb565 framebuffer",
              (unsigned)ART_BUF_SIZE);
     return ESP_OK;
 }
@@ -731,7 +732,7 @@ esp_err_t music_info_view_attach(lv_obj_t *parent)
     s_poll = lv_timer_create(poll_cb, POLL_PERIOD_MS, NULL);
     poll_cb(s_poll);
 
-    ESP_LOGI(TAG, "attached to %p (tile %dx%d)", parent, s_tile_w, s_tile_h);
+    PAL_LOGI(TAG, "attached to %p (tile %dx%d)", parent, s_tile_w, s_tile_h);
     return ESP_OK;
 }
 

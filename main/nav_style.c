@@ -5,24 +5,8 @@
 #include <string.h>
 #include <strings.h>
 
-#include "esp_log.h"
-
-#ifndef ESP_PLATFORM
-/* Host test builds have no NVS; the palette still works. */
-typedef int esp_err_t;
-typedef int nvs_handle_t;
-#define ESP_OK 0
-#define ESP_FAIL (-1)
-#define ESP_LOGI(...) ((void)0)
-#define ESP_LOGW(...) ((void)0)
-#define nvs_open(...) ESP_FAIL
-#define nvs_get_u8(...) ESP_FAIL
-#define nvs_set_u8(...) ESP_FAIL
-#define nvs_commit(...) ESP_FAIL
-#define nvs_close(...) ((void)0)
-#else
-#include "nvs.h"
-#endif
+#include "pal_kv.h"
+#include "pal_log.h"
 
 static const char *TAG = "nav_style";
 
@@ -223,11 +207,8 @@ static atomic_int s_style = ATOMIC_VAR_INIT(-1);
 
 static int style_from_nvs(void)
 {
-    nvs_handle_t h;
     uint8_t v = 0;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return NAV_STYLE_CLASSIC;
-    const bool ok = nvs_get_u8(h, NVS_KEY, &v) == ESP_OK;
-    nvs_close(h);
+    const bool ok = pal_kv_get_u8(NVS_NS, NVS_KEY, &v);
     return (ok && v < NAV_STYLE_COUNT) ? (int)v : (int)NAV_STYLE_CLASSIC;
 }
 
@@ -257,18 +238,9 @@ uint16_t nav_style_minor_road(const nav_style_palette_t *palette, bool footpath)
 
 static void style_save(int s)
 {
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
-        ESP_LOGW(TAG, "cannot open NVS to save style %d", s);
-        return;
+    if (!pal_kv_set_u8(NVS_NS, NVS_KEY, (uint8_t)s)) {
+        PAL_LOGW(TAG, "cannot save style %d", s);
     }
-    if (nvs_set_u8(h, NVS_KEY, (uint8_t)s) == ESP_OK) {
-        const esp_err_t e = nvs_commit(h);
-        if (e != ESP_OK) ESP_LOGW(TAG, "nvs commit style failed: %d", (int)e);
-    } else {
-        ESP_LOGW(TAG, "nvs set style failed");
-    }
-    nvs_close(h);
 }
 
 bool nav_style_set(nav_style_t style)
@@ -278,7 +250,7 @@ bool nav_style_set(nav_style_t style)
     if (old == style) return false;
     atomic_store(&s_style, (int)style);
     style_save((int)style);
-    ESP_LOGI(TAG, "map style %s -> %s", nav_style_name(old),
+    PAL_LOGI(TAG, "map style %s -> %s", nav_style_name(old),
              nav_style_name(style));
     return true;
 }

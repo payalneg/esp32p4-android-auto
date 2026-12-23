@@ -80,6 +80,7 @@ set(MAIN_REQUIRES
     vesc_can
     vesc_config
     dev_settings
+    pal
     log_capture
     trip_log
     joltwallet__littlefs

@@ -6,7 +6,7 @@
 
 #include "aa_frame.h"
 #include "aa_tls.h"
-#include "esp_log.h"
+#include "pal_log.h"
 
 static const char *TAG = "aa_hs";
 
@@ -32,7 +32,7 @@ static esp_err_t do_version_handshake(int sock)
     esp_err_t err = aa_frame_send_plain(sock, AA_CHANNEL_CONTROL,
                                         AA_MSG_VERSION_REQUEST, body, sizeof(body));
     if (err != ESP_OK) return err;
-    ESP_LOGI(TAG, "VersionRequest sent");
+    PAL_LOGI(TAG, "VersionRequest sent");
 
     aa_channel_id_t ch;
     uint8_t flags;
@@ -41,20 +41,20 @@ static esp_err_t do_version_handshake(int sock)
     err = aa_frame_recv(sock, &ch, &flags, payload, sizeof(payload), &plen);
     if (err != ESP_OK) return err;
     if (ch != AA_CHANNEL_CONTROL || plen < 8) {
-        ESP_LOGE(TAG, "unexpected reply: ch %d len %u", ch, (unsigned)plen);
+        PAL_LOGE(TAG, "unexpected reply: ch %d len %u", ch, (unsigned)plen);
         return ESP_FAIL;
     }
     uint16_t msg_id = ((uint16_t)payload[0] << 8) | payload[1];
     if (msg_id != AA_MSG_VERSION_RESPONSE) {
-        ESP_LOGE(TAG, "expected VersionResponse, got 0x%04x", msg_id);
+        PAL_LOGE(TAG, "expected VersionResponse, got 0x%04x", msg_id);
         return ESP_FAIL;
     }
     uint16_t major = ((uint16_t)payload[2] << 8) | payload[3];
     uint16_t minor = ((uint16_t)payload[4] << 8) | payload[5];
     uint16_t status = ((uint16_t)payload[6] << 8) | payload[7];
-    ESP_LOGI(TAG, "VersionResponse: %u.%u status %u", major, minor, status);
+    PAL_LOGI(TAG, "VersionResponse: %u.%u status %u", major, minor, status);
     if (status != 0) {
-        ESP_LOGE(TAG, "version mismatch");
+        PAL_LOGE(TAG, "version mismatch");
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -77,7 +77,7 @@ static esp_err_t do_tls_handshake(int sock, aa_tls_t *tls,
         if (err != ESP_OK) return err;
 
         if (out_len > 0) {
-            ESP_LOGI(TAG, "TLS step %d: tx %u bytes%s", iter, (unsigned)out_len,
+            PAL_LOGI(TAG, "TLS step %d: tx %u bytes%s", iter, (unsigned)out_len,
                      done ? " (final)" : "");
             err = aa_frame_send_plain(sock, AA_CHANNEL_CONTROL,
                                       AA_MSG_SSL_HANDSHAKE, out_buf, out_len);
@@ -92,20 +92,20 @@ static esp_err_t do_tls_handshake(int sock, aa_tls_t *tls,
         err = aa_frame_recv(sock, &ch, &flags, rx_buf, HS_BUF_SIZE, &plen);
         if (err != ESP_OK) return err;
         if (ch != AA_CHANNEL_CONTROL || plen < 2) {
-            ESP_LOGE(TAG, "unexpected during TLS: ch %d len %u", ch, (unsigned)plen);
+            PAL_LOGE(TAG, "unexpected during TLS: ch %d len %u", ch, (unsigned)plen);
             return ESP_FAIL;
         }
         uint16_t msg_id = ((uint16_t)rx_buf[0] << 8) | rx_buf[1];
         if (msg_id != AA_MSG_SSL_HANDSHAKE) {
-            ESP_LOGE(TAG, "expected SSL_HANDSHAKE, got 0x%04x", msg_id);
+            PAL_LOGE(TAG, "expected SSL_HANDSHAKE, got 0x%04x", msg_id);
             return ESP_FAIL;
         }
-        ESP_LOGI(TAG, "TLS step %d: rx %u bytes", iter, (unsigned)(plen - 2));
+        PAL_LOGI(TAG, "TLS step %d: rx %u bytes", iter, (unsigned)(plen - 2));
         err = aa_tls_feed_rx(tls, rx_buf + 2, plen - 2);
         if (err != ESP_OK) return err;
     }
 
-    ESP_LOGI(TAG, "TLS handshake complete");
+    PAL_LOGI(TAG, "TLS handshake complete");
     return ESP_OK;
 }
 
@@ -140,6 +140,6 @@ esp_err_t aa_handshake_run(int sock, aa_tls_t *tls)
         aa_tls_deinit(tls);
         return err;
     }
-    ESP_LOGI(TAG, "AuthComplete sent — auth done");
+    PAL_LOGI(TAG, "AuthComplete sent — auth done");
     return ESP_OK;
 }
