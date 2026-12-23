@@ -85,7 +85,7 @@ include $(PRJ_DIR)/custom/custom.mk
 VC_DIR       := $(REPO_ROOT)/components/vesc_config
 VESC_CAN_DIR := $(REPO_ROOT)/components/vesc_can
 
-CSRCS += sim_backend.c
+CSRCS += rpi_backend.c
 CSRCS += vesc_config_runtime.c vesc_config_serdes.c
 CSRCS += $(notdir $(wildcard $(VC_DIR)/generated/*.c))
 CSRCS += buffer.c crc.c
