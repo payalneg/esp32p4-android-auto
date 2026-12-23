@@ -88,6 +88,7 @@ typedef struct {
     bool     connected;
     bool     subscribed;
     bool     need_disconnect;
+    uint8_t  fail_streak;
     uint32_t last_try_ms;
     uint32_t last_poll_ms;
     uint32_t last_rx_ms;
@@ -393,10 +394,14 @@ static void jk_parse_devinfo(const uint8_t *d)
         n++;
     }
     model[n] = '\0';
+    bool changed = false;
     pthread_mutex_lock(&s_lock);
-    snprintf(s_bms_telem.model, sizeof s_bms_telem.model, "%s", model);
+    if (model[0] && strcmp(s_bms_telem.model, model) != 0) {
+        snprintf(s_bms_telem.model, sizeof s_bms_telem.model, "%s", model);
+        changed = true;
+    }
     pthread_mutex_unlock(&s_lock);
-    if (model[0]) {
+    if (changed) {
         fprintf(stderr, "rpi_ble_central: JK-BMS model: %s\n", model);
     }
 }
@@ -923,14 +928,32 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
     if (!bound || !dev[0]) return;
 
     if (!is_connected) {
-        if (now - last_try >= 15000U) {
+        uint8_t streak;
+        pthread_mutex_lock(&s_lock);
+        streak = p->fail_streak;
+        pthread_mutex_unlock(&s_lock);
+        uint32_t backoff = 15000U;
+        if (streak == 1) backoff = 30000U;
+        else if (streak == 2) backoff = 60000U;
+        else if (streak >= 3) backoff = 120000U;
+        if (now - last_try >= backoff) {
             pthread_mutex_lock(&s_lock);
             p->last_try_ms = now;
+            if (p->fail_streak < 10) p->fail_streak++;
             pthread_mutex_unlock(&s_lock);
-            fprintf(stderr, "rpi_ble_central: connecting %s (%s)...\n", tag, dev);
-            dbus_call_simple(conn, dev, "org.bluez.Device1", "Connect", 4000);
+            fprintf(stderr, "rpi_ble_central: connecting %s (%s) [next retry %us]...\n",
+                    tag, dev, (unsigned)(backoff / 1000U));
+            if (dbus_call_simple(conn, dev, "org.bluez.Device1", "Connect", 4000)) {
+                pthread_mutex_lock(&s_lock);
+                p->fail_streak = 0;
+                pthread_mutex_unlock(&s_lock);
+            }
         }
         return;
+    } else {
+        pthread_mutex_lock(&s_lock);
+        p->fail_streak = 0;
+        pthread_mutex_unlock(&s_lock);
     }
 
     if (is_resolved && !sub && tx[0]) {
