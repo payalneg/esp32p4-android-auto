@@ -13,7 +13,10 @@
 #include "dashboard_theme.h"
 
 #include "aa_stub.h"
+#include "ble_nav.h"
 #include "music_info_view.h"
+#include "nav_screen.h"
+#include "nav_tiles.h"
 #include "notif_toast.h"
 #include "rpi_aa_bt.h"
 #include "rpi_aa_server.h"
@@ -102,6 +105,9 @@ int main(int argc, char **argv)
     dashboard_theme_set_switch_cb(on_dashboard_theme_switched);
     dashboard_theme_reapply_chrome();
     aa_stub_init();
+    nav_tiles_init();
+    nav_screen_init();
+    ble_nav_init();
     notif_toast_init();
 
     /* Switch to persisted dashboard theme if non-default */

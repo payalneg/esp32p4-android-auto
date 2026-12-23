@@ -1,4 +1,5 @@
 #include "rpi_fbdev.h"
+#include "nav_screen.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -172,6 +173,9 @@ static void fbdev_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t
     }
 
     lv_disp_flush_ready(drv);
+    if (nav_screen_active()) {
+        nav_screen_refresh_complete();
+    }
 }
 
 lv_disp_t *rpi_fbdev_register_lvgl(void)

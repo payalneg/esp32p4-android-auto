@@ -1,5 +1,7 @@
 #define _DEFAULT_SOURCE
 #include "rpi_aa_bt.h"
+#include "rpi_tick.h"
+#include "settings_wrapper.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -64,6 +66,14 @@ static uint16_t s_port      = 5288;
 static char     s_last_phone_path[128] = "";
 static volatile bool s_connecting = false;
 static volatile bool s_reconnect_req = false;
+static volatile uint32_t s_manual_until_ms = 0;
+
+static bool aa_connect_allowed(void)
+{
+    if (settings_wrapper_get_aa_autoconnect()) return true;
+    uint32_t until = s_manual_until_ms;
+    return (until != 0 && (int32_t)(until - rpi_tick_ms()) > 0);
+}
 
 static void set_status(const char *msg)
 {
@@ -209,6 +219,11 @@ static void send_wifi_info_response(int fd)
 
 static void handle_bt_client(int cfd)
 {
+    if (!aa_connect_allowed()) {
+        fprintf(stderr, "rpi_aa_bt: AA auto-connect disabled in Settings — ignoring RFCOMM\n");
+        close(cfd);
+        return;
+    }
     load_wifi_conf();
     set_status("BT RFCOMM: phone connected, sending WiFi credentials...");
     send_wifi_start_request(cfd);
@@ -384,7 +399,7 @@ static bool register_hfp_profile(DBusConnection *conn)
      * of hardcoding a channel that Android rejects with Connection refused. */
     append_opt_str(&opts,  "Name", "Hands-Free unit");
     append_opt_u16(&opts,  "Version", 0x0107);
-    append_opt_bool(&opts, "AutoConnect", TRUE);
+    append_opt_bool(&opts, "AutoConnect", FALSE);
     append_opt_bool(&opts, "RequireAuthentication", FALSE);
     append_opt_bool(&opts, "RequireAuthorization", FALSE);
     dbus_message_iter_close_container(&it, &opts);
@@ -422,7 +437,7 @@ static bool register_aa_profile(DBusConnection *conn)
     append_opt_str(&opts,  "Name", "Android Auto");
     append_opt_str(&opts,  "Role", "server");
     append_opt_u16(&opts,  "Channel", AA_BT_RFCOMM_CHANNEL);
-    append_opt_bool(&opts, "AutoConnect", TRUE);
+    append_opt_bool(&opts, "AutoConnect", FALSE);
     append_opt_bool(&opts, "RequireAuthentication", FALSE);
     append_opt_bool(&opts, "RequireAuthorization", FALSE);
     dbus_message_iter_close_container(&it, &opts);
@@ -737,5 +752,6 @@ bool rpi_aa_bt_is_connecting(void)
 /* Wired to main/idle_screen.c "Connect" button */
 void aa_reconnect_manual(void)
 {
+    s_manual_until_ms = rpi_tick_ms() + 60000U;
     s_reconnect_req = true;
 }

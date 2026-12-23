@@ -31,6 +31,7 @@ if [ -z "${BUILD_DIR:-}" ] && [[ "$APP_DIR" == /mnt/* ]] && command -v rsync >/d
         "$REPO_ROOT/main/notif_toast.c" "$REPO_ROOT/main/notif_toast.h" "$REPO_ROOT/main/notif_bridge.h" \
         "$REPO_ROOT/main/idle_screen.c" "$REPO_ROOT/main/idle_screen.h" "$REPO_ROOT/main/aa_reconnect.h" \
         "$REPO_ROOT/main/music_info_view.c" "$REPO_ROOT/main/music_info_view.h" "$REPO_ROOT/main/img_jpeg.h" \
+        "$REPO_ROOT/main/nav_"*.c "$REPO_ROOT/main/nav_"*.h \
         "$REPO_ROOT/main/aa_frame.c" "$REPO_ROOT/main/aa_frame.h" \
         "$REPO_ROOT/main/aa_proto.c" "$REPO_ROOT/main/aa_proto.h" \
         "$REPO_ROOT/main/aa_tls.c" "$REPO_ROOT/main/aa_tls.h" "$REPO_ROOT/main/aa_certs.h" \

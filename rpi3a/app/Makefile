@@ -22,7 +22,7 @@ GEN_OBJ_DIR := $(OBJ_DIR)/generated
 BIN_DIR     := $(BUILD_DIR)/bin
 TARGET      := $(BIN_DIR)/vesc-display
 
-CFLAGS := -O2 -Wall -Wno-unused-function -Wno-unused-variable -Wno-deprecated-declarations
+CFLAGS := -O2 -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -Wno-deprecated-declarations
 CFLAGS += -march=armv8-a+crc -mtune=cortex-a53
 CFLAGS += -MMD -MP
 CFLAGS += -DLV_CONF_INCLUDE_SIMPLE=1
@@ -31,6 +31,7 @@ CFLAGS += -DSVD_WIDE_UI=1
 CFLAGS += -DENABLE_WALL_CLOCK=0
 CFLAGS += -Dg_kb_top_layer=reference
 CFLAGS += -DRPI3A_PORT=1
+CFLAGS += -DBSP_SD_MOUNT_POINT=\"/vescfs\"
 
 # App dir + POSIX RTOS/lwIP shims first so our lv_conf.h and POSIX shims win.
 CFLAGS += -I$(APP_DIR)
@@ -48,7 +49,7 @@ CFLAGS += -I$(REPO_ROOT)/components/vesc_ui/include
 CFLAGS += -I$(REPO_ROOT)/components/dev_settings/include
 CFLAGS += $(EXTRA_CFLAGS)
 
-LDFLAGS := -lm -lpthread
+LDFLAGS := -lm -lpthread -lpng -lz
 
 # Auto-detect mbedTLS and FFmpeg in Buildroot staging sysroot for full Android Auto support.
 SYSROOT := $(shell $(CC) -print-sysroot 2>/dev/null)
@@ -90,6 +91,7 @@ CSRCS += $(notdir $(wildcard $(VC_DIR)/generated/*.c))
 CSRCS += buffer.c crc.c
 CSRCS += files_screen.c
 CSRCS += notif_toast.c idle_screen.c music_info_view.c aabridge_font_24.c aabridge_font_32.c aabridge_font_48.c
+CSRCS += nav_map.c nav_route.c nav_screen.c nav_style.c nav_tiles.c nav_tile_store.c nav_vector.c
 CSRCS += aa_frame.c aa_proto.c
 
 ifeq ($(HAVE_MBEDTLS),1)
@@ -97,7 +99,7 @@ CSRCS += aa_tls.c aa_handshake.c aa_service.c aa_x509_patch.c rpi_x509_interpose
 endif
 
 # RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP/BT/BLE servers
-CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_overlay.c rpi_img_jpeg.c rpi_aa_server.c rpi_aa_bt.c rpi_ble_gatt.c rpi_h264_pipe.c rpi_touch_bridge.c
+CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_overlay.c rpi_img_jpeg.c rpi_ble_nav.c rpi_aa_server.c rpi_aa_bt.c rpi_ble_gatt.c rpi_h264_pipe.c rpi_touch_bridge.c
 
 # Auto-generated dashboard theme registrar
 THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c

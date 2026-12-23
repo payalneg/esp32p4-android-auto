@@ -1,9 +1,12 @@
 #include "aa_stub.h"
+#include "ble_nav.h"
 #include "dashboard_theme.h"
 #include "idle_screen.h"
+#include "nav_screen.h"
 #include "rpi_aa_bt.h"
 #include "rpi_aa_server.h"
 #include "rpi_fbdev.h"
+#include "settings_wrapper.h"
 #include "touch_input.h"
 #include "lvgl/lvgl.h"
 
@@ -14,6 +17,7 @@ extern touch_mode_t rpi_touch_get_mode(void);
 
 static lv_obj_t *s_aa_screen = NULL;
 static bool      s_in_aa_mode = false;
+static bool      s_in_nav_mode = false;
 static int       s_last_state = -1;
 static char      s_last_detail[160] = "";
 
@@ -80,8 +84,24 @@ void aa_stub_init(void)
 void aa_stub_show(bool show)
 {
     if (!s_aa_screen) return;
-    s_in_aa_mode = show;
     if (show) {
+        /* Honour Settings -> Phone Screen (0 = Android Auto, 1 = Navigator), matching main/ui_mode.c */
+        if (settings_wrapper_get_phone_screen() == 1 && nav_screen_get() != NULL) {
+            s_in_aa_mode = false;
+            s_in_nav_mode = true;
+            rpi_fbdev_set_video_active(false);
+            touch_input_set_mode(TOUCH_MODE_LVGL);
+            nav_screen_set_active(true);
+            lv_scr_load(nav_screen_get());
+            lv_obj_invalidate(nav_screen_get());
+            ble_nav_notify_state();
+            fprintf(stderr, "ui_mode: switched to NAV\n");
+            return;
+        }
+        s_in_nav_mode = false;
+        nav_screen_set_active(false);
+        ble_nav_notify_state();
+        s_in_aa_mode = true;
         lv_scr_load(s_aa_screen);
         if (rpi_aa_server_is_connected()) {
             idle_screen_hide();
@@ -95,6 +115,12 @@ void aa_stub_show(bool show)
             fprintf(stderr, "ui_mode: switched to AA (idle_screen)\n");
         }
     } else {
+        s_in_aa_mode = false;
+        if (s_in_nav_mode) {
+            s_in_nav_mode = false;
+            nav_screen_set_active(false);
+            ble_nav_notify_state();
+        }
         rpi_fbdev_set_video_active(false);
         touch_input_set_mode(TOUCH_MODE_LVGL);
         lv_obj_t *dash = dashboard_theme_active_screen();
@@ -108,11 +134,11 @@ void aa_stub_show(bool show)
 
 bool aa_stub_is_visible(void)
 {
-    return s_in_aa_mode;
+    return s_in_aa_mode || s_in_nav_mode;
 }
 
 void aa_stub_toggle(void)
 {
-    bool currently_aa = s_in_aa_mode || rpi_fbdev_is_video_active();
-    aa_stub_show(!currently_aa);
+    bool currently_phone = s_in_aa_mode || s_in_nav_mode || rpi_fbdev_is_video_active();
+    aa_stub_show(!currently_phone);
 }
