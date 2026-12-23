@@ -77,6 +77,7 @@ typedef struct {
     int     cx, cy;           /* where that centre sits on the panel */
     float   kx, ky;           /* pixels per 1e-7 degree, east and north */
     float   cos_heading, sin_heading;
+    float   tilt;             /* 0 = flat 2D, >0 = 3D perspective tilt */
 } nav_map_proj_t;
 
 /* Build the projection for the current view on a w x h panel. Returns false
@@ -92,8 +93,18 @@ static inline void nav_map_project(const nav_map_proj_t *p,
     const float dx = (float)((int64_t)lon_e7 - (int64_t)p->lon_e7);
     const float dy = (float)((int64_t)lat_e7 - (int64_t)p->lat_e7);
     const float east = dx * p->kx, north = dy * p->ky;
-    *x = p->cx + (int)lroundf(east * p->cos_heading - north * p->sin_heading);
-    *y = p->cy - (int)lroundf(east * p->sin_heading + north * p->cos_heading);
+    const float u = east * p->cos_heading - north * p->sin_heading;
+    const float v = -(east * p->sin_heading + north * p->cos_heading);
+    if (p->tilt > 0.0f) {
+        float d = 1.0f - p->tilt * v;
+        if (d < 0.28f) d = 0.28f;
+        const float inv = 1.0f / d;
+        *x = p->cx + (int)lroundf(u * inv);
+        *y = p->cy + (int)lroundf(v * inv);
+    } else {
+        *x = p->cx + (int)lroundf(u);
+        *y = p->cy + (int)lroundf(v);
+    }
 }
 
 /* Bench override: -1 tracks GPS, 0 forces north-up, 1..359 sets the angle. */
