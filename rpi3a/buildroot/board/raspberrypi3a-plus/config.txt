@@ -6,6 +6,11 @@ arm_64bit=1
 device_tree=bcm2837-rpi-3-a-plus-sd-dma.dtb
 gpu_mem=64
 disable_overscan=1
+disable_splash=1
+boot_delay=0
+dtparam=audio=off
+camera_auto_detect=0
+enable_tvout=0
 
 # Debug UART on GPIO14 and GPIO15 (keep PL011 for Bluetooth).
 enable_uart=1

@@ -880,9 +880,38 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
         if (dbus_message_is_method_call(msg, "org.bluez.GattCharacteristic1", "ReadValue")) {
             DBusMessage *reply = dbus_message_new_method_return(msg);
             DBusMessageIter root, arr;
-            uint8_t buf[16] = {0};
+            uint8_t buf[160] = {0};
             int len = 1;
-            if (strcmp(path, APP_ROOT "/svc1/chr11") == 0) {
+            if (strcmp(path, APP_ROOT "/svc1/chr4") == 0) {
+                /* NB_OTA_INFO (0006): "<ip>\n<port>\n<ssid>\n<password>\n<version>\n<board-model>" */
+                char ssid[64] = "AAHU-RPI3";
+                char pass[64] = "12345678";
+                FILE *f = fopen("/etc/vesc-display/aa-wifi.conf", "r");
+                if (f) {
+                    char line[128];
+                    while (fgets(line, sizeof(line), f)) {
+                        size_t l = strlen(line);
+                        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+                        if (strncmp(line, "SSID=", 5) == 0 && line[5]) {
+                            snprintf(ssid, sizeof(ssid), "%s", line + 5);
+                        } else if (strncmp(line, "PASS=", 5) == 0 && line[5]) {
+                            snprintf(pass, sizeof(pass), "%s", line + 5);
+                        } else if (strncmp(line, "PASSWORD=", 9) == 0 && line[9]) {
+                            snprintf(pass, sizeof(pass), "%s", line + 9);
+                        }
+                    }
+                    fclose(f);
+                }
+                const char *ver =
+#ifdef RPI_APP_VERSION
+                    RPI_APP_VERSION;
+#else
+                    "1.4.4-rpi3a";
+#endif
+                int n = snprintf((char *)buf, sizeof(buf), "192.168.4.1\n80\n%s\n%s\n%s\nrpi3a",
+                                 ssid, pass, ver);
+                len = (n > 0 && n < (int)sizeof(buf)) ? n : (int)sizeof(buf) - 1;
+            } else if (strcmp(path, APP_ROOT "/svc1/chr11") == 0) {
                 /* NB_BATTERY (000D): [ver=1, flags, soc, rsv, u16 v*100, u16 ah*100] */
                 int soc = -1;
                 float v = 0.0f, rem = 0.0f;
