@@ -152,6 +152,7 @@ void show_odo_set_dialog(void)
     const lv_coord_t h = 208;
 
     s_modal = lv_obj_create(lv_layer_top());
+    lv_obj_set_style_text_font(s_modal, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_size(s_modal, w, h);
     /* Top-aligned: the keyboard takes the bottom 200 px. */
     lv_obj_align(s_modal, LV_ALIGN_TOP_MID, 0, 8);

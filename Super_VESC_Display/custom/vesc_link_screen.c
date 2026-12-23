@@ -166,7 +166,7 @@ static void add_section(lv_obj_t *list, const char *txt)
     lv_obj_t *s = lv_label_create(list);
     lv_label_set_text(s, txt);
     lv_obj_set_style_text_color(s, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_set_style_text_font(s, &lv_font_montserratMedium_16, 0);
+    lv_obj_set_style_text_font(s, &lv_font_Orbitron_SemiBold_16, 0);
     lv_obj_set_style_pad_top(s, 8, 0);
 }
 
@@ -706,6 +706,7 @@ void show_vesc_link_settings(void)
     lv_obj_set_size(s_screen, UI_W, UI_H);
     lv_obj_set_style_bg_color(s_screen, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_opa(s_screen, 255, 0);
+    lv_obj_set_style_text_font(s_screen, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
     /* header */

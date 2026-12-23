@@ -57,6 +57,8 @@ LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_14)
 LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_16)
 LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_18)
 LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_20)
+LV_FONT_DECLARE(lv_font_Orbitron_Bold_26)
+LV_FONT_DECLARE(lv_font_Orbitron_Bold_36)
 
 #define UI_FONT_MENU  (UI_W < 640 ? &lv_font_Orbitron_SemiBold_16 : &lv_font_Orbitron_SemiBold_18)
 #define UI_FONT_SM    (&lv_font_Orbitron_SemiBold_12)

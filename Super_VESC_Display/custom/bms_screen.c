@@ -461,6 +461,7 @@ void show_bms_settings(void)
     lv_obj_set_size(s_screen, UI_W, UI_H);
     lv_obj_set_style_bg_color(s_screen, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_opa(s_screen, 255, 0);
+    lv_obj_set_style_text_font(s_screen, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
     /* header */
@@ -527,7 +528,7 @@ void show_bms_settings(void)
     s_status = live_cell(strow, COL_DIM, NULL);
 
     lv_obj_t *socrow = row_base(list, "State of charge", 64);
-    s_soc = live_cell(socrow, COL_ACCENT, &lv_font_montserrat_48);
+    s_soc = live_cell(socrow, COL_ACCENT, &lv_font_Orbitron_Bold_36);
 
     lv_obj_t *rrow = row_base(list, "Remaining", 40);
     s_rem = live_cell(rrow, COL_TEXT, NULL);

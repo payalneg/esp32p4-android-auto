@@ -401,6 +401,7 @@ static void do_open(void)
     /* Drawer (in front) — a sibling of the scrim, so taps on it don't bubble
      * up to the scrim's close handler. */
     s_drawer = lv_obj_create(lv_layer_top());
+    lv_obj_set_style_text_font(s_drawer, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_size(s_drawer, DRAWER_W, SCREEN_H);
     lv_obj_set_pos(s_drawer, DRAWER_OFF_X, 0);
     lv_obj_set_style_bg_color(s_drawer, lv_color_hex(COL_BG), 0);
@@ -512,6 +513,7 @@ void show_lisp_panel(void)
     lv_obj_add_event_cb(s_scrim, scrim_cb, LV_EVENT_CLICKED, NULL);
 
     s_drawer = lv_obj_create(lv_layer_top());
+    lv_obj_set_style_text_font(s_drawer, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_size(s_drawer, DRAWER_W, SCREEN_H);
     lv_obj_set_pos(s_drawer, DRAWER_OFF_X, 0);
     lv_obj_set_style_bg_color(s_drawer, lv_color_hex(COL_BG), 0);
