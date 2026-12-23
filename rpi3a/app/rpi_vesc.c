@@ -420,3 +420,28 @@ bool rpi_vesc_is_connected(void)
     pthread_mutex_unlock(&s_lock);
     return ok;
 }
+
+void rpi_vesc_get_hud(float *speed_kmh, int *batt_pct, bool *batt_valid, bool *cc_active)
+{
+    rpi_vesc_state_t st;
+    pthread_mutex_lock(&s_lock);
+    st = s_state;
+    pthread_mutex_unlock(&s_lock);
+
+    bool ok = st.valid && ((rpi_tick_ms() - st.last_rx_ms) < 2000U);
+    if (speed_kmh) *speed_kmh = ok ? fabsf(settings_wrapper_calculate_speed_kmh(st.erpm)) : 0.0f;
+    if (cc_active) *cc_active = false;
+    if (batt_valid) *batt_valid = false;
+    if (batt_pct) *batt_pct = 0;
+
+    if (ok) {
+        float cap = settings_wrapper_get_battery_capacity();
+        if (cap > 0.1f) {
+            float soc = ((cap - st.amp_hours) / cap) * 100.0f;
+            if (soc < 0.0f) soc = 0.0f;
+            if (soc > 100.0f) soc = 100.0f;
+            if (batt_pct) *batt_pct = (int)(soc + 0.5f);
+            if (batt_valid) *batt_valid = true;
+        }
+    }
+}

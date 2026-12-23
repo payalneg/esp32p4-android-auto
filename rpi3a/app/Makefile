@@ -89,7 +89,7 @@ CSRCS += vesc_config_runtime.c vesc_config_serdes.c
 CSRCS += $(notdir $(wildcard $(VC_DIR)/generated/*.c))
 CSRCS += buffer.c crc.c
 CSRCS += files_screen.c
-CSRCS += notif_toast.c aabridge_font_24.c aabridge_font_32.c aabridge_font_48.c
+CSRCS += notif_toast.c idle_screen.c aabridge_font_24.c aabridge_font_32.c aabridge_font_48.c
 CSRCS += aa_frame.c aa_proto.c
 
 ifeq ($(HAVE_MBEDTLS),1)
@@ -97,7 +97,7 @@ CSRCS += aa_tls.c aa_handshake.c aa_service.c aa_x509_patch.c rpi_x509_interpose
 endif
 
 # RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video & AAP/BT/BLE servers
-CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_server.c rpi_aa_bt.c rpi_ble_gatt.c rpi_h264_pipe.c rpi_touch_bridge.c
+CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_overlay.c rpi_aa_server.c rpi_aa_bt.c rpi_ble_gatt.c rpi_h264_pipe.c rpi_touch_bridge.c
 
 # Auto-generated dashboard theme registrar
 THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c

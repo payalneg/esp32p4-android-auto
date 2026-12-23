@@ -61,6 +61,9 @@ static char     s_ssid[64]  = "AAHU-RPI3";
 static char     s_psk[64]   = "12345678";
 static char     s_ip[32]    = "192.168.4.1";
 static uint16_t s_port      = 5288;
+static char     s_last_phone_path[128] = "";
+static volatile bool s_connecting = false;
+static volatile bool s_reconnect_req = false;
 
 static void set_status(const char *msg)
 {
@@ -299,6 +302,7 @@ static void *hfp_thread_fn(void *arg)
         if (n <= 0) break;
     }
     fprintf(stderr, "rpi_aa_bt: HFP-HF disconnected\n");
+    s_connecting = false;
     close(fd);
     return NULL;
 }
@@ -533,6 +537,10 @@ static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *m
                 }
             }
             fprintf(stderr, "rpi_aa_bt: HFP.NewConnection dev=%s fd=%d\n", dev ? dev : "?", fd);
+            if (dev && *dev) {
+                snprintf(s_last_phone_path, sizeof(s_last_phone_path), "%s", dev);
+            }
+            s_connecting = true;
             if (fd >= 0) {
                 int dup_fd = dup(fd);
                 if (dup_fd >= 0) {
@@ -621,6 +629,21 @@ static void *bt_thread(void *arg)
 
     while (s_running) {
         dbus_connection_read_write_dispatch(conn, 100);
+        if (s_reconnect_req) {
+            s_reconnect_req = false;
+            if (s_last_phone_path[0]) {
+                fprintf(stderr, "rpi_aa_bt: manual reconnect -> %s\n", s_last_phone_path);
+                DBusMessage *m = dbus_message_new_method_call(
+                    "org.bluez", s_last_phone_path, "org.bluez.Device1", "Connect");
+                if (m) {
+                    dbus_connection_send(conn, m, NULL);
+                    dbus_connection_flush(conn);
+                    dbus_message_unref(m);
+                }
+            } else {
+                set_status("Waiting for phone (pair AAHU in Bluetooth)");
+            }
+        }
     }
 
     dbus_connection_close(conn);
@@ -699,4 +722,20 @@ void rpi_aa_bt_stop(void)
 const char *rpi_aa_bt_status(void)
 {
     return s_status;
+}
+
+const char *rpi_aa_bt_ssid(void)
+{
+    return s_ssid;
+}
+
+bool rpi_aa_bt_is_connecting(void)
+{
+    return s_connecting;
+}
+
+/* Wired to main/idle_screen.c "Connect" button */
+void aa_reconnect_manual(void)
+{
+    s_reconnect_req = true;
 }

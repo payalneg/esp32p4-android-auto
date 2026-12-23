@@ -1,4 +1,5 @@
 #include "display_video.h"
+#include "rpi_aa_overlay.h"
 #include "rpi_fbdev.h"
 
 #include <stdint.h>
@@ -60,6 +61,10 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
             uint32_t out_x = flip ? (dst_w - 1U - dx) : dx;
             dst_row[out_x] = 0xFF000000U | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
         }
+    }
+
+    if (rpi_fbdev_is_video_active()) {
+        rpi_aa_overlay_draw(fb, dst_w, dst_h, stride);
     }
 
     return ESP_OK;
