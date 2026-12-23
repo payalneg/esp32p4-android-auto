@@ -5,7 +5,7 @@
 #include "ble_nav.h"
 #include "custom.h"
 #include "notif_bridge.h"
-#include "esp_timer.h"
+#include "pal_time.h"
 #include "lvgl/lvgl.h"
 
 #include <errno.h>
@@ -194,7 +194,7 @@ bool notif_bridge_get_phone_time(int *hour, int *minute)
     int64_t seen = s_clock_seen_us;
     pthread_mutex_unlock(&s_ui_mtx);
     if (seen == 0 || h < 0 || m < 0) return false;
-    if (esp_timer_get_time() - seen > PHONE_CLOCK_TTL_US) return false;
+    if (pal_time_us() - seen > PHONE_CLOCK_TTL_US) return false;
     if (hour)   *hour   = h;
     if (minute) *minute = m;
     return true;
@@ -865,7 +865,7 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
                         pthread_mutex_lock(&s_ui_mtx);
                         s_clock_hour = (int8_t)bytes[0];
                         s_clock_min  = (int8_t)bytes[1];
-                        s_clock_seen_us = esp_timer_get_time();
+                        s_clock_seen_us = pal_time_us();
                         pthread_mutex_unlock(&s_ui_mtx);
                     } else {
                         fprintf(stderr, "rpi_ble: WriteValue %s len=%d\n", path, n);

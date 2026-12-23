@@ -7,7 +7,7 @@
 
 #include <math.h>
 
-#include "esp_timer.h"
+#include "pal_time.h"
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1522,9 +1522,9 @@ int nav_map_render(uint16_t *dst, int w, int h, int *out_wanted)
     /* The line goes over the map and under the rider. Timed on its own: it
      * is the one part of the frame whose cost depends on the route rather
      * than on the panel, so it is the first suspect when a frame gets slow. */
-    const int64_t t0 = esp_timer_get_time();
+    const int64_t t0 = pal_time_us();
     nav_route_draw(dst, w, h);
-    s_route_us = (uint32_t)(esp_timer_get_time() - t0);
+    s_route_us = (uint32_t)(pal_time_us() - t0);
 
     /* Collect and draw rotated halo labels directly onto the map framebuffer
      * (under the rider's arrow so the arrow is always crisp and on top). */

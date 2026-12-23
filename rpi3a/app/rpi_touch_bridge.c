@@ -1,6 +1,6 @@
 #include "touch_input.h"
 #include "mic_capture.h"
-#include "esp_timer.h"
+#include "pal_time.h"
 
 #include <pthread.h>
 #include <stdbool.h>
@@ -51,7 +51,7 @@ void rpi_touch_forward_to_aa(uint16_t x, uint16_t y, bool pressed)
 
     if (!cb) return;
 
-    uint64_t ts = (uint64_t)esp_timer_get_time();
+    uint64_t ts = (uint64_t)pal_time_us();
     if (pressed && !s_aa_pressed) {
         s_aa_pressed = true;
         cb(ts, TOUCH_ACTION_PRESS, x, y, ctx);

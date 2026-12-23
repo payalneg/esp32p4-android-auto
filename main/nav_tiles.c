@@ -2,12 +2,10 @@
 
 #include <string.h>
 
-#include "esp_heap_caps.h"
-#include "esp_log.h"
-#include "esp_private/esp_cache_private.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
+#include "pal_log.h"
+#include "pal_mem.h"
+#include "pal_sync.h"
+#include "pal_time.h"
 #include "png.h"
 
 #include "nav_tile_store.h"
@@ -52,14 +50,14 @@ static size_t s_cache_line = 64;
  * "only the BLE worker decodes" assumption should not be load-bearing. */
 static uint8_t          *s_png_rgb;
 static size_t            s_png_rgb_bytes;
-static SemaphoreHandle_t s_decode_lock;
+static pal_mutex_t s_decode_lock;
 
 static nav_tiles_stats_t s_stats;
 static nav_tiles_evict_cb_t s_evict_cb;
 
 static void reset_slot(slot_t *s)
 {
-    heap_caps_free(s->nvt);
+    pal_free(s->nvt);
     /* Keep the aligned pixel buffer for the next occupant. */
     *s = (slot_t){ .px = s->px };
 }
@@ -101,12 +99,11 @@ static slot_t *claim(void)
              * notifications (see NAV_TILE_PSRAM_RESERVE). Stop short and reuse
              * a slot instead — the cache is a cache, it loses nothing but
              * speed. */
-            if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) <
+            if (pal_free_ext_bytes() <
                     TILE_BYTES + NAV_TILE_PSRAM_RESERVE) {
                 continue;
             }
-            s->px = heap_caps_aligned_calloc(s_cache_line, 1, TILE_BYTES,
-                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+            s->px = pal_aligned_calloc_dma(s_cache_line, 1, TILE_BYTES);
             if (!s->px) continue;          /* PSRAM is full — reuse instead */
         }
         if (!s->used) return s;
@@ -149,11 +146,11 @@ static bool decode_png(const uint8_t *data, size_t len, uint16_t *out)
     memset(&img, 0, sizeof(img));
     img.version = PNG_IMAGE_VERSION;
     if (!png_image_begin_read_from_memory(&img, data, len)) {
-        ESP_LOGW(TAG, "png header: %s", img.message);
+        PAL_LOGW(TAG, "png header: %s", img.message);
         return false;
     }
     if (img.width != NAV_TILE_PX || img.height != NAV_TILE_PX) {
-        ESP_LOGW(TAG, "png is %ux%u, expected %dx%d",
+        PAL_LOGW(TAG, "png is %ux%u, expected %dx%d",
                  (unsigned)img.width, (unsigned)img.height,
                  NAV_TILE_PX, NAV_TILE_PX);
         png_image_free(&img);
@@ -165,20 +162,20 @@ static bool decode_png(const uint8_t *data, size_t len, uint16_t *out)
      * than the inflate it just did. */
     img.format = PNG_FORMAT_RGB;
     const size_t rgb_bytes = (size_t)PNG_IMAGE_SIZE(img);
-    if (s_decode_lock) xSemaphoreTake(s_decode_lock, portMAX_DELAY);
+    if (s_decode_lock) pal_mutex_lock(s_decode_lock);
     if (rgb_bytes > s_png_rgb_bytes) {
-        heap_caps_free(s_png_rgb);
-        s_png_rgb = heap_caps_malloc(rgb_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        pal_free(s_png_rgb);
+        s_png_rgb = pal_malloc_ext(rgb_bytes);
         s_png_rgb_bytes = s_png_rgb ? rgb_bytes : 0;
     }
     uint8_t *rgb = s_png_rgb;
     if (!rgb) {
-        if (s_decode_lock) xSemaphoreGive(s_decode_lock);
+        if (s_decode_lock) pal_mutex_unlock(s_decode_lock);
         png_image_free(&img);
         return false;
     }
     const bool ok = png_image_finish_read(&img, NULL, rgb, 0, NULL);
-    if (!ok) ESP_LOGW(TAG, "png body: %s", img.message);
+    if (!ok) PAL_LOGW(TAG, "png body: %s", img.message);
     png_image_free(&img);
     if (ok) {
         const uint8_t *p = rgb;
@@ -188,7 +185,7 @@ static bool decode_png(const uint8_t *data, size_t len, uint16_t *out)
                                  (p[2] >> 3));
         }
     }
-    if (s_decode_lock) xSemaphoreGive(s_decode_lock);
+    if (s_decode_lock) pal_mutex_unlock(s_decode_lock);
     return ok;
 }
 
@@ -199,14 +196,11 @@ void nav_tiles_set_evict_cb(nav_tiles_evict_cb_t cb) { s_evict_cb = cb; }
 void nav_tiles_init(void)
 {
     if (s_inited) return;
-    if (esp_cache_get_alignment(MALLOC_CAP_SPIRAM, &s_cache_line) != ESP_OK ||
-        s_cache_line == 0) {
-        s_cache_line = 64;
-    }
+    s_cache_line = pal_cache_line_size();
     s_stats.capacity = NAV_TILE_SLOTS;
-    if (!s_decode_lock) s_decode_lock = xSemaphoreCreateMutex();
+    if (!s_decode_lock) s_decode_lock = pal_mutex_create();
     s_inited = true;
-    ESP_LOGI(TAG, "tile store ready (up to %d x %u KB)",
+    PAL_LOGI(TAG, "tile store ready (up to %d x %u KB)",
              NAV_TILE_SLOTS, (unsigned)(TILE_BYTES / 1024));
 }
 
@@ -226,16 +220,16 @@ static bool put_common(uint8_t z, uint32_t x, uint32_t y,
         return false;
     }
 
-    const int64_t t0 = esp_timer_get_time();
+    const int64_t t0 = pal_time_us();
     bool ok;
     if (s->used) reset_slot(s);
     if (fmt == NAV_TILE_FMT_PNG) {
         ok = decode_png(data, len, s->px);
-        s_stats.last_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+        s_stats.last_ms = (uint32_t)((pal_time_us() - t0) / 1000);
     } else if (fmt == NAV_TILE_FMT_VECTOR) {
         ok = nav_vector_rasterize(data, len, s->px, s->labels,
                                   &s->nlabels, NAV_TILE_LABELS);
-        const uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+        const uint32_t ms = (uint32_t)((pal_time_us() - t0) / 1000);
         s_stats.last_ms = ms;
         s_stats.vector_last_ms = ms;
         s_stats.labels_last = s->nlabels;
@@ -245,9 +239,9 @@ static bool put_common(uint8_t z, uint32_t x, uint32_t y,
          * carries a format byte per tile, but the hardware JPEG engine that
          * used to sit behind the other value is a P4 part and a decoder
          * nobody sends work to is a decoder nobody tests. */
-        ESP_LOGW(TAG, "tile format %u is not supported — refused", fmt);
+        PAL_LOGW(TAG, "tile format %u is not supported — refused", fmt);
         ok = false;
-        s_stats.last_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+        s_stats.last_ms = (uint32_t)((pal_time_us() - t0) / 1000);
     }
     s_stats.bytes_last = (uint32_t)len;
 
@@ -270,8 +264,8 @@ static bool put_common(uint8_t z, uint32_t x, uint32_t y,
                nav_tile_store_save(z, x, y, fmt, data, len);
     /* Both the BLE staging buffer and SD read buffer are transient. */
     if (fmt == NAV_TILE_FMT_VECTOR &&
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= NAV_TILE_PSRAM_RESERVE + len) {
-        s->nvt = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        pal_free_ext_bytes() >= NAV_TILE_PSRAM_RESERVE + len) {
+        s->nvt = pal_malloc_ext(len);
         if (s->nvt) {
             memcpy(s->nvt, data, len);
             s->nvt_len = len;
@@ -299,7 +293,7 @@ bool nav_tiles_load_cached(uint8_t z, uint32_t x, uint32_t y)
     uint8_t *data = nav_tile_store_read(z, x, y, &fmt, &len);
     if (!data) return false;
     const bool ok = put_common(z, x, y, fmt, data, len, true);
-    heap_caps_free(data);
+    pal_free(data);
     if (ok) s_stats.from_sd++;
     return ok;
 }

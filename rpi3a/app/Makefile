@@ -48,6 +48,7 @@ CFLAGS += -I$(REPO_ROOT)/components/vesc_config/include
 CFLAGS += -I$(REPO_ROOT)/components/vesc_config
 CFLAGS += -I$(REPO_ROOT)/components/vesc_ui/include
 CFLAGS += -I$(REPO_ROOT)/components/dev_settings/include
+CFLAGS += -I$(REPO_ROOT)/components/pal/include
 CFLAGS += $(EXTRA_CFLAGS)
 
 LDFLAGS := -lm -lpthread -lpng -lz
@@ -86,7 +87,7 @@ include $(PRJ_DIR)/custom/custom.mk
 VC_DIR       := $(REPO_ROOT)/components/vesc_config
 VESC_CAN_DIR := $(REPO_ROOT)/components/vesc_can
 
-CSRCS += rpi_backend.c
+CSRCS += rpi_backend.c pal_linux.c
 CSRCS += vesc_config_runtime.c vesc_config_serdes.c
 CSRCS += $(notdir $(wildcard $(VC_DIR)/generated/*.c))
 CSRCS += buffer.c crc.c
@@ -107,7 +108,7 @@ THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c
 GENTHEME_TOOL := $(REPO_ROOT)/scripts/gen_dashboard_themes.py
 CSRCS += dashboard_themes_auto.c
 
-VPATH := $(VPATH):$(APP_DIR):$(BUILD_DIR):$(SIM_BACKEND):$(VC_DIR):$(VC_DIR)/generated:$(VESC_CAN_DIR):$(REPO_ROOT)/main:$(REPO_ROOT)/main/fonts
+VPATH := $(VPATH):$(APP_DIR):$(BUILD_DIR):$(SIM_BACKEND):$(VC_DIR):$(VC_DIR)/generated:$(VESC_CAN_DIR):$(REPO_ROOT)/components/pal/linux:$(REPO_ROOT)/main:$(REPO_ROOT)/main/fonts
 
 COBJS    := $(addprefix $(OBJ_DIR)/,$(patsubst %.c,%.o,$(notdir $(CSRCS))))
 GEN_OBJS := $(addprefix $(GEN_OBJ_DIR)/,$(patsubst %.c,%.o,$(GEN_CSRCS)))

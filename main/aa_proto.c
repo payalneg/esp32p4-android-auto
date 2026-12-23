@@ -3,14 +3,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "esp_log.h"
+#include "pal_log.h"
 
 static const char *TAG = "aa_pb";
 
 static void check_cap(size_t cap, size_t need)
 {
     if (need > cap) {
-        ESP_LOGE(TAG, "buffer overflow: need %u, have %u", (unsigned)need, (unsigned)cap);
+        PAL_LOGE(TAG, "buffer overflow: need %u, have %u", (unsigned)need, (unsigned)cap);
         abort();
     }
 }

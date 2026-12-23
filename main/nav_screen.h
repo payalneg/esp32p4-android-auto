@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "esp_err.h"
+#include "pal_err.h"
 #include "lvgl.h"
 #include "nav_style.h"
 
@@ -38,7 +38,7 @@ extern "C" {
 
 /* Build the screen and its framebuffers. Takes the LVGL lock itself; call
  * after ui_mode_init(), from a task that does not already hold it. */
-esp_err_t nav_screen_init(void);
+pal_err_t nav_screen_init(void);
 
 /* The screen object for ui_mode_set to load. NULL before a successful init. */
 lv_obj_t *nav_screen_get(void);

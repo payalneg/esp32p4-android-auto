@@ -3,7 +3,7 @@
 #include <string.h>
 
 #include "aa_certs.h"
-#include "esp_log.h"
+#include "pal_log.h"
 #include "mbedtls/error.h"
 
 static const char *TAG = "aa_tls";
@@ -54,34 +54,34 @@ esp_err_t aa_tls_init(aa_tls_t *t)
     static const char *seed = "aa_head_unit";
     int ret = mbedtls_ctr_drbg_seed(&t->ctr_drbg, mbedtls_entropy_func, &t->entropy,
                                     (const unsigned char *)seed, strlen(seed));
-    if (ret) { ESP_LOGE(TAG, "ctr_drbg_seed: -0x%04x", -ret); goto err; }
+    if (ret) { PAL_LOGE(TAG, "ctr_drbg_seed: -0x%04x", -ret); goto err; }
 
     ret = mbedtls_x509_crt_parse(&t->cert,
                                  (const unsigned char *)AA_CERTIFICATE_PEM,
                                  sizeof(AA_CERTIFICATE_PEM));
-    if (ret) { ESP_LOGE(TAG, "crt_parse: -0x%04x", -ret); goto err; }
+    if (ret) { PAL_LOGE(TAG, "crt_parse: -0x%04x", -ret); goto err; }
 
     ret = mbedtls_pk_parse_key(&t->pkey,
                                (const unsigned char *)AA_PRIVATE_KEY_PEM,
                                sizeof(AA_PRIVATE_KEY_PEM),
                                NULL, 0, mbedtls_ctr_drbg_random, &t->ctr_drbg);
-    if (ret) { ESP_LOGE(TAG, "pk_parse_key: -0x%04x", -ret); goto err; }
+    if (ret) { PAL_LOGE(TAG, "pk_parse_key: -0x%04x", -ret); goto err; }
 
     ret = mbedtls_ssl_config_defaults(&t->conf,
                                       MBEDTLS_SSL_IS_CLIENT,
                                       MBEDTLS_SSL_TRANSPORT_STREAM,
                                       MBEDTLS_SSL_PRESET_DEFAULT);
-    if (ret) { ESP_LOGE(TAG, "config_defaults: -0x%04x", -ret); goto err; }
+    if (ret) { PAL_LOGE(TAG, "config_defaults: -0x%04x", -ret); goto err; }
 
     /* aasdk doesn't verify either side; we mirror that. */
     mbedtls_ssl_conf_authmode(&t->conf, MBEDTLS_SSL_VERIFY_NONE);
     mbedtls_ssl_conf_rng(&t->conf, mbedtls_ctr_drbg_random, &t->ctr_drbg);
 
     ret = mbedtls_ssl_conf_own_cert(&t->conf, &t->cert, &t->pkey);
-    if (ret) { ESP_LOGE(TAG, "conf_own_cert: -0x%04x", -ret); goto err; }
+    if (ret) { PAL_LOGE(TAG, "conf_own_cert: -0x%04x", -ret); goto err; }
 
     ret = mbedtls_ssl_setup(&t->ssl, &t->conf);
-    if (ret) { ESP_LOGE(TAG, "ssl_setup: -0x%04x", -ret); goto err; }
+    if (ret) { PAL_LOGE(TAG, "ssl_setup: -0x%04x", -ret); goto err; }
 
     mbedtls_ssl_set_bio(&t->ssl, t, bio_send, bio_recv, NULL);
     return ESP_OK;
@@ -104,7 +104,7 @@ void aa_tls_deinit(aa_tls_t *t)
 esp_err_t aa_tls_feed_rx(aa_tls_t *t, const uint8_t *data, size_t len)
 {
     if (t->rx_len + len > sizeof(t->rx_buf)) {
-        ESP_LOGE(TAG, "rx buffer overflow (%u + %u)", (unsigned)t->rx_len, (unsigned)len);
+        PAL_LOGE(TAG, "rx buffer overflow (%u + %u)", (unsigned)t->rx_len, (unsigned)len);
         return ESP_ERR_NO_MEM;
     }
     memcpy(t->rx_buf + t->rx_len, data, len);
@@ -127,13 +127,13 @@ esp_err_t aa_tls_handshake_step(aa_tls_t *t,
                ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
         char errbuf[128];
         mbedtls_strerror(ret, errbuf, sizeof(errbuf));
-        ESP_LOGE(TAG, "ssl_handshake: -0x%04x %s", -ret, errbuf);
+        PAL_LOGE(TAG, "ssl_handshake: -0x%04x %s", -ret, errbuf);
         return ESP_FAIL;
     }
 
     if (t->tx_len > 0) {
         if (t->tx_len > out_capacity) {
-            ESP_LOGE(TAG, "tx %u > capacity %u", (unsigned)t->tx_len, (unsigned)out_capacity);
+            PAL_LOGE(TAG, "tx %u > capacity %u", (unsigned)t->tx_len, (unsigned)out_capacity);
             return ESP_ERR_NO_MEM;
         }
         memcpy(out_buf, t->tx_buf, t->tx_len);
@@ -158,14 +158,14 @@ esp_err_t aa_tls_encrypt(aa_tls_t *t,
         if (n <= 0) {
             char errbuf[128];
             mbedtls_strerror(n, errbuf, sizeof(errbuf));
-            ESP_LOGE(TAG, "ssl_write: -0x%04x %s", -n, errbuf);
+            PAL_LOGE(TAG, "ssl_write: -0x%04x %s", -n, errbuf);
             return ESP_FAIL;
         }
         written += (size_t)n;
     }
 
     if (t->tx_len > out_capacity) {
-        ESP_LOGE(TAG, "encrypt out %u > cap %u", (unsigned)t->tx_len, (unsigned)out_capacity);
+        PAL_LOGE(TAG, "encrypt out %u > cap %u", (unsigned)t->tx_len, (unsigned)out_capacity);
         return ESP_ERR_NO_MEM;
     }
     memcpy(out_buf, t->tx_buf, t->tx_len);
@@ -192,7 +192,7 @@ esp_err_t aa_tls_decrypt(aa_tls_t *t,
         if (n > 0) {
             *out_len += (size_t)n;
             if (*out_len == out_capacity) {
-                ESP_LOGE(TAG, "decrypt: out_buf full (%u)", (unsigned)out_capacity);
+                PAL_LOGE(TAG, "decrypt: out_buf full (%u)", (unsigned)out_capacity);
                 return ESP_ERR_NO_MEM;
             }
             continue;
@@ -202,7 +202,7 @@ esp_err_t aa_tls_decrypt(aa_tls_t *t,
         }
         char errbuf[128];
         mbedtls_strerror(n, errbuf, sizeof(errbuf));
-        ESP_LOGE(TAG, "ssl_read: -0x%04x %s", -n, errbuf);
+        PAL_LOGE(TAG, "ssl_read: -0x%04x %s", -n, errbuf);
         return ESP_FAIL;
     }
 }

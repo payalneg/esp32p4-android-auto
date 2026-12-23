@@ -8,7 +8,7 @@
 #include "nav_tiles.h"
 #include "rpi_tick.h"
 #include "rpi_vesc.h"
-#include "esp_timer.h"
+#include "pal_time.h"
 #include "vesc_can/vesc_rt_data.h"
 #include "vesc_battery_calc.h"
 
@@ -268,10 +268,10 @@ void ble_nav_ctrl_write(const uint8_t *data, uint16_t len)
             s_stage_kind = STAGE_NONE;
             send_status6(ST_TILE_ACK, NAV_ACK_TRUNCATED, seq, 0);
         } else {
-            int64_t t0 = esp_timer_get_time();
+            int64_t t0 = pal_time_us();
             bool ok = nav_tiles_put(s_tile_z, s_tile_x, s_tile_y, s_tile_fmt,
                                     s_stage_buf, s_stage_got);
-            uint16_t ms = (uint16_t)((esp_timer_get_time() - t0) / 1000);
+            uint16_t ms = (uint16_t)((pal_time_us() - t0) / 1000);
             if (ok) {
                 s_stats.tiles_ok++;
                 s_stats.tile_last_bytes = s_stage_got;
@@ -474,9 +474,9 @@ static void *nav_render_worker(void *arg)
         int w = nav_screen_width();
         int h = nav_screen_height();
         int wanted = 0;
-        int64_t t0 = esp_timer_get_time();
+        int64_t t0 = pal_time_us();
         int have = nav_map_render(fb, w, h, &wanted);
-        uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+        uint32_t us = (uint32_t)(pal_time_us() - t0);
 
         nav_screen_set_map_coverage(have, wanted);
         nav_screen_commit();

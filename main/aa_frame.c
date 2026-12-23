@@ -2,10 +2,11 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
 
-#include "esp_log.h"
-#include "lwip/sockets.h"
+#include "pal_log.h"
+#include "pal_net.h"
 
 static const char *TAG = "aa_frame";
 
@@ -32,15 +33,15 @@ static int recv_exact(int sock, uint8_t *buf, size_t len)
              * lwIP gave up on TCP keepalive probes / retransmits. Both mean
              * the phone is gone without a FIN — a LOST session. */
             if (errno == EWOULDBLOCK || errno == EAGAIN) {
-                ESP_LOGW(TAG, "recv timed out — no data from the phone, link dead?");
+                PAL_LOGW(TAG, "recv timed out — no data from the phone, link dead?");
             } else {
-                ESP_LOGW(TAG, "recv errno %d%s", errno,
+                PAL_LOGW(TAG, "recv errno %d%s", errno,
                          errno == ECONNABORTED ? " (keepalive/retransmit gave up)" : "");
             }
             return n;
         }
 #if AA_FRAME_LOG_RAW
-        ESP_LOGI(TAG, "raw recv %d bytes (need %u, have %u)",
+        PAL_LOGI(TAG, "raw recv %d bytes (need %u, have %u)",
                  n, (unsigned)len, (unsigned)(got + n));
         ESP_LOG_BUFFER_HEXDUMP(TAG, buf + got, n > 32 ? 32 : n, ESP_LOG_INFO);
 #endif
@@ -76,7 +77,7 @@ esp_err_t aa_frame_send_raw(int sock, aa_channel_id_t channel,
     int n = send(sock, frame, total, 0);
     if (frame != stackbuf) free(frame);
     if (n != (int)total) {
-        ESP_LOGE(TAG, "send failed: %d errno %d", n, errno);
+        PAL_LOGE(TAG, "send failed: %d errno %d", n, errno);
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -126,7 +127,7 @@ esp_err_t aa_frame_recv(int sock,
     /* Wireless Helper sends 16 bytes of 0xFF as a "client gone" sentinel
      * when gearhead drops the proxy. Detect early and return EOF-like. */
     if (hdr[0] == 0xFF && hdr[1] == 0xFF) {
-        ESP_LOGW(TAG, "magic-garbage from peer — wireless helper disconnected");
+        PAL_LOGW(TAG, "magic-garbage from peer — wireless helper disconnected");
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -150,7 +151,7 @@ esp_err_t aa_frame_recv(int sock,
      * pre-sizing the assembly buffer; we don't need it here. */
 
     if (payload_len > out_capacity) {
-        ESP_LOGE(TAG, "payload %u > capacity %u", (unsigned)payload_len, (unsigned)out_capacity);
+        PAL_LOGE(TAG, "payload %u > capacity %u", (unsigned)payload_len, (unsigned)out_capacity);
         return ESP_ERR_NO_MEM;
     }
     if (payload_len) {

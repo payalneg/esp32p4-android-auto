@@ -6,15 +6,13 @@
 #include "aa_frame.h"
 #include "aa_proto.h"
 #include "config.h"
-#include "esp_log.h"
-#include "esp_timer.h"
+#include "pal_log.h"
+#include "pal_net.h"
+#include "pal_sync.h"
+#include "pal_time.h"
 #include "h264_pipe.h"
 #include "mic_capture.h"
 #include "touch_input.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
-#include "lwip/sockets.h"
 
 static const char *TAG = "aa_svc";
 
@@ -483,11 +481,11 @@ static esp_err_t build_sd_response(uint8_t *out, size_t cap, size_t *out_len)
  * alive?" + send_encrypted (which takes it again): the ack fires from the
  * display task up to a few frames after the recv loop has exited, and the
  * TLS context is freed right after aa_service_run returns. */
-static SemaphoreHandle_t s_ssl_mutex;
+static pal_mutex_t s_ssl_mutex;
 
 static void ensure_ssl_mutex(void)
 {
-    if (!s_ssl_mutex) s_ssl_mutex = xSemaphoreCreateRecursiveMutex();
+    if (!s_ssl_mutex) s_ssl_mutex = pal_mutex_create();
 }
 
 static esp_err_t send_encrypted(int sock, aa_tls_t *tls,
@@ -500,7 +498,7 @@ static esp_err_t send_encrypted(int sock, aa_tls_t *tls,
     /* Hold the ssl mutex across encrypt + frame_send so we don't interleave
      * AA frame bytes on the wire AND so we don't race the recv-loop's
      * ssl_read inside mbedtls. */
-    if (xSemaphoreTakeRecursive(s_ssl_mutex, portMAX_DELAY) != pdTRUE) return ESP_FAIL;
+    if (!pal_mutex_lock(s_ssl_mutex)) return ESP_FAIL;
 
     /* plaintext = [msg_id BE16][body]. The high-rate messages here are the AV
      * media acks (~25/s, emitted from the display task) and mic data; those
@@ -511,7 +509,7 @@ static esp_err_t send_encrypted(int sock, aa_tls_t *tls,
                          ? small_plain
                          : malloc(2 + body_len);
     if (!plain) {
-        xSemaphoreGiveRecursive(s_ssl_mutex);
+        pal_mutex_unlock(s_ssl_mutex);
         return ESP_ERR_NO_MEM;
     }
     plain[0] = (uint8_t)(msg_id >> 8);
@@ -523,7 +521,7 @@ static esp_err_t send_encrypted(int sock, aa_tls_t *tls,
                                    cipher_buf, cipher_cap, &cipher_len);
     if (plain != small_plain) free(plain);
     if (err != ESP_OK) {
-        xSemaphoreGiveRecursive(s_ssl_mutex);
+        pal_mutex_unlock(s_ssl_mutex);
         return err;
     }
 
@@ -554,11 +552,11 @@ static esp_err_t send_encrypted(int sock, aa_tls_t *tls,
     if (!noisy) {
         /* One log line per outbound AA message — useful for handshake
          * debugging, just noise once we're projecting. */
-        ESP_LOGD(TAG, "tx ch=%d msg=0x%04x plain=%u cipher=%u",
+        PAL_LOGD(TAG, "tx ch=%d msg=0x%04x plain=%u cipher=%u",
                  channel, msg_id, (unsigned)body_len, (unsigned)cipher_len);
     }
     esp_err_t send_err = aa_frame_send_raw(sock, channel, flags, cipher_buf, cipher_len);
-    xSemaphoreGiveRecursive(s_ssl_mutex);
+    pal_mutex_unlock(s_ssl_mutex);
     return send_err;
 }
 
@@ -574,7 +572,7 @@ static struct {
 
 static void recv_stats_log_once_per_second(void)
 {
-    int64_t now = esp_timer_get_time();
+    int64_t now = pal_time_us();
     if (s_recv_stats.window_start_us == 0) {
         s_recv_stats.window_start_us = now;
         return;
@@ -584,7 +582,7 @@ static void recv_stats_log_once_per_second(void)
     uint32_t f = s_recv_stats.frames;
     if (m > 0) {
         /* 1 Hz recv/decrypt timing — only matters when profiling. */
-        ESP_LOGD(TAG,
+        PAL_LOGD(TAG,
                  "recv: %u msg / %u frames | recv %llu us total "
                  "(%llu us/frame) | decrypt %llu us total (%llu us/frame)",
                  (unsigned)m, (unsigned)f,
@@ -637,7 +635,7 @@ static esp_err_t partial_reserve(partial_msg_t *p, size_t extra, aa_channel_id_t
     size_t need = p->len + extra;
     if (need <= p->cap) return ESP_OK;
     if (need > PARTIAL_MAX) {
-        ESP_LOGE(TAG, "ch %d message > %u bytes (%u so far) — dropping session",
+        PAL_LOGE(TAG, "ch %d message > %u bytes (%u so far) — dropping session",
                  (int)ch, (unsigned)PARTIAL_MAX, (unsigned)p->len);
         return ESP_ERR_NO_MEM;
     }
@@ -646,11 +644,11 @@ static esp_err_t partial_reserve(partial_msg_t *p, size_t extra, aa_channel_id_t
     if (new_cap > PARTIAL_MAX) new_cap = PARTIAL_MAX;
     uint8_t *nb = realloc(p->buf, new_cap);
     if (!nb) {
-        ESP_LOGE(TAG, "ch %d partial realloc %u failed", (int)ch, (unsigned)new_cap);
+        PAL_LOGE(TAG, "ch %d partial realloc %u failed", (int)ch, (unsigned)new_cap);
         return ESP_ERR_NO_MEM;
     }
     /* Once per growth step — tells us how big real frames get. */
-    ESP_LOGI(TAG, "ch %d reassembly buffer %u -> %u bytes",
+    PAL_LOGI(TAG, "ch %d reassembly buffer %u -> %u bytes",
              (int)ch, (unsigned)p->cap, (unsigned)new_cap);
     p->buf = nb;
     p->cap = new_cap;
@@ -681,18 +679,18 @@ static esp_err_t recv_decrypted(int sock, aa_tls_t *tls,
         aa_channel_id_t ch;
         uint8_t flags;
         size_t cipher_len;
-        int64_t t_recv0 = esp_timer_get_time();
+        int64_t t_recv0 = pal_time_us();
         esp_err_t err = aa_frame_recv(sock, &ch, &flags,
                                       cipher_buf, cipher_cap, &cipher_len);
-        s_recv_stats.recv_us += (uint64_t)(esp_timer_get_time() - t_recv0);
+        s_recv_stats.recv_us += (uint64_t)(pal_time_us() - t_recv0);
         s_recv_stats.frames++;
         if (err != ESP_OK) return err;
         if (!(flags & AA_FRAME_FLAG_ENCRYPT)) {
-            ESP_LOGW(TAG, "unexpected plaintext frame post-auth (flags 0x%02x)", flags);
+            PAL_LOGW(TAG, "unexpected plaintext frame post-auth (flags 0x%02x)", flags);
             return ESP_ERR_INVALID_STATE;
         }
         if ((int)ch < 0 || (int)ch >= MAX_AA_CHANNELS) {
-            ESP_LOGE(TAG, "channel id %d out of range", (int)ch);
+            PAL_LOGE(TAG, "channel id %d out of range", (int)ch);
             return ESP_ERR_INVALID_STATE;
         }
         bool is_first = (flags & AA_FRAME_FLAG_FIRST) != 0;
@@ -704,14 +702,14 @@ static esp_err_t recv_decrypted(int sock, aa_tls_t *tls,
          * (above) is intentionally outside the mutex so the touch sender
          * can keep firing while we block waiting for the next frame. */
         ensure_ssl_mutex();
-        if (xSemaphoreTakeRecursive(s_ssl_mutex, portMAX_DELAY) != pdTRUE) return ESP_FAIL;
+        if (!pal_mutex_lock(s_ssl_mutex)) return ESP_FAIL;
 
         if (is_bulk) {
-            int64_t t_dec0 = esp_timer_get_time();
+            int64_t t_dec0 = pal_time_us();
             err = aa_tls_decrypt(tls, cipher_buf, cipher_len,
                                  plain_buf, plain_cap, out_len);
-            s_recv_stats.decrypt_us += (uint64_t)(esp_timer_get_time() - t_dec0);
-            xSemaphoreGiveRecursive(s_ssl_mutex);
+            s_recv_stats.decrypt_us += (uint64_t)(pal_time_us() - t_dec0);
+            pal_mutex_unlock(s_ssl_mutex);
             if (err != ESP_OK) return err;
             *out_msg = plain_buf;
             *out_ch = ch;
@@ -725,26 +723,26 @@ static esp_err_t recv_decrypted(int sock, aa_tls_t *tls,
             p->len = 0;
             p->active = true;
         } else if (!p->active) {
-            xSemaphoreGiveRecursive(s_ssl_mutex);
-            ESP_LOGE(TAG, "ch %d MIDDLE/LAST without prior FIRST", (int)ch);
+            pal_mutex_unlock(s_ssl_mutex);
+            PAL_LOGE(TAG, "ch %d MIDDLE/LAST without prior FIRST", (int)ch);
             return ESP_ERR_INVALID_STATE;
         }
         /* Plaintext ≤ ciphertext, so reserving cipher_len can never come up
          * short — aa_tls_decrypt's "out_buf full" is unreachable from here. */
         err = partial_reserve(p, cipher_len, ch);
         if (err != ESP_OK) {
-            xSemaphoreGiveRecursive(s_ssl_mutex);
+            pal_mutex_unlock(s_ssl_mutex);
             p->active = false;
             p->len = 0;
             return err;
         }
 
         size_t got = 0;
-        int64_t t_dec0 = esp_timer_get_time();
+        int64_t t_dec0 = pal_time_us();
         err = aa_tls_decrypt(tls, cipher_buf, cipher_len,
                              p->buf + p->len, p->cap - p->len, &got);
-        s_recv_stats.decrypt_us += (uint64_t)(esp_timer_get_time() - t_dec0);
-        xSemaphoreGiveRecursive(s_ssl_mutex);
+        s_recv_stats.decrypt_us += (uint64_t)(pal_time_us() - t_dec0);
+        pal_mutex_unlock(s_ssl_mutex);
         if (err != ESP_OK) return err;
         p->len += got;
 
@@ -770,10 +768,10 @@ static void log_sd_request(const uint8_t *body, size_t len)
      * stuffs a lot of capability data in here, hence the verbose dump. */
     size_t pos = 0;
     pb_field_t f;
-    ESP_LOGI(TAG, "ServiceDiscoveryRequest %u bytes:", (unsigned)len);
+    PAL_LOGI(TAG, "ServiceDiscoveryRequest %u bytes:", (unsigned)len);
     while (pb_read_field(body, len, &pos, &f)) {
         if (f.wire == 0) {
-            ESP_LOGI(TAG, "  field %u (varint) = %llu", (unsigned)f.field, (unsigned long long)f.varint);
+            PAL_LOGI(TAG, "  field %u (varint) = %llu", (unsigned)f.field, (unsigned long long)f.varint);
         } else if (f.wire == 2) {
             /* Try to print as ASCII if printable, otherwise hex. */
             bool printable = true;
@@ -784,10 +782,10 @@ static void log_sd_request(const uint8_t *body, size_t len)
                 char tmp[96];
                 memcpy(tmp, f.p, f.len);
                 tmp[f.len] = '\0';
-                ESP_LOGI(TAG, "  field %u (str %u) = \"%s\"", (unsigned)f.field, (unsigned)f.len, tmp);
+                PAL_LOGI(TAG, "  field %u (str %u) = \"%s\"", (unsigned)f.field, (unsigned)f.len, tmp);
             } else {
-                ESP_LOGI(TAG, "  field %u (bytes %u):", (unsigned)f.field, (unsigned)f.len);
-                ESP_LOG_BUFFER_HEXDUMP(TAG, f.p, f.len > 64 ? 64 : f.len, ESP_LOG_INFO);
+                PAL_LOGI(TAG, "  field %u (bytes %u):", (unsigned)f.field, (unsigned)f.len);
+                PAL_LOG_HEXDUMP(TAG, f.p, f.len > 64 ? 64 : f.len);
             }
         }
     }
@@ -803,7 +801,7 @@ static esp_err_t handle_sd_request(int sock, aa_tls_t *tls,
     size_t resp_len;
     esp_err_t err = build_sd_response(scratch, scratch_cap, &resp_len);
     if (err != ESP_OK) return err;
-    ESP_LOGI(TAG, "ServiceDiscoveryResponse %u bytes", (unsigned)resp_len);
+    PAL_LOGI(TAG, "ServiceDiscoveryResponse %u bytes", (unsigned)resp_len);
 
     return send_encrypted(sock, tls, AA_CHANNEL_CONTROL, AA_MSG_SD_RESPONSE,
                           scratch, resp_len, cipher_buf, cipher_cap);
@@ -826,7 +824,7 @@ static esp_err_t handle_channel_open(int sock, aa_tls_t *tls,
             else if (f.field == 2) ch = (uint32_t)f.varint;
         }
     }
-    ESP_LOGI(TAG, "ChannelOpenRequest channel=%u priority=%u (replying on ch=%d)",
+    PAL_LOGI(TAG, "ChannelOpenRequest channel=%u priority=%u (replying on ch=%d)",
              (unsigned)ch, (unsigned)prio, reply_channel);
 
     /* ChannelOpenResponse{ status = OK (0) } — field 1, varint. */
@@ -848,7 +846,7 @@ static esp_err_t handle_channel_open(int sock, aa_tls_t *tls,
         size_t  ip = 0;
         pb_w_uint32(inner, sizeof(inner), &ip, 1, 0 /* UNRESTRICTED */);
         pb_w_submsg(evt, sizeof(evt), &ep, 13 /* driving_status */, inner, ip);
-        ESP_LOGI(TAG, "SensorEvent ch=2 DRIVING_STATUS=UNRESTRICTED (post-open)");
+        PAL_LOGI(TAG, "SensorEvent ch=2 DRIVING_STATUS=UNRESTRICTED (post-open)");
         err = send_encrypted(sock, tls, reply_channel, AA_MSG_SENSOR_EVENT,
                              evt, ep, cipher_buf, cipher_cap);
     }
@@ -885,7 +883,7 @@ static esp_err_t handle_shutdown_request(int sock, aa_tls_t *tls,
         if (f.wire == 0 && f.field == 1) reason = f.varint;
     }
     s_peer_shutdown_reason = (int)reason;
-    ESP_LOGI(TAG, "phone sent ShutdownRequest (reason %d) — ending the session, "
+    PAL_LOGI(TAG, "phone sent ShutdownRequest (reason %d) — ending the session, "
                   "not paging it back", (int)reason);
     /* Same as openauto: answer ShutdownResponse, then close from our side. */
     return send_encrypted(sock, tls, AA_CHANNEL_CONTROL, AA_MSG_SHUTDOWN_RESP,
@@ -978,7 +976,7 @@ static void handle_av_start(aa_channel_id_t ch,
         else if (f.wire == 0 && f.field == 2) config = (uint32_t)f.varint;
     }
     if (ch < 8) s_av_session[ch] = session;
-    ESP_LOGI(TAG, "AVChannelStart ch=%d session=%d config=%u",
+    PAL_LOGI(TAG, "AVChannelStart ch=%d session=%d config=%u",
              ch, (int)session, (unsigned)config);
 }
 
@@ -1029,13 +1027,13 @@ static esp_err_t av_ack_callback(void *ctx_v)
     av_ack_ctx_t *ctx = (av_ack_ctx_t *)ctx_v;
     if (!ctx) return ESP_ERR_INVALID_STATE;
     ensure_ssl_mutex();
-    if (xSemaphoreTakeRecursive(s_ssl_mutex, portMAX_DELAY) != pdTRUE) return ESP_FAIL;
+    if (!pal_mutex_lock(s_ssl_mutex)) return ESP_FAIL;
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (ctx->tls) {
         err = send_av_media_ack(ctx->sock, ctx->tls, ctx->ch,
                                 s_av_ack_cipher, AV_ACK_CIPHER_SIZE);
     }
-    xSemaphoreGiveRecursive(s_ssl_mutex);
+    pal_mutex_unlock(s_ssl_mutex);
     return err;
 }
 
@@ -1048,13 +1046,13 @@ static void video_stats_tick(size_t body_len)
     static int64_t  window_start_us;
     static uint32_t frames;
     static uint64_t bytes;
-    int64_t now = esp_timer_get_time();
+    int64_t now = pal_time_us();
     if (window_start_us == 0) window_start_us = now;
     frames += 1;
     bytes  += body_len;
     if (now - window_start_us >= 1000000) {
         /* 1 Hz video throughput — profiling aid. */
-        ESP_LOGD(TAG, "video stats: %u frames, %llu KiB in last %llu ms",
+        PAL_LOGD(TAG, "video stats: %u frames, %llu KiB in last %llu ms",
                  (unsigned)frames,
                  (unsigned long long)(bytes / 1024),
                  (unsigned long long)((now - window_start_us) / 1000));
@@ -1084,7 +1082,7 @@ static esp_err_t handle_sensor_start(int sock, aa_tls_t *tls,
         if (f.wire == 0 && f.field == 1) type = (uint32_t)f.varint;
         else if (f.wire == 0 && f.field == 2) interval = f.varint;
     }
-    ESP_LOGI(TAG, "SensorStartRequest ch=%d type=%u interval=%llu",
+    PAL_LOGI(TAG, "SensorStartRequest ch=%d type=%u interval=%llu",
              ch, (unsigned)type, (unsigned long long)interval);
 
     uint8_t resp[4];
@@ -1120,7 +1118,7 @@ static esp_err_t handle_sensor_start(int sock, aa_tls_t *tls,
     } else {
         return ESP_OK;
     }
-    ESP_LOGI(TAG, "SensorEvent ch=%d type=%u (initial)", ch, (unsigned)type);
+    PAL_LOGI(TAG, "SensorEvent ch=%d type=%u (initial)", ch, (unsigned)type);
     return send_encrypted(sock, tls, ch, AA_MSG_SENSOR_EVENT,
                           evt, ep, cipher_buf, cipher_cap);
 }
@@ -1141,7 +1139,7 @@ static esp_err_t handle_input_binding(int sock, aa_tls_t *tls,
         if (f.wire == 0) n_codes++;
         else if (f.wire == 2) n_codes += (int)f.len; /* upper bound for packed */
     }
-    ESP_LOGI(TAG, "BindingRequest ch=%d scan_codes~%d", ch, n_codes);
+    PAL_LOGI(TAG, "BindingRequest ch=%d scan_codes~%d", ch, n_codes);
 
     uint8_t resp[4];
     size_t  rp = 0;
@@ -1173,7 +1171,7 @@ static esp_err_t handle_av_setup(int sock, aa_tls_t *tls,
     while (pb_read_field(body, body_len, &pos, &f)) {
         if (f.wire == 0 && f.field == 1) type = (uint32_t)f.varint;
     }
-    ESP_LOGI(TAG, "MediaSetupRequest ch=%d type=%u", ch, (unsigned)type);
+    PAL_LOGI(TAG, "MediaSetupRequest ch=%d type=%u", ch, (unsigned)type);
 
     uint8_t resp[12];
     size_t  rp = 0;
@@ -1211,7 +1209,7 @@ static esp_err_t handle_av_setup(int sock, aa_tls_t *tls,
         uint8_t af[4];
         size_t  ap = 0;
         pb_w_uint32(af, sizeof(af), &ap, 1, 1 /* AUDIO_FOCUS_STATE_GAIN */);
-        ESP_LOGI(TAG, "AudioFocusResponse GAIN (unsolicited, post-media-setup)");
+        PAL_LOGI(TAG, "AudioFocusResponse GAIN (unsolicited, post-media-setup)");
         err = send_encrypted(sock, tls, AA_CHANNEL_CONTROL,
                              AA_MSG_AUDIO_FOCUS_RESP,
                              af, ap, cipher_buf, cipher_cap);
@@ -1228,7 +1226,7 @@ static esp_err_t handle_av_setup(int sock, aa_tls_t *tls,
         size_t  vp = 0;
         pb_w_uint32(vf, sizeof(vf), &vp, 1, 1 /* VIDEO_FOCUS_MODE_FOCUSED */);
         pb_w_bool  (vf, sizeof(vf), &vp, 2, false);
-        ESP_LOGI(TAG, "VideoFocus ch=%d FOCUSED unrequested=false", ch);
+        PAL_LOGI(TAG, "VideoFocus ch=%d FOCUSED unrequested=false", ch);
         err = send_encrypted(sock, tls, ch, AA_MSG_AV_VIDEO_FOCUS_IND,
                              vf, vp, cipher_buf, cipher_cap);
         if (err != ESP_OK) return err;
@@ -1254,7 +1252,7 @@ static esp_err_t handle_audio_focus(int sock, aa_tls_t *tls,
      * ~30 ms intervals because the response contradicts the request's intent.
      * LOSS keeps the phone quiet — that's the wire-correct mapping. */
     uint32_t state = (type == 4) ? 3 /* LOSS */ : 1 /* GAIN */;
-    ESP_LOGI(TAG, "AudioFocusRequest type=%u → state=%u", (unsigned)type, (unsigned)state);
+    PAL_LOGI(TAG, "AudioFocusRequest type=%u → state=%u", (unsigned)type, (unsigned)state);
 
     uint8_t resp[4];
     size_t  rp = 0;
@@ -1389,18 +1387,18 @@ static void mic_pcm_cb(const int16_t *pcm, size_t samples,
     mic_ctx_t *ctx = (mic_ctx_t *)ctx_v;
     if (!ctx) return;
     ensure_ssl_mutex();
-    if (xSemaphoreTakeRecursive(s_ssl_mutex, portMAX_DELAY) != pdTRUE) return;
+    if (!pal_mutex_lock(s_ssl_mutex)) return;
     if (!ctx->open || !ctx->tls) {
-        xSemaphoreGiveRecursive(s_ssl_mutex);
+        pal_mutex_unlock(s_ssl_mutex);
         return;
     }
     uint32_t acked = __atomic_load_n(&ctx->acked, __ATOMIC_RELAXED);
     if (acked > 0 && ctx->sent - acked > MIC_MAX_OUTSTANDING) {
         if (ctx->dropped++ == 0) {
-            ESP_LOGW(TAG, "mic: phone stopped acking (%u sent / %u acked) — dropping",
+            PAL_LOGW(TAG, "mic: phone stopped acking (%u sent / %u acked) — dropping",
                      (unsigned)ctx->sent, (unsigned)acked);
         }
-        xSemaphoreGiveRecursive(s_ssl_mutex);
+        pal_mutex_unlock(s_ssl_mutex);
         return;
     }
 
@@ -1417,9 +1415,9 @@ static void mic_pcm_cb(const int16_t *pcm, size_t samples,
     if (err == ESP_OK) {
         ctx->sent++;
     } else if (ctx->send_fail++ < 3) {
-        ESP_LOGW(TAG, "mic: send failed: %s", esp_err_to_name(err));
+        PAL_LOGW(TAG, "mic: send failed: %s", esp_err_to_name(err));
     }
-    xSemaphoreGiveRecursive(s_ssl_mutex);
+    pal_mutex_unlock(s_ssl_mutex);
 }
 
 /* AVInputOpenRequest{ open=1, anc=2, ec=3, max_unacked=4 }
@@ -1446,7 +1444,7 @@ static esp_err_t handle_av_input_open(int sock, aa_tls_t *tls,
         default: break;
         }
     }
-    ESP_LOGI(TAG, "AVInputOpenRequest ch=%d open=%d anc=%d ec=%d max_unacked=%u",
+    PAL_LOGI(TAG, "AVInputOpenRequest ch=%d open=%d anc=%d ec=%d max_unacked=%u",
              ch, (int)open, (int)anc, (int)ec, (unsigned)max_unacked);
 
     uint32_t value = 0;
@@ -1456,23 +1454,23 @@ static esp_err_t handle_av_input_open(int sock, aa_tls_t *tls,
          * pointer are fresh. stop() joins the capture task, so nothing
          * touches s_mic_ctx while we rewrite it. */
         mic_capture_stop();
-        if (xSemaphoreTakeRecursive(s_ssl_mutex, portMAX_DELAY) == pdTRUE) {
+        if (pal_mutex_lock(s_ssl_mutex)) {
             s_mic_ctx = (mic_ctx_t){ .sock = sock, .tls = tls, .ch = ch, .open = true };
-            xSemaphoreGiveRecursive(s_ssl_mutex);
+            pal_mutex_unlock(s_ssl_mutex);
         }
         esp_err_t e = mic_capture_start(mic_pcm_cb, &s_mic_ctx);
         if (e != ESP_OK) {
-            ESP_LOGW(TAG, "mic open failed: %s", esp_err_to_name(e));
+            PAL_LOGW(TAG, "mic open failed: %s", esp_err_to_name(e));
             s_mic_ctx.open = false;
             value = 1;
         }
     } else {
-        if (xSemaphoreTakeRecursive(s_ssl_mutex, portMAX_DELAY) == pdTRUE) {
+        if (pal_mutex_lock(s_ssl_mutex)) {
             s_mic_ctx.open = false;
-            xSemaphoreGiveRecursive(s_ssl_mutex);
+            pal_mutex_unlock(s_ssl_mutex);
         }
         mic_capture_stop();
-        ESP_LOGI(TAG, "mic closed: sent=%u acked=%u dropped=%u",
+        PAL_LOGI(TAG, "mic closed: sent=%u acked=%u dropped=%u",
                  (unsigned)s_mic_ctx.sent,
                  (unsigned)__atomic_load_n(&s_mic_ctx.acked, __ATOMIC_RELAXED),
                  (unsigned)s_mic_ctx.dropped);
@@ -1503,7 +1501,7 @@ static esp_err_t handle_av_input_open(int sock, aa_tls_t *tls,
 
 static int                s_idr_sock = -1;
 static aa_tls_t          *s_idr_tls;
-static esp_timer_handle_t s_idr_timer;
+static pal_timer_t s_idr_timer;
 static uint8_t            s_idr_cipher[IDR_CIPHER_SIZE];
 
 static void idr_timer_cb(void *arg)
@@ -1522,7 +1520,7 @@ static void idr_timer_cb(void *arg)
                                  AA_MSG_AV_VIDEO_FOCUS_IND,
                                  vf, vp, s_idr_cipher, IDR_CIPHER_SIZE);
     if (e != ESP_OK) {
-        ESP_LOGW(TAG, "idr_request: send failed: %s", esp_err_to_name(e));
+        PAL_LOGW(TAG, "idr_request: send failed: %s", esp_err_to_name(e));
     }
 }
 
@@ -1531,24 +1529,20 @@ static void idr_timer_start(int sock, aa_tls_t *tls)
     s_idr_sock = sock;
     s_idr_tls  = tls;
     if (!s_idr_timer) {
-        const esp_timer_create_args_t args = {
-            .callback = idr_timer_cb,
-            .name = "aa_idr_req",
-        };
-        if (esp_timer_create(&args, &s_idr_timer) != ESP_OK) {
-            ESP_LOGW(TAG, "idr_request: timer create failed");
-            s_idr_timer = NULL;
+        s_idr_timer = pal_timer_create("aa_idr_req", idr_timer_cb, NULL);
+        if (!s_idr_timer) {
+            PAL_LOGW(TAG, "idr_request: timer create failed");
             return;
         }
     }
-    esp_timer_start_periodic(s_idr_timer, IDR_REQ_PERIOD_US);
-    ESP_LOGI(TAG, "idr_request: timer armed @ %u ms",
+    pal_timer_start_periodic(s_idr_timer, IDR_REQ_PERIOD_US);
+    PAL_LOGI(TAG, "idr_request: timer armed @ %u ms",
              (unsigned)(IDR_REQ_PERIOD_US / 1000));
 }
 
 static void idr_timer_stop(void)
 {
-    if (s_idr_timer) esp_timer_stop(s_idr_timer);
+    if (s_idr_timer) pal_timer_stop(s_idr_timer);
     s_idr_sock = -1;
     s_idr_tls  = NULL;
 }
@@ -1561,7 +1555,7 @@ static void idr_timer_stop(void)
 static esp_err_t send_ping(int sock, aa_tls_t *tls,
                            uint8_t *cipher_buf, size_t cipher_cap)
 {
-    uint64_t now_us = (uint64_t)esp_timer_get_time();
+    uint64_t now_us = (uint64_t)pal_time_us();
     uint8_t body[16];
     size_t  bp = 0;
     pb_w_uint64(body, sizeof(body), &bp, 1, now_us);
@@ -1588,7 +1582,7 @@ esp_err_t aa_service_run(int sock, aa_tls_t *tls)
 
     touch_send_ctx_t touch_ctx = { .sock = sock, .tls = tls, .cipher = tx_cipher };
     if (touch_input_start(touch_send_event, &touch_ctx) != ESP_OK) {
-        ESP_LOGW(TAG, "touch_input_start failed — input channel will be silent");
+        PAL_LOGW(TAG, "touch_input_start failed — input channel will be silent");
     }
 
     /* idr_timer_start(sock, tls);  -- VideoFocusIndication doesn't trigger
@@ -1602,11 +1596,11 @@ esp_err_t aa_service_run(int sock, aa_tls_t *tls)
         err = recv_decrypted(sock, tls, &ch, cipher, CIPHER_BUF_SIZE,
                              plain, PLAIN_BUF_SIZE, &msg, &plen);
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "recv_decrypted: %s", esp_err_to_name(err));
+            PAL_LOGW(TAG, "recv_decrypted: %s", esp_err_to_name(err));
             break;
         }
         if (plen < 2) {
-            ESP_LOGW(TAG, "short message %u on ch %d", (unsigned)plen, ch);
+            PAL_LOGW(TAG, "short message %u on ch %d", (unsigned)plen, ch);
             continue;
         }
         uint16_t msg_id = ((uint16_t)msg[0] << 8) | msg[1];
@@ -1619,7 +1613,7 @@ esp_err_t aa_service_run(int sock, aa_tls_t *tls)
                         (ch == AA_CHANNEL_CONTROL && msg_id == AA_MSG_PING_REQUEST);
         if (!rx_noisy) {
             /* One line per inbound AA message — handshake debug only. */
-            ESP_LOGD(TAG, "rx ch=%d msg=0x%04x len=%u",
+            PAL_LOGD(TAG, "rx ch=%d msg=0x%04x len=%u",
                      ch, msg_id, (unsigned)body_len);
         }
 
@@ -1653,7 +1647,7 @@ esp_err_t aa_service_run(int sock, aa_tls_t *tls)
                 }
                 break;
             default:
-                ESP_LOGW(TAG, "control msg 0x%04x — not handled yet", msg_id);
+                PAL_LOGW(TAG, "control msg 0x%04x — not handled yet", msg_id);
                 break;
             }
         } else if (msg_id == AA_MSG_CHANNEL_OPEN_REQ) {
@@ -1733,13 +1727,13 @@ esp_err_t aa_service_run(int sock, aa_tls_t *tls)
                 handled = true;
             }
             if (!handled) {
-                ESP_LOGW(TAG, "ch %d msg 0x%04x — not handled yet", ch, msg_id);
-                ESP_LOG_BUFFER_HEXDUMP(TAG, body, body_len > 32 ? 32 : body_len, ESP_LOG_DEBUG);
+                PAL_LOGW(TAG, "ch %d msg 0x%04x — not handled yet", ch, msg_id);
+                PAL_LOG_HEXDUMP(TAG, body, body_len > 32 ? 32 : body_len);
             }
         }
 
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "handler failed: %s", esp_err_to_name(err));
+            PAL_LOGE(TAG, "handler failed: %s", esp_err_to_name(err));
             break;
         }
     }
@@ -1753,12 +1747,12 @@ done:
     /* Detach the deferred AV acks from this session's TLS context before the
      * caller frees it — see av_ack_callback. */
     ensure_ssl_mutex();
-    if (xSemaphoreTakeRecursive(s_ssl_mutex, portMAX_DELAY) == pdTRUE) {
+    if (pal_mutex_lock(s_ssl_mutex)) {
         s_av_ack_ctx.tls  = NULL;
         s_av_ack_ctx.sock = -1;
         s_mic_ctx.open    = false;
         s_mic_ctx.tls     = NULL;
-        xSemaphoreGiveRecursive(s_ssl_mutex);
+        pal_mutex_unlock(s_ssl_mutex);
     }
     recv_partial_reset();
     free(cipher); free(plain); free(scratch); free(tx_cipher);

@@ -11,9 +11,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "bsp/esp-bsp.h"
-#include "esp_err.h"
-#include "esp_log.h"
+#include "pal_err.h"
+#include "pal_log.h"
+#include "pal_ui.h"
 #include "lvgl.h"
 #include "ui_geom.h"
 
@@ -148,7 +148,7 @@ static void path_join(char *out, size_t out_sz,
         strlcat(out, "/", out_sz);
     }
     if (strlcat(out, name, out_sz) >= out_sz) {
-        ESP_LOGW(TAG, "path truncated: %s/%s", dir, name);
+        PAL_LOGW(TAG, "path truncated: %s/%s", dir, name);
     }
 }
 
@@ -660,13 +660,13 @@ static void on_rename_save(lv_event_t *e)
     path_join(dst, sizeof dst, parent, new_name);
 
     if (rename(s_st.selected_path, dst) != 0) {
-        ESP_LOGW(TAG, "rename %s -> %s failed: errno=%d",
+        PAL_LOGW(TAG, "rename %s -> %s failed: errno=%d",
                  s_st.selected_path, dst, errno);
         lv_label_set_text_fmt(s_st.modal_msg_lbl,
                               "Rename failed (errno %d)", errno);
         return;
     }
-    ESP_LOGI(TAG, "renamed %s -> %s", s_st.selected_path, dst);
+    PAL_LOGI(TAG, "renamed %s -> %s", s_st.selected_path, dst);
     dismiss_modal();
     list_dir_render();
     show_toast("Renamed");
@@ -876,7 +876,7 @@ static void open_image_view_modal(void)
     lv_img_header_t hdr = {0};
     lv_res_t hr = lv_img_decoder_get_info(lvpath, &hdr);
     if (hr != LV_RES_OK || hdr.w == 0 || hdr.h == 0) {
-        ESP_LOGW(TAG, "image decoder rejected %s (res=%d)", lvpath, hr);
+        PAL_LOGW(TAG, "image decoder rejected %s (res=%d)", lvpath, hr);
         dismiss_modal();
         show_toast("Cannot decode image");
         return;
@@ -929,7 +929,7 @@ static void on_delete_yes(lv_event_t *e)
 {
     (void)e;
     if (unlink(s_st.selected_path) != 0) {
-        ESP_LOGW(TAG, "unlink %s failed: errno=%d",
+        PAL_LOGW(TAG, "unlink %s failed: errno=%d",
                  s_st.selected_path, errno);
         dismiss_modal();
         char toast[80];
@@ -937,7 +937,7 @@ static void on_delete_yes(lv_event_t *e)
         show_toast(toast);
         return;
     }
-    ESP_LOGI(TAG, "deleted %s", s_st.selected_path);
+    PAL_LOGI(TAG, "deleted %s", s_st.selected_path);
     dismiss_modal();
     list_dir_render();
     show_toast("Deleted");
@@ -983,7 +983,7 @@ static void on_move_here(lv_event_t *e)
         return;
     }
     if (rename(s_st.move_src, dst) != 0) {
-        ESP_LOGW(TAG, "move %s -> %s failed: errno=%d",
+        PAL_LOGW(TAG, "move %s -> %s failed: errno=%d",
                  s_st.move_src, dst, errno);
         char toast[96];
         snprintf(toast, sizeof toast, "Move failed (errno %d)", errno);
@@ -992,7 +992,7 @@ static void on_move_here(lv_event_t *e)
         list_dir_render();
         return;
     }
-    ESP_LOGI(TAG, "moved %s -> %s", s_st.move_src, dst);
+    PAL_LOGI(TAG, "moved %s -> %s", s_st.move_src, dst);
     exit_move_mode();
     list_dir_render();
     show_toast("Moved");
@@ -1056,7 +1056,7 @@ static void on_close(lv_event_t *e)
 void files_screen_show(void)
 {
     if (s_st.screen) {
-        ESP_LOGW(TAG, "already visible — ignoring duplicate open");
+        PAL_LOGW(TAG, "already visible — ignoring duplicate open");
         return;
     }
 
@@ -1065,15 +1065,15 @@ void files_screen_show(void)
      * card can't stall rendering. No card / mount failure → /sdcard is simply
      * omitted from the synthetic root. Also kick the internal LittleFS mount
      * (async) so /vescfs becomes browsable. */
-    esp_err_t sderr = bsp_sdcard_mount();
-    bool sd_ok = (sderr == ESP_OK || sderr == ESP_ERR_INVALID_STATE);
+    pal_err_t sderr = pal_storage_mount();
+    bool sd_ok = (sderr == PAL_OK);
     if (!sd_ok) {
-        ESP_LOGI(TAG, "no SD card (mount rc=0x%x) — /sdcard hidden", sderr);
+        PAL_LOGI(TAG, "no SD card (mount rc=0x%x) — /sdcard hidden", sderr);
     }
     app_fs_ensure();
 
-    if (bsp_display_lock(1000) != ESP_OK) {
-        ESP_LOGE(TAG, "display lock timeout");
+    if (!pal_ui_lock(1000)) {
+        PAL_LOGE(TAG, "display lock timeout");
         return;
     }
 
@@ -1153,6 +1153,6 @@ void files_screen_show(void)
     list_dir_render();
 
     lv_scr_load(s_st.screen);
-    bsp_display_unlock();
-    ESP_LOGI(TAG, "shown");
+    pal_ui_unlock();
+    PAL_LOGI(TAG, "shown");
 }
