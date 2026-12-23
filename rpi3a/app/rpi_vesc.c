@@ -2,9 +2,11 @@
 #include "rpi_vesc.h"
 #include "rpi_tick.h"
 #include "custom.h"
+#include "dashboard_theme.h"
 #include "settings_wrapper.h"
 #include "vesc_can/buffer.h"
 #include "vesc_can/crc.h"
+#include "vesc_odo_persist.h"
 #include "lvgl/lvgl.h"
 
 #include <errno.h>
@@ -523,23 +525,52 @@ void rpi_vesc_apply_can_bitrate(uint8_t speed_index)
     fprintf(stderr, "rpi_vesc: applied can0 bitrate %lu bps (rc=%d)\n", bps, rc);
 }
 
+static bool s_zeros_pushed = false;
+
+static void push_zeros_locked(void)
+{
+    int bmode = (int)settings_wrapper_get_battery_calc_mode();
+    update_speed(0.0f);
+    update_current(0.0f);
+    update_battery_proc(bmode == 2 /* BMS */ ? NAN : 0.0f);
+    update_trip(0.0f);
+    update_range(bmode == BATTERY_CALC_MODE_DIRECT ? NAN : 0.0f);
+    update_temp_fet(0.0f);
+    update_temp_motor(0.0f);
+    update_amp_hours(0.0f);
+    update_battery_temp(0.0f);
+    update_battery_voltage(0.0f);
+    update_odometer(odo_persist_get_km());
+    update_fps(0);
+    hide_mode_text();
+    update_cruise_control_status(false);
+}
+
 static void ui_update_timer_cb(lv_timer_t *t)
 {
     (void)t;
+    if (lv_scr_act() != dashboard_theme_active_screen()) {
+        return;
+    }
+
     uint32_t now = rpi_tick_ms();
 
-    /* FPS & uptime */
+    /* FPS */
     s_fps_frames++;
     if (now - s_fps_last_ms >= 1000U) {
         s_last_fps = (int)(s_fps_frames * 1000U / (now - s_fps_last_ms));
         s_fps_frames = 0;
         s_fps_last_ms = now;
         update_fps(s_last_fps);
-        update_uptime(now / 1000U);
     }
 
     if (dashboard_demo_is_active()) {
+        s_zeros_pushed = false;
         return;
+    }
+    if (!s_zeros_pushed) {
+        push_zeros_locked();
+        s_zeros_pushed = true;
     }
 
     rpi_vesc_state_t st;
@@ -549,6 +580,9 @@ static void ui_update_timer_cb(lv_timer_t *t)
 
     bool connected = st.valid && ((now - st.last_rx_ms) < 2000U);
     update_esc_connection_status(connected);
+    update_odometer(odo_persist_get_km());
+    hide_mode_text();
+    update_cruise_control_status(false);
 
     if (!connected) {
         return;
@@ -562,6 +596,7 @@ static void ui_update_timer_cb(lv_timer_t *t)
     update_temp_fet(st.temp_fet);
     update_temp_motor(st.temp_motor);
     update_amp_hours(st.amp_hours);
+    update_uptime(now);
 
     float cap = settings_wrapper_get_battery_capacity();
     if (cap > 0.1f) {

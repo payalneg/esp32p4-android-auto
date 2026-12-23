@@ -54,14 +54,11 @@ static void on_signal(int sig)
     s_running = 0;
 }
 
-/* Keep the original Montserrat default font on dashboard screens while
- * LV_FONT_DEFAULT (Orbitron) applies globally to Settings and all submenus.
- * Also attach/detach the original ESP32-P4 music_info_view (album art + controls). */
+/* Attach/detach the original ESP32-P4 music_info_view (album art + controls)
+ * whenever the active dashboard theme screen changes. */
 static void on_dashboard_theme_switched(lv_obj_t *new_screen, lv_obj_t *music_tile)
 {
-    if (new_screen) {
-        lv_obj_set_style_text_font(new_screen, &lv_font_montserrat_14, 0);
-    }
+    (void)new_screen;
     music_info_view_detach();
     if (music_tile && settings_wrapper_get_music_widget_enabled()) {
         music_info_view_set_buttons_visible(settings_wrapper_get_music_buttons_enabled());
