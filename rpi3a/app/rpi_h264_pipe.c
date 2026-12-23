@@ -1,0 +1,180 @@
+#define _DEFAULT_SOURCE
+#include "h264_pipe.h"
+#include "display_video.h"
+#include "rpi_fbdev.h"
+
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef RPI_HAVE_FFMPEG
+#include <libavcodec/avcodec.h>
+#include <libavutil/frame.h>
+#include <libavutil/imgutils.h>
+#endif
+
+#define QUEUE_CAP 8
+
+typedef struct {
+    uint8_t           *data;
+    size_t             len;
+    h264_pipe_ack_cb_t ack_cb;
+    void              *ack_ctx;
+} h264_item_t;
+
+static pthread_mutex_t s_q_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  s_q_not_empty = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  s_q_not_full  = PTHREAD_COND_INITIALIZER;
+static h264_item_t     s_queue[QUEUE_CAP];
+static int             s_q_head = 0;
+static int             s_q_tail = 0;
+static int             s_q_count = 0;
+static bool            s_inited = false;
+static pthread_t       s_dec_tid;
+
+#ifdef RPI_HAVE_FFMPEG
+static AVCodecContext *s_ctx = NULL;
+static AVFrame        *s_frame = NULL;
+static AVPacket       *s_pkt = NULL;
+static uint8_t        *s_i420_buf = NULL;
+static size_t          s_i420_cap = 0;
+
+static void present_avframe(const AVFrame *f)
+{
+    if (!f || f->width <= 0 || f->height <= 0) return;
+    int w = f->width;
+    int h = f->height;
+    size_t y_sz  = (size_t)w * (size_t)h;
+    size_t uv_sz = ((size_t)w / 2U) * ((size_t)h / 2U);
+    size_t need  = y_sz + uv_sz * 2U;
+
+    if (need > s_i420_cap) {
+        uint8_t *nb = (uint8_t *)realloc(s_i420_buf, need);
+        if (!nb) return;
+        s_i420_buf = nb;
+        s_i420_cap = need;
+    }
+
+    uint8_t *dst = s_i420_buf;
+    for (int r = 0; r < h; r++) {
+        memcpy(dst, f->data[0] + r * f->linesize[0], (size_t)w);
+        dst += w;
+    }
+    int cw = w / 2;
+    int ch = h / 2;
+    for (int r = 0; r < ch; r++) {
+        memcpy(dst, f->data[1] + r * f->linesize[1], (size_t)cw);
+        dst += cw;
+    }
+    for (int r = 0; r < ch; r++) {
+        memcpy(dst, f->data[2] + r * f->linesize[2], (size_t)cw);
+        dst += cw;
+    }
+
+    display_video_show_yuv420(s_i420_buf, (uint16_t)w, (uint16_t)h);
+}
+#endif
+
+static void *decoder_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&s_q_mtx);
+        while (s_q_count == 0) {
+            pthread_cond_wait(&s_q_not_empty, &s_q_mtx);
+        }
+        h264_item_t item = s_queue[s_q_head];
+        s_q_head = (s_q_head + 1) % QUEUE_CAP;
+        s_q_count--;
+        pthread_cond_signal(&s_q_not_full);
+        pthread_mutex_unlock(&s_q_mtx);
+
+#ifdef RPI_HAVE_FFMPEG
+        if (s_ctx && s_pkt && s_frame && item.data && item.len > 0) {
+            av_packet_unref(s_pkt);
+            if (av_new_packet(s_pkt, (int)item.len) == 0) {
+                memcpy(s_pkt->data, item.data, item.len);
+                if (avcodec_send_packet(s_ctx, s_pkt) == 0) {
+                    while (avcodec_receive_frame(s_ctx, s_frame) == 0) {
+                        present_avframe(s_frame);
+                        av_frame_unref(s_frame);
+                    }
+                }
+            }
+        }
+#endif
+        free(item.data);
+        if (item.ack_cb) {
+            item.ack_cb(item.ack_ctx);
+        }
+    }
+    return NULL;
+}
+
+esp_err_t h264_pipe_init(void)
+{
+    if (s_inited) return ESP_OK;
+
+#ifdef RPI_HAVE_FFMPEG
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if (!codec) {
+        fprintf(stderr, "rpi_h264: H.264 decoder not found in libavcodec\n");
+        return ESP_FAIL;
+    }
+    s_ctx = avcodec_alloc_context3(codec);
+    if (!s_ctx) return ESP_ERR_NO_MEM;
+    s_ctx->thread_count = 4;
+    s_ctx->thread_type  = FF_THREAD_SLICE;
+    s_ctx->flags       |= AV_CODEC_FLAG_LOW_DELAY;
+    if (avcodec_open2(s_ctx, codec, NULL) < 0) {
+        fprintf(stderr, "rpi_h264: avcodec_open2 failed\n");
+        avcodec_free_context(&s_ctx);
+        return ESP_FAIL;
+    }
+    s_frame = av_frame_alloc();
+    s_pkt   = av_packet_alloc();
+    fprintf(stderr, "rpi_h264: FFmpeg H.264 decoder initialized (4-thread slice low-delay)\n");
+#else
+    fprintf(stderr, "rpi_h264: built without FFmpeg (stub mode)\n");
+#endif
+
+    if (pthread_create(&s_dec_tid, NULL, decoder_thread, NULL) != 0) {
+        return ESP_FAIL;
+    }
+    pthread_detach(s_dec_tid);
+    s_inited = true;
+    return ESP_OK;
+}
+
+void h264_pipe_push(const uint8_t *data, size_t len,
+                    h264_pipe_ack_cb_t ack_cb, void *ack_ctx)
+{
+    if (!s_inited) {
+        if (ack_cb) ack_cb(ack_ctx);
+        return;
+    }
+
+    uint8_t *copy = NULL;
+    if (data && len > 0) {
+        copy = (uint8_t *)malloc(len);
+        if (copy) {
+            memcpy(copy, data, len);
+        }
+    }
+
+    pthread_mutex_lock(&s_q_mtx);
+    while (s_q_count == QUEUE_CAP) {
+        pthread_cond_wait(&s_q_not_full, &s_q_mtx);
+    }
+    s_queue[s_q_tail].data    = copy;
+    s_queue[s_q_tail].len     = copy ? len : 0;
+    s_queue[s_q_tail].ack_cb  = ack_cb;
+    s_queue[s_q_tail].ack_ctx = ack_ctx;
+    s_q_tail = (s_q_tail + 1) % QUEUE_CAP;
+    s_q_count++;
+    pthread_cond_signal(&s_q_not_empty);
+    pthread_mutex_unlock(&s_q_mtx);
+}

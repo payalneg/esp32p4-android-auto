@@ -1,0 +1,33 @@
+[all]
+start_file=start.elf
+fixup_file=fixup.dat
+kernel=Image
+arm_64bit=1
+device_tree=bcm2837-rpi-3-a-plus-sd-dma.dtb
+gpu_mem=64
+disable_overscan=1
+disable_splash=1
+boot_delay=0
+dtparam=audio=off
+camera_auto_detect=0
+enable_tvout=0
+
+# Debug UART on GPIO14 and GPIO15 (keep PL011 for Bluetooth).
+enable_uart=1
+uart_2ndstage=1
+dtoverlay=pi3a-mini-uart-console
+#dtoverlay=pi3a-sdhost-pio
+core_freq=250
+
+# USB mode selector on GPIO5 (Pin 29, BCM2837 hardware pull-up at boot):
+#   Pin 29 (GPIO5) + Pin 30 (GND) JUMPERED (LOW) -> USB Peripheral / RNDIS debug SSH (192.168.7.2)
+#   Pin 29 (GPIO5) OPEN (HIGH)                   -> USB Host mode (VESC over USB /dev/ttyACM0)
+[gpio5=0]
+dtoverlay=dwc2,dr_mode=peripheral
+[gpio5=1]
+dtoverlay=dwc2,dr_mode=host
+[all]
+
+# SPI0 CAN controller (MCP2515 with 8 MHz crystal, INT on GPIO25 / Pin 22).
+dtparam=spi=on
+dtoverlay=mcp2515-can0,oscillator=8000000,interrupt=25

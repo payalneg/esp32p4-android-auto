@@ -1,0 +1,146 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          vesc-display
+# Required-Start:    $local_fs
+# Required-Stop:     $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Super VESC Display (LVGL on /dev/fb0 + raspberrypi-ts)
+### END INIT INFO
+
+DAEMON=/usr/bin/vesc-display
+NAME=vesc-display
+PIDFILE=/var/run/${NAME}.pid
+LOGFILE=/var/log/${NAME}.log
+DTBO=/lib/firmware/overlays/rpi-ft5406.dtbo
+OVERLAY_DIR=/sys/kernel/config/device-tree/overlays/pi-touch
+BL_DTBO=/lib/firmware/overlays/rpi-backlight.dtbo
+BL_OVERLAY_DIR=/sys/kernel/config/device-tree/overlays/pi-backlight
+
+setup_touch() {
+    # Load touchscreen driver module
+    modprobe raspberrypi-ts 2>/dev/null || true
+
+    # Mount configfs if not already mounted
+    if [ ! -d /sys/kernel/config/device-tree ]; then
+        mount -t configfs none /sys/kernel/config 2>/dev/null || true
+    fi
+
+    # Apply FT5406 firmware touchscreen overlay if not already active
+    if ! grep -qsx raspberrypi-ts /sys/class/input/event*/device/name 2>/dev/null; then
+        if [ -f "${DTBO}" ] && [ -d /sys/kernel/config/device-tree/overlays ]; then
+            if [ ! -d "${OVERLAY_DIR}" ]; then
+                mkdir -p "${OVERLAY_DIR}"
+                cat "${DTBO}" > "${OVERLAY_DIR}/dtbo" || true
+            fi
+        fi
+    fi
+
+    # Load DSI backlight driver & overlay so /sys/class/backlight/rpi_backlight is available
+    modprobe rpi_backlight 2>/dev/null || true
+    if [ ! -d /sys/class/backlight/rpi_backlight ]; then
+        if [ -f "${BL_DTBO}" ] && [ -d /sys/kernel/config/device-tree/overlays ]; then
+            if [ ! -d "${BL_OVERLAY_DIR}" ]; then
+                mkdir -p "${BL_OVERLAY_DIR}"
+                cat "${BL_DTBO}" > "${BL_OVERLAY_DIR}/dtbo" || true
+            fi
+        fi
+    fi
+
+    # Wait up to 3 seconds for the input device to appear
+    i=0
+    while [ "$i" -lt 30 ]; do
+        for dev in /sys/class/input/event*; do
+            [ -r "${dev}/device/name" ] || continue
+            if [ "$(cat "${dev}/device/name")" = "raspberrypi-ts" ]; then
+                TOUCH_DEV="/dev/input/${dev##*/}"
+                export TOUCH_DEV
+                return 0
+            fi
+        done
+        i=$((i + 1))
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    return 0
+}
+
+start() {
+    printf "Starting %s: " "${NAME}"
+    if [ ! -x "${DAEMON}" ]; then
+        echo "SKIP (${DAEMON} not found)"
+        return 0
+    fi
+
+    setup_touch
+
+    # Ensure persistent app storage directory exists (used by VESC config backups & Files screen)
+    mkdir -p /vescfs
+
+    # Hide tty1 cursor and blank console text
+    if [ -c /dev/tty1 ]; then
+        printf '\033[?25l' > /dev/tty1 2>/dev/null || true
+    fi
+
+    start-stop-daemon -S -q -b -m -p "${PIDFILE}" \
+        -x /bin/sh -- -c "while true; do
+            ${DAEMON} >>${LOGFILE} 2>&1
+            RC=\$?
+            if [ \$RC -eq 42 ]; then
+                echo 'S90vesc-display: OTA restart requested, relaunching...' >>${LOGFILE}
+                sleep 0.5 2>/dev/null || sleep 1
+                continue
+            fi
+            if [ \$RC -ne 0 ] && [ -f /vescfs/.ota_pending ] && [ -x ${DAEMON}.prev ]; then
+                echo \"S90vesc-display: new binary exited \$RC before confirm — rolling back to ${DAEMON}.prev\" >>${LOGFILE}
+                cp -f ${DAEMON}.prev ${DAEMON}.rb && chmod 755 ${DAEMON}.rb && mv -f ${DAEMON}.rb ${DAEMON}
+                rm -f /vescfs/.ota_pending
+                sync
+                sleep 1
+                continue
+            fi
+            break
+        done"
+    status=$?
+    if [ "$status" -eq 0 ]; then
+        echo "OK"
+    else
+        echo "FAIL"
+    fi
+    return "$status"
+}
+
+stop() {
+    printf "Stopping %s: " "${NAME}"
+    start-stop-daemon -K -q -p "${PIDFILE}" 2>/dev/null || true
+    killall "${NAME}" 2>/dev/null || true
+    sleep 1
+    killall -9 "${NAME}" 2>/dev/null || true
+    rm -f "${PIDFILE}"
+    echo "OK"
+}
+
+case "$1" in
+    start)
+        start
+        ;;
+    stop)
+        stop
+        ;;
+    restart|reload)
+        stop
+        sleep 1
+        start
+        ;;
+    status)
+        if [ -f "${PIDFILE}" ] && kill -0 "$(cat "${PIDFILE}")" 2>/dev/null; then
+            echo "${NAME} is running (pid $(cat "${PIDFILE}"))"
+        else
+            echo "${NAME} is not running"
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

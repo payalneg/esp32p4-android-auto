@@ -1,0 +1,22 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "raspberrypi,3-model-a-plus", "brcm,bcm2837";
+
+	fragment@0 {
+		target-path = "/aliases";
+		__overlay__ {
+			/* The Pi firmware treats serial0 as the primary UART. */
+			serial0 = "/soc/serial@7e215040";
+			serial1 = "/soc/serial@7e201000";
+		};
+	};
+
+	fragment@1 {
+		target-path = "/chosen";
+		__overlay__ {
+			stdout-path = "serial0:115200n8";
+		};
+	};
+};

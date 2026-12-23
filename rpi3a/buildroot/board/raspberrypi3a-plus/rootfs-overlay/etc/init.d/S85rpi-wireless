@@ -1,0 +1,98 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          rpi-wireless
+# Required-Start:    $local_fs
+# Required-Stop:
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: RPi 3A+ WiFi AP (hostapd/dnsmasq), BT Classic (AA RFCOMM SDP), CAN/USB
+### END INIT INFO
+
+case "$1" in
+    start)
+        printf "Starting RPi 3A+ wireless & buses: "
+        modprobe brcmfmac 2>/dev/null || true
+        modprobe hci_uart 2>/dev/null || true
+        modprobe rfcomm 2>/dev/null || true
+        modprobe can 2>/dev/null || true
+        modprobe can_raw 2>/dev/null || true
+        modprobe cdc_acm 2>/dev/null || true
+
+        # Bring up SocketCAN (can0) if a CAN transceiver (e.g. MCP2515 SPI or USB-CAN) is present
+        if [ -d /sys/class/net/can0 ]; then
+            ip link set can0 down 2>/dev/null || true
+            ip link set can0 type can bitrate "${CAN_BITRATE:-500000}" 2>/dev/null || true
+            ip link set can0 up 2>/dev/null || true
+        fi
+
+        # Compute AA SSID from wlan0 MAC (matches ESP32-P4: AAHU-<last4hexMAC>)
+        SSID="AAHU-RPI3"
+        if [ -r /sys/class/net/wlan0/address ]; then
+            TAIL4="$(cat /sys/class/net/wlan0/address | awk -F: '{printf "%s%s", toupper($5), toupper($6)}')"
+            if [ -n "$TAIL4" ]; then
+                SSID="AAHU-${TAIL4}"
+            fi
+        fi
+
+        # Bring up WiFi AP for Android Auto Wireless (192.168.4.1/24) if wlan0 is present
+        if [ -d /sys/class/net/wlan0 ]; then
+            sed -i "s/^ssid=.*/ssid=${SSID}/" /etc/hostapd-aa.conf 2>/dev/null || true
+            sed -i "s/^SSID=.*/SSID=${SSID}/" /etc/vesc-display/aa-wifi.conf 2>/dev/null || true
+            ip link set wlan0 up 2>/dev/null || true
+            ip addr flush dev wlan0 2>/dev/null || true
+            ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
+            if [ -x /usr/sbin/hostapd ] && [ -f /etc/hostapd-aa.conf ]; then
+                hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true
+            fi
+            if [ -x /usr/sbin/dnsmasq ] && [ -f /etc/dnsmasq-aa.conf ]; then
+                dnsmasq -C /etc/dnsmasq-aa.conf 2>/dev/null || true
+            fi
+        fi
+
+        # Power on Bluetooth Classic + BLE via bluetoothctl (serdev brings up hci0 automatically)
+        if [ -x /usr/bin/bluetoothctl ]; then
+            (
+                # Derive a stable public BDADDR from wlan0 MAC (last byte ^ 0x01).
+                BDADDR="B8:27:EB:F0:1D:74"
+                if [ -r /sys/class/net/wlan0/address ]; then
+                    WMAC="$(cat /sys/class/net/wlan0/address)"
+                    PREFIX="$(echo "$WMAC" | cut -d: -f1-5)"
+                    LAST="$(echo "$WMAC" | cut -d: -f6)"
+                    NEXT="$(printf '%02X' $(( (0x$LAST ^ 1) & 0xFF )))"
+                    BDADDR="$(echo "${PREFIX}:${NEXT}" | tr 'a-f' 'A-F')"
+                fi
+
+                # Wait up to 30s for BCM4345C0.hcd patch upload (~12s on cold boot) to finish
+                # and for bluetoothd to register the configured controller.
+                i=0
+                while [ "$i" -lt 30 ]; do
+                    if bluetoothctl list 2>/dev/null | grep -q "^Controller "; then
+                        break
+                    fi
+                    bluetoothctl mgmt.public-addr "$BDADDR" >/dev/null 2>&1 || true
+                    sleep 1
+                    i=$((i + 1))
+                done
+
+                bluetoothctl power on >/dev/null 2>&1 || true
+                bluetoothctl system-alias "$SSID" >/dev/null 2>&1 || true
+                bluetoothctl pairable on >/dev/null 2>&1 || true
+                bluetoothctl discoverable-timeout 0 >/dev/null 2>&1 || true
+                bluetoothctl discoverable on >/dev/null 2>&1 || true
+            ) &
+        fi
+        echo "OK"
+        ;;
+    stop)
+        killall hostapd dnsmasq bluetoothd 2>/dev/null || true
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+        ;;
+esac

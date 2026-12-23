@@ -1,0 +1,144 @@
+#include "aa_stub.h"
+#include "ble_nav.h"
+#include "dashboard_theme.h"
+#include "idle_screen.h"
+#include "nav_screen.h"
+#include "rpi_aa_bt.h"
+#include "rpi_aa_server.h"
+#include "rpi_fbdev.h"
+#include "settings_wrapper.h"
+#include "touch_input.h"
+#include "lvgl/lvgl.h"
+
+#include <stdio.h>
+#include <string.h>
+
+extern touch_mode_t rpi_touch_get_mode(void);
+
+static lv_obj_t *s_aa_screen = NULL;
+static bool      s_in_aa_mode = false;
+static bool      s_in_nav_mode = false;
+static int       s_last_state = -1;
+static char      s_last_detail[160] = "";
+
+static void sync_idle_screen_cb(lv_timer_t *t)
+{
+    (void)t;
+    bool aa_live = rpi_aa_server_is_connected();
+    bool bt_conn = rpi_aa_bt_is_connecting();
+
+    idle_screen_state_t st = aa_live ? IDLE_STATE_CONNECTED
+                           : bt_conn ? IDLE_STATE_CONNECTING
+                                     : IDLE_STATE_DISCONNECTED;
+    const char *detail = aa_live ? "Android Auto projection active"
+                       : bt_conn ? rpi_aa_bt_status()
+                                 : "Waiting for phone";
+
+    if ((int)st != s_last_state || strcmp(detail, s_last_detail) != 0) {
+        s_last_state = (int)st;
+        snprintf(s_last_detail, sizeof(s_last_detail), "%s", detail);
+        idle_screen_set_state(st, detail);
+        idle_screen_set_connect_visible(!aa_live);
+
+        char info[96];
+        snprintf(info, sizeof(info), "%s  •  192.168.4.1:5288", rpi_aa_bt_ssid());
+        idle_screen_set_info(info);
+    }
+
+    /* If AA session dropped while user is viewing AA, show idle_screen immediately */
+    if (s_in_aa_mode && !aa_live && rpi_fbdev_is_video_active()) {
+        rpi_fbdev_set_video_active(false);
+        touch_input_set_mode(TOUCH_MODE_LVGL);
+        idle_screen_refresh();
+    }
+    /* If AA session just connected while user is viewing AA idle screen, switch straight to live video */
+    if (s_in_aa_mode && aa_live && !rpi_fbdev_is_video_active()) {
+        idle_screen_hide();
+        rpi_fbdev_set_video_active(true);
+        touch_input_set_mode(TOUCH_MODE_AA);
+    }
+}
+
+void aa_stub_init(void)
+{
+    if (s_aa_screen) return;
+
+    lv_obj_t *prev = lv_scr_act();
+    s_aa_screen = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_aa_screen, lv_color_hex(0x0a0a0a), 0);
+    lv_obj_set_style_bg_opa(s_aa_screen, LV_OPA_COVER, 0);
+    lv_scr_load(s_aa_screen);
+    idle_screen_init();
+    idle_screen_set_state(IDLE_STATE_DISCONNECTED, "Waiting for phone");
+    idle_screen_set_info("AAHU  •  192.168.4.1:5288");
+    idle_screen_set_connect_visible(true);
+    idle_screen_show("Disconnected", "Waiting for phone");
+
+    if (prev && prev != s_aa_screen) {
+        lv_scr_load(prev);
+    }
+
+    lv_timer_create(sync_idle_screen_cb, 250, NULL);
+}
+
+void aa_stub_show(bool show)
+{
+    if (!s_aa_screen) return;
+    if (show) {
+        /* Honour Settings -> Phone Screen (0 = Android Auto, 1 = Navigator), matching main/ui_mode.c */
+        if (settings_wrapper_get_phone_screen() == 1 && nav_screen_get() != NULL) {
+            s_in_aa_mode = false;
+            s_in_nav_mode = true;
+            rpi_fbdev_set_video_active(false);
+            touch_input_set_mode(TOUCH_MODE_LVGL);
+            nav_screen_set_active(true);
+            lv_scr_load(nav_screen_get());
+            lv_obj_invalidate(nav_screen_get());
+            ble_nav_notify_state();
+            fprintf(stderr, "ui_mode: switched to NAV\n");
+            return;
+        }
+        s_in_nav_mode = false;
+        nav_screen_set_active(false);
+        ble_nav_notify_state();
+        s_in_aa_mode = true;
+        lv_scr_load(s_aa_screen);
+        if (rpi_aa_server_is_connected()) {
+            idle_screen_hide();
+            rpi_fbdev_set_video_active(true);
+            touch_input_set_mode(TOUCH_MODE_AA);
+            fprintf(stderr, "ui_mode: switched to AA (live video)\n");
+        } else {
+            rpi_fbdev_set_video_active(false);
+            touch_input_set_mode(TOUCH_MODE_LVGL);
+            idle_screen_refresh();
+            fprintf(stderr, "ui_mode: switched to AA (idle_screen)\n");
+        }
+    } else {
+        s_in_aa_mode = false;
+        if (s_in_nav_mode) {
+            s_in_nav_mode = false;
+            nav_screen_set_active(false);
+            ble_nav_notify_state();
+        }
+        rpi_fbdev_set_video_active(false);
+        touch_input_set_mode(TOUCH_MODE_LVGL);
+        lv_obj_t *dash = dashboard_theme_active_screen();
+        if (dash) {
+            lv_scr_load(dash);
+            lv_obj_invalidate(dash);
+        }
+        fprintf(stderr, "ui_mode: switched to VESC dashboard\n");
+    }
+}
+
+bool aa_stub_is_visible(void)
+{
+    return s_in_aa_mode || s_in_nav_mode;
+}
+
+void aa_stub_toggle(void)
+{
+    bool currently_phone = s_in_aa_mode || s_in_nav_mode || rpi_fbdev_is_video_active();
+    aa_stub_show(!currently_phone);
+}
