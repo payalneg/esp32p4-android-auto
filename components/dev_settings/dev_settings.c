@@ -34,9 +34,9 @@ static struct {
     uint8_t              motor_poles;
     float                power_max_kw;
     bool                 vesc_emulator;
-    /* Which transport talks to the motor controller: false = the CAN bus,
-     * true = BLE to a VESC Express adapter. */
-    bool                 vesc_link_ble;
+    /* Which transport talks to the motor controller: CAN bus, BLE to a VESC
+     * Express adapter, or USB host CDC-ACM to the VESC's own VCP port. */
+    vesc_link_kind_t     vesc_link_kind;
     /* In BLE mode: how requests are addressed — see vesc_ble_route_t. */
     vesc_ble_route_t     vesc_ble_route;
     bool                 aa_autoconnect;
@@ -130,7 +130,12 @@ static void load_from_nvs(void) {
         s_cache.battery_calc_mode = (battery_calc_mode_t)u8;
     if (nvs_get_u8 (h, "show_fps",    &u8 ) == ESP_OK) s_cache.show_fps          = (u8 != 0);
     if (nvs_get_u8 (h, "vesc_sim",    &u8 ) == ESP_OK) s_cache.vesc_emulator     = (u8 != 0);
-    if (nvs_get_u8 (h, "link_ble",    &u8 ) == ESP_OK) s_cache.vesc_link_ble     = (u8 != 0);
+    if (nvs_get_u8 (h, "link_kind",   &u8 ) == ESP_OK && u8 <= VESC_LINK_KIND_USB) {
+        s_cache.vesc_link_kind = (vesc_link_kind_t)u8;
+    } else if (nvs_get_u8 (h, "link_ble", &u8) == ESP_OK) {
+        /* Pre-USB firmware stored only the CAN/BLE bit. */
+        s_cache.vesc_link_kind = u8 ? VESC_LINK_KIND_BLE : VESC_LINK_KIND_CAN;
+    }
     /* The pre-AUTO key "ble_fwd" is deliberately not read. It was a guess the
      * user had to make about hardware they could not inspect, and the wrong
      * half of it is the failure this whole mechanism exists to remove — so a
@@ -264,9 +269,9 @@ void settings_init(void) {
     s_cache.power_max_kw      = 4.5f;
     s_cache.vesc_emulator     = false;
 #ifdef CONFIG_VESC_LINK_DEFAULT_BLE
-    s_cache.vesc_link_ble     = true;
+    s_cache.vesc_link_kind    = VESC_LINK_KIND_BLE;
 #else
-    s_cache.vesc_link_ble     = false;
+    s_cache.vesc_link_kind    = VESC_LINK_KIND_CAN;
 #endif
     /* Let the link work out whether it is attached to the controller or to an
      * adapter in front of it. Guessing wrong costs a dashboard that connects
@@ -320,7 +325,8 @@ uint16_t            settings_get_wheel_diameter_mm(void) { return s_cache.wheel_
 uint8_t             settings_get_motor_poles(void)       { return s_cache.motor_poles; }
 float               settings_get_power_max_kw(void)      { return s_cache.power_max_kw; }
 bool                settings_get_vesc_emulator(void)     { return s_cache.vesc_emulator; }
-bool                settings_get_vesc_link_ble(void)     { return s_cache.vesc_link_ble; }
+vesc_link_kind_t    settings_get_vesc_link_kind(void)    { return s_cache.vesc_link_kind; }
+bool                settings_get_vesc_link_ble(void)     { return s_cache.vesc_link_kind == VESC_LINK_KIND_BLE; }
 vesc_ble_route_t    settings_get_vesc_ble_route(void)    { return s_cache.vesc_ble_route; }
 bool                settings_get_aa_autoconnect(void)    { return s_cache.aa_autoconnect; }
 bool                settings_get_use_imperial(void)      { return s_cache.use_imperial; }
@@ -587,13 +593,23 @@ void settings_set_vesc_emulator(bool on) {
     nvs_end(h);
 }
 
-void settings_set_vesc_link_ble(bool on) {
-    if (s_cache.vesc_link_ble == on) return;
-    s_cache.vesc_link_ble = on;
+void settings_set_vesc_link_kind(vesc_link_kind_t kind) {
+    if (kind > VESC_LINK_KIND_USB) kind = VESC_LINK_KIND_CAN;
+    if (s_cache.vesc_link_kind == kind) return;
+    s_cache.vesc_link_kind = kind;
     nvs_handle_t h;
-    if (nvs_begin(&h)) { nvs_set_u8(h, "link_ble", on ? 1 : 0); nvs_end(h); }
-    /* Hot-apply: main.c tears one transport down and brings the other up. */
-    if (s_vesc_link_cb) s_vesc_link_cb(on);
+    if (nvs_begin(&h)) {
+        nvs_set_u8(h, "link_kind", (uint8_t)kind);
+        /* Keep the old bit in sync so a downgrade still sees CAN vs BLE. */
+        nvs_set_u8(h, "link_ble", kind == VESC_LINK_KIND_BLE ? 1 : 0);
+        nvs_end(h);
+    }
+    /* Hot-apply: main.c tears the old transport down and brings the new one up. */
+    if (s_vesc_link_cb) s_vesc_link_cb(kind);
+}
+
+void settings_set_vesc_link_ble(bool on) {
+    settings_set_vesc_link_kind(on ? VESC_LINK_KIND_BLE : VESC_LINK_KIND_CAN);
 }
 
 void settings_set_vesc_ble_route(vesc_ble_route_t route) {

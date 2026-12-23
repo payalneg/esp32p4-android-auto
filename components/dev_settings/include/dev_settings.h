@@ -20,6 +20,12 @@ typedef enum {
 } can_speed_t;
 
 typedef enum {
+    VESC_LINK_KIND_CAN = 0,   /* TWAI bus */
+    VESC_LINK_KIND_BLE = 1,   /* GATT central -> VESC Express NUS */
+    VESC_LINK_KIND_USB = 2,   /* USB host CDC-ACM -> VESC USB VCP */
+} vesc_link_kind_t;
+
+typedef enum {
     BATTERY_CALC_MODE_DIRECT = 0,
     BATTERY_CALC_MODE_SMART  = 1,
     /* SOC and remaining/full Ah read directly from a JK-BMS over BLE.
@@ -62,10 +68,13 @@ uint16_t             settings_get_wheel_diameter_mm(void);
 uint8_t              settings_get_motor_poles(void);
 float                settings_get_power_max_kw(void);
 bool                 settings_get_vesc_emulator(void);
-/* Which transport carries the VESC protocol: false = the CAN bus (TWAI),
- * true = BLE, as a GATT central to a VESC Express adapter. Takes effect
- * immediately via the hot-apply callback below. */
+/* Which transport carries the VESC protocol. Takes effect immediately via the
+ * hot-apply callback below. */
+vesc_link_kind_t     settings_get_vesc_link_kind(void);
+void                 settings_set_vesc_link_kind(vesc_link_kind_t kind);
+/* Back-compat wrappers for callers that only knew CAN vs BLE. */
 bool                 settings_get_vesc_link_ble(void);
+void                 settings_set_vesc_link_ble(bool on);
 /* BLE mode only: how requests are addressed — see vesc_ble_route_t. */
 vesc_ble_route_t     settings_get_vesc_ble_route(void);
 bool                 settings_get_aa_autoconnect(void);
@@ -138,6 +147,7 @@ void settings_set_wheel_diameter_mm(uint16_t diameter_mm);
 void settings_set_motor_poles(uint8_t poles);
 void settings_set_power_max_kw(float power_max_kw);
 void settings_set_vesc_emulator(bool on);
+void settings_set_vesc_link_kind(vesc_link_kind_t kind);
 void settings_set_vesc_link_ble(bool on);
 void settings_set_vesc_ble_route(vesc_ble_route_t route);
 void settings_set_aa_autoconnect(bool on);
@@ -199,7 +209,7 @@ typedef void (*settings_can_speed_cb_t)(int new_kbps);
 typedef void (*settings_brightness_cb_t)(uint8_t new_pct);
 typedef void (*settings_target_id_cb_t)(uint8_t new_id);
 typedef void (*settings_controller_id_cb_t)(uint8_t new_id);
-typedef void (*settings_vesc_link_cb_t)(bool ble);
+typedef void (*settings_vesc_link_cb_t)(vesc_link_kind_t kind);
 typedef void (*settings_aa_autoconnect_cb_t)(bool on);
 typedef void (*settings_music_buttons_cb_t)(bool on);
 

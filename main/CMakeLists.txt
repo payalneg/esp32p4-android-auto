@@ -27,6 +27,7 @@ set(MAIN_SRCS
     "ble_vesc_client.c"
     "ble_bms_client.c"
     "vesc_ble_link.c"
+    "vesc_usb_link.c"
     "ble_link_boost.c"
     "ble_nus.c"
     "notif_bridge.c"
@@ -75,6 +76,8 @@ set(MAIN_REQUIRES
     console
     app_update
     esp_http_server
+    usb
+    espressif__usb_host_cdc_acm
     espressif__esp_lvgl_adapter
     vesc_ui
     vesc_can

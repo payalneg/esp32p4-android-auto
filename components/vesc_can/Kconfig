@@ -95,6 +95,17 @@ menu "VESC CAN"
             CAN is the wired TWAI bus. BLE makes the head unit a GATT central
             that connects to a VESC Express adapter over the Nordic UART
             Service, exactly like VESC Tool does, and needs no CAN wiring.
+            USB makes the head unit a USB host CDC-ACM and opens the VESC's
+            own USB serial (VCP) port directly.
+
+    config VESC_USB_SYNC_TIMEOUT_MS
+        int "Reply timeout for a polled request over USB VCP (ms)"
+        default 100
+        range 20 2000
+        help
+            USB CDC-ACM is a local full/high-speed link: a round trip is a few
+            milliseconds, so 100 ms is already generous and keeps a missing
+            reply from stalling the poll task for long. Only used in USB mode.
 
     config VESC_BLE_SYNC_TIMEOUT_MS
         int "Reply timeout for a polled request over BLE (ms)"

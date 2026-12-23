@@ -25,25 +25,50 @@ static const char *TAG = "vesc_link";
 
 static vesc_link_mode_t           s_mode = VESC_LINK_MODE_CAN;
 static const vesc_link_ops_t     *s_ble;
+static const vesc_link_ops_t     *s_usb;
 static vesc_link_packet_handler_t s_handler;
 /* Set by the transports around the handler call; read by the NUS bridge from
  * inside it (vesc_link_reply_for_phone). */
 static volatile bool              s_reply_for_phone;
+
+static const vesc_link_ops_t *active_ops(void)
+{
+    if (s_mode == VESC_LINK_MODE_BLE) return s_ble;
+    if (s_mode == VESC_LINK_MODE_USB) return s_usb;
+    return NULL;
+}
+
+static const char *mode_name(vesc_link_mode_t mode)
+{
+    switch (mode) {
+        case VESC_LINK_MODE_BLE: return "BLE";
+        case VESC_LINK_MODE_USB: return "USB";
+        default:                 return "CAN";
+    }
+}
 
 void vesc_link_register_ble(const vesc_link_ops_t *ops)
 {
     s_ble = ops;
 }
 
+void vesc_link_register_usb(const vesc_link_ops_t *ops)
+{
+    s_usb = ops;
+}
+
 void vesc_link_set_mode(vesc_link_mode_t mode)
 {
-    if (mode == VESC_LINK_MODE_BLE && !s_ble) {
-        ESP_LOGE(TAG, "BLE mode requested but no backend registered — staying on CAN");
+    const vesc_link_ops_t *ops = (mode == VESC_LINK_MODE_BLE) ? s_ble
+                               : (mode == VESC_LINK_MODE_USB) ? s_usb : NULL;
+    if (mode != VESC_LINK_MODE_CAN && !ops) {
+        ESP_LOGE(TAG, "%s mode requested but no backend registered — staying on CAN",
+                 mode_name(mode));
         return;
     }
     if (s_mode == mode) return;
     s_mode = mode;
-    ESP_LOGW(TAG, "VESC link is now %s", mode == VESC_LINK_MODE_BLE ? "BLE" : "CAN");
+    ESP_LOGW(TAG, "VESC link is now %s", mode_name(mode));
 }
 
 vesc_link_mode_t vesc_link_get_mode(void)
@@ -53,17 +78,17 @@ vesc_link_mode_t vesc_link_get_mode(void)
 
 bool vesc_link_is_up(void)
 {
-    if (s_mode == VESC_LINK_MODE_BLE) {
-        return s_ble && s_ble->is_up && s_ble->is_up();
-    }
+    const vesc_link_ops_t *ops = active_ops();
+    if (ops) return ops->is_up && ops->is_up();
     return comm_can_is_running();
 }
 
 void vesc_link_send(uint8_t target, const uint8_t *data, unsigned int len,
                     uint8_t send_mode)
 {
-    if (s_mode == VESC_LINK_MODE_BLE) {
-        if (s_ble && s_ble->send) s_ble->send(target, data, len, send_mode);
+    const vesc_link_ops_t *ops = active_ops();
+    if (ops) {
+        if (ops->send) ops->send(target, data, len, send_mode);
         return;
     }
     comm_can_send_buffer(target, data, len, send_mode);
@@ -77,11 +102,12 @@ void vesc_link_send_from_phone(uint8_t target, const uint8_t *data,
      * doing it here also covers a request that is only being queued. */
     vesc_link_bridge_note_traffic();
 
-    if (s_mode == VESC_LINK_MODE_BLE) {
-        if (s_ble && s_ble->send_from_phone) {
-            s_ble->send_from_phone(target, data, len, send_mode);
-        } else if (s_ble && s_ble->send) {
-            s_ble->send(target, data, len, send_mode);
+    const vesc_link_ops_t *ops = active_ops();
+    if (ops) {
+        if (ops->send_from_phone) {
+            ops->send_from_phone(target, data, len, send_mode);
+        } else if (ops->send) {
+            ops->send(target, data, len, send_mode);
         }
         return;
     }
@@ -92,9 +118,10 @@ void vesc_link_send_from_phone(uint8_t target, const uint8_t *data,
 void vesc_link_send_sync(uint8_t target, const uint8_t *data, unsigned int len,
                          uint8_t send_mode, uint32_t timeout_ms)
 {
-    if (s_mode == VESC_LINK_MODE_BLE) {
-        if (s_ble && s_ble->send_sync) {
-            s_ble->send_sync(target, data, len, send_mode, timeout_ms);
+    const vesc_link_ops_t *ops = active_ops();
+    if (ops) {
+        if (ops->send_sync) {
+            ops->send_sync(target, data, len, send_mode, timeout_ms);
         }
         return;
     }
@@ -104,12 +131,16 @@ void vesc_link_send_sync(uint8_t target, const uint8_t *data, unsigned int len,
 uint8_t vesc_link_reply_id(void)
 {
     if (s_mode == VESC_LINK_MODE_BLE) return VESC_LINK_REPLY_ID_BLE;
+    if (s_mode == VESC_LINK_MODE_USB) return VESC_LINK_REPLY_ID_USB;
     return comm_can_get_local_id();
 }
 
 uint32_t vesc_link_sync_timeout_ms(void)
 {
     if (s_mode == VESC_LINK_MODE_BLE) return CONFIG_VESC_BLE_SYNC_TIMEOUT_MS;
+#ifdef CONFIG_VESC_USB_SYNC_TIMEOUT_MS
+    if (s_mode == VESC_LINK_MODE_USB) return CONFIG_VESC_USB_SYNC_TIMEOUT_MS;
+#endif
     return CAN_SYNC_TIMEOUT_MS;
 }
 
@@ -207,7 +238,7 @@ void vesc_link_deliver(const uint8_t *data, unsigned int len)
 {
     bool for_phone = false;
     /* On CAN the decode task knows which request the answer belongs to; on
-     * BLE the backend calls vesc_link_deliver_tagged() directly. */
+     * BLE/USB the backend calls vesc_link_deliver_tagged() directly. */
     if (s_mode == VESC_LINK_MODE_CAN) {
         for_phone = comm_can_take_reply_from_bridge();
     }
@@ -223,9 +254,10 @@ bool vesc_link_health_text(char *buf, size_t n)
 {
     if (!buf || n == 0) return false;
 
-    if (s_mode == VESC_LINK_MODE_BLE) {
-        if (s_ble && s_ble->health_text) return s_ble->health_text(buf, n);
-        snprintf(buf, n, "BLE: not ready");
+    const vesc_link_ops_t *ops = active_ops();
+    if (ops) {
+        if (ops->health_text) return ops->health_text(buf, n);
+        snprintf(buf, n, "%s: not ready", mode_name(s_mode));
         return true;
     }
 

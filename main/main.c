@@ -91,6 +91,7 @@ void port_start_app_hook(void)
 #include "vesc_can/comm_can.h"
 #include "vesc_can/vesc_link.h"
 #include "vesc_ble_link.h"
+#include "vesc_usb_link.h"
 #include "vesc_head2.h"
 #include "vesc_battery_calc.h"
 #include "vesc_can/vesc_lisp_poll.h"
@@ -307,9 +308,15 @@ static void announce_can_identity(void)
  * always succeeds here. */
 static bool vesc_link_bringup(uint8_t ctrl_id, int can_kbps)
 {
-    if (settings_get_vesc_link_ble()) {
+    const vesc_link_kind_t kind = settings_get_vesc_link_kind();
+    if (kind == VESC_LINK_KIND_BLE) {
         vesc_link_set_mode(VESC_LINK_MODE_BLE);
         vesc_ble_link_start();
+        return true;
+    }
+    if (kind == VESC_LINK_KIND_USB) {
+        vesc_link_set_mode(VESC_LINK_MODE_USB);
+        vesc_usb_link_start();
         return true;
     }
     if (comm_can_start(CONFIG_VESC_CAN_TX_GPIO, CONFIG_VESC_CAN_RX_GPIO,
@@ -325,18 +332,25 @@ static bool vesc_link_bringup(uint8_t ctrl_id, int can_kbps)
  * stopping pollers and installing/removing a driver. */
 static void vesc_link_swap_cb(void *arg)
 {
-    bool ble = (bool)(intptr_t)arg;
+    const vesc_link_kind_t kind = (vesc_link_kind_t)(intptr_t)arg;
 
     vesc_rt_data_stop();
     vesc_lisp_panel_polls_pause(true);
     vesc_io_data_set_active(false);
 
-    if (ble) {
+    if (kind == VESC_LINK_KIND_BLE) {
         vesc_link_set_mode(VESC_LINK_MODE_BLE);
         comm_can_stop();
+        vesc_usb_link_stop();
         vesc_ble_link_start();
+    } else if (kind == VESC_LINK_KIND_USB) {
+        vesc_ble_link_stop();
+        vesc_link_set_mode(VESC_LINK_MODE_USB);
+        comm_can_stop();
+        vesc_usb_link_start();
     } else {
         vesc_ble_link_stop();
+        vesc_usb_link_stop();
         vesc_link_set_mode(VESC_LINK_MODE_CAN);
         if (comm_can_start(CONFIG_VESC_CAN_TX_GPIO, CONFIG_VESC_CAN_RX_GPIO,
                            settings_get_controller_id(),
@@ -349,19 +363,21 @@ static void vesc_link_swap_cb(void *arg)
 
     vesc_lisp_panel_polls_pause(false);
     vesc_rt_data_start();
-    ESP_LOGW(TAG, "VESC link switched to %s", ble ? "BLE" : "CAN");
+    ESP_LOGW(TAG, "VESC link switched to %s",
+             kind == VESC_LINK_KIND_BLE ? "BLE" :
+             kind == VESC_LINK_KIND_USB ? "USB" : "CAN");
 }
 
-/* settings_set_vesc_link_ble → here, on the LVGL thread. Hand the work to a
+/* settings_set_vesc_link_kind → here, on the LVGL thread. Hand the work to a
  * zero-delay one-shot timer (same trick ble_nus.c uses for its poller-resume)
  * so the UI thread never blocks on a driver teardown. */
-static void on_vesc_link_changed(bool ble)
+static void on_vesc_link_changed(vesc_link_kind_t kind)
 {
     static esp_timer_handle_t s_swap_timer;
     if (s_swap_timer) esp_timer_delete(s_swap_timer);
     const esp_timer_create_args_t args = {
         .callback = vesc_link_swap_cb,
-        .arg      = (void *)(intptr_t)ble,
+        .arg      = (void *)(intptr_t)kind,
         .name     = "vesc_link_swap",
     };
     if (esp_timer_create(&args, &s_swap_timer) != ESP_OK) return;
@@ -619,6 +635,7 @@ void app_main(void)
      * ble_host_init: binding an address only records the wish, and the actual
      * connect is armed from the stack's sync callback. */
     vesc_ble_link_init();
+    vesc_usb_link_init();
 
     int     can_kbps = (int)settings_get_can_speed();
     uint8_t ctrl_id  = settings_get_controller_id();
@@ -670,8 +687,12 @@ void app_main(void)
          * see rt_task() in vesc_rt_data.c. */
         vesc_lisp_poll_start();
 #endif
-        ESP_LOGI(TAG, "VESC link ready (%s), polling target ID %u (own ID %u)",
-                 settings_get_vesc_link_ble() ? "BLE" : "CAN", tgt_id, ctrl_id);
+        {
+            const vesc_link_kind_t lk = settings_get_vesc_link_kind();
+            ESP_LOGI(TAG, "VESC link ready (%s), polling target ID %u (own ID %u)",
+                     lk == VESC_LINK_KIND_BLE ? "BLE" :
+                     lk == VESC_LINK_KIND_USB ? "USB" : "CAN", tgt_id, ctrl_id);
+        }
         vesc_ui_updater_start();
         /* Hook the setters that drive the transport to live reconfig.
          * Registered after it is up so callbacks can never run before the

@@ -40,6 +40,7 @@ extern lv_ui guider_ui;
 #include "freertos/FreeRTOS.h"
 #include "ble_vesc_client.h"
 #include "vesc_ble_link.h"
+#include "vesc_usb_link.h"
 #include "settings_wrapper.h"
 #include "vesc_can/can_scan.h"
 #include "vesc_can/comm_can.h"
@@ -288,7 +289,7 @@ static void link_dd_cb(lv_event_t *e)
 {
     lv_obj_t *dd = lv_event_get_target(e);
     can_scan_stop_wait();
-    settings_wrapper_set_vesc_link_ble(lv_dropdown_get_selected(dd) == 1);
+    settings_wrapper_set_vesc_link_kind((uint8_t)lv_dropdown_get_selected(dd));
 }
 
 static void route_dd_cb(lv_event_t *e)
@@ -461,7 +462,7 @@ static void can_scan_btn_cb(lv_event_t *e)
         can_scan_stop();
         return;
     }
-    if (settings_wrapper_get_vesc_link_ble()) {
+    if (settings_wrapper_get_vesc_link_kind() != 0) {
         if (s_can_scan_status_lbl) {
             lv_label_set_text(s_can_scan_status_lbl,
                               "Switch the link to CAN bus first");
@@ -528,7 +529,7 @@ static void update_can_scan_ui(void)
                          (unsigned)st.devices, st.devices == 1 ? "" : "s");
                 col = COL_ACCENT;
             }
-        } else if (settings_wrapper_get_vesc_link_ble()) {
+        } else if (settings_wrapper_get_vesc_link_kind() != 0) {
             snprintf(b, sizeof b, "CAN bus is not selected");
         } else {
             snprintf(b, sizeof b, "Scan 125/250/500/1000 kbps, IDs 1-254");
@@ -564,10 +565,17 @@ static void update_cb(lv_timer_t *t)
 
     vesc_ble_telem_t tel;
     vesc_ble_link_get_telem(&tel);
+    const uint8_t kind = settings_wrapper_get_vesc_link_kind();
+    vesc_usb_telem_t utel = { 0 };
+    if (kind == 2) vesc_usb_link_get_telem(&utel);
 
     const char *txt;
     uint32_t    col;
-    if (tel.ready)          { txt = "Connected";    col = COL_ACCENT; }
+    if (kind == 2) {
+        if (utel.connected)    { txt = "Connected";    col = COL_ACCENT; }
+        else if (utel.started) { txt = "Waiting for USB..."; col = COL_AMBER; }
+        else                   { txt = "USB not started"; col = COL_DIM; }
+    } else if (tel.ready)   { txt = "Connected";    col = COL_ACCENT; }
     else if (tel.connected) { txt = "Linking...";   col = COL_AMBER; }
     else if (tel.scanning)  { txt = "Searching..."; col = COL_CYAN; }
     else if (tel.bound)     { txt = "Reconnecting..."; col = COL_AMBER; }
@@ -579,8 +587,10 @@ static void update_cb(lv_timer_t *t)
 
     char buf[32];
     if (s_rt_lbl) {
-        if (tel.ready && tel.last_rt_ms) {
-            snprintf(buf, sizeof buf, "%u ms", (unsigned)tel.last_rt_ms);
+        const uint32_t rt = kind == 2 ? utel.last_rt_ms : tel.last_rt_ms;
+        const bool up = kind == 2 ? utel.connected : tel.ready;
+        if (up && rt) {
+            snprintf(buf, sizeof buf, "%u ms", (unsigned)rt);
         } else {
             snprintf(buf, sizeof buf, "--");
         }
@@ -591,12 +601,14 @@ static void update_cb(lv_timer_t *t)
          * being out of date. The last one growing means the link cannot keep
          * up with pedal assist. */
         snprintf(buf, sizeof buf, "%lu / %lu / %lu",
-                 (unsigned long)tel.reconnects, (unsigned long)tel.timeouts,
+                 (unsigned long)(kind == 2 ? utel.reconnects : tel.reconnects),
+                 (unsigned long)(kind == 2 ? utel.timeouts : tel.timeouts),
                  (unsigned long)tel.stale_drops);
         lv_label_set_text(s_drops_lbl, buf);
     }
     if (s_mtu_lbl) {
-        if (tel.mtu) snprintf(buf, sizeof buf, "%u B", (unsigned)tel.mtu);
+        if (kind == 2) snprintf(buf, sizeof buf, "USB");
+        else if (tel.mtu) snprintf(buf, sizeof buf, "%u B", (unsigned)tel.mtu);
         else         snprintf(buf, sizeof buf, "--");
         lv_label_set_text(s_mtu_lbl, buf);
     }
@@ -605,11 +617,13 @@ static void update_cb(lv_timer_t *t)
      * apart from a working one, which is the failure the addressing setting
      * causes and the one that used to look exactly like a broken dashboard. */
     if (s_answer_lbl) {
+        const uint32_t reqs = kind == 2 ? utel.requests : tel.requests;
+        const uint32_t reps = kind == 2 ? utel.replies : tel.replies;
         snprintf(buf, sizeof buf, "%lu / %lu",
-                 (unsigned long)tel.replies, (unsigned long)tel.requests);
+                 (unsigned long)reps, (unsigned long)reqs);
         lv_label_set_text(s_answer_lbl, buf);
         uint32_t c = COL_DIM;
-        if (tel.requests >= 4) c = tel.replies ? COL_ACCENT : COL_RED;
+        if (reqs >= 4) c = reps ? COL_ACCENT : COL_RED;
         lv_obj_set_style_text_color(s_answer_lbl, lv_color_hex(c), 0);
     }
 
@@ -618,7 +632,11 @@ static void update_cb(lv_timer_t *t)
         char pbuf[96];
         uint32_t c = COL_DIM;
         uint8_t target = settings_wrapper_get_target_vesc_id();
-        switch (tel.peer) {
+        if (kind == 2) {
+            snprintf(pbuf, sizeof pbuf, utel.connected ? "VESC USB VCP (direct)"
+                                                       : "plug the VESC into USB");
+            c = utel.connected ? COL_ACCENT : COL_DIM;
+        } else switch (tel.peer) {
         case VESC_BLE_PEER_CONTROLLER:
             if (!tel.wrapping) {
                 snprintf(pbuf, sizeof pbuf, "controller, node %u", (unsigned)tel.peer_id);
@@ -741,15 +759,16 @@ void show_vesc_link_settings(void)
     add_section(list, "Connection");
     lv_obj_t *lrow = row_base(list, "Talk to the VESC over", 50);
     lv_obj_t *dd = lv_dropdown_create(lrow);
-    lv_dropdown_set_options(dd, "CAN bus\nBluetooth");
+    lv_dropdown_set_options(dd, "CAN bus\nBluetooth\nUSB (VCP)");
     lv_obj_set_width(dd, lv_pct(ROW_CTRL_PCT));
     lv_obj_align(dd, LV_ALIGN_RIGHT_MID, -8, 0);
-    lv_dropdown_set_selected(dd, settings_wrapper_get_vesc_link_ble() ? 1 : 0);
+    lv_dropdown_set_selected(dd, settings_wrapper_get_vesc_link_kind());
     lv_obj_add_event_cb(dd, link_dd_cb, LV_EVENT_VALUE_CHANGED, NULL);
     add_hint(list, "Bluetooth needs no CAN wiring: this display connects over "
                    "the Nordic UART Service the same way VESC Tool does - to a "
                    "VESC Express, or straight to a BLE module on the "
-                   "controller's own UART.");
+                   "controller's own UART. USB (VCP) makes the display a USB "
+                   "host and plugs straight into the VESC's USB port.");
 
     /* ---- Which controller ---- */
     add_section(list, "Controller");

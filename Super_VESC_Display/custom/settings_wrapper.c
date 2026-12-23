@@ -48,7 +48,7 @@ static struct {
     uint8_t splash_loops;
     bool display_flip;
     uint8_t phone_screen;
-    bool vesc_link_ble;
+    uint8_t vesc_link_kind;   /* 0 CAN, 1 BLE, 2 USB */
     uint8_t vesc_ble_route;
     float voltage_offset;
     float voltage_multiplier;
@@ -65,7 +65,7 @@ static struct {
     .power_max_kw = 4.5f,
     .clock_offset_secs = 0,
     .aa_autoconnect = false,
-    .vesc_link_ble = false,
+    .vesc_link_kind = 0,   /* CAN */
     .vesc_ble_route = 0,   /* auto */
     .use_imperial = false,
     .use_fahrenheit = false,
@@ -299,20 +299,29 @@ void settings_wrapper_set_vesc_emulator(bool on) {
 #endif
 }
 
-bool settings_wrapper_get_vesc_link_ble(void) {
+uint8_t settings_wrapper_get_vesc_link_kind(void) {
 #if SIMULATOR_MODE
-    return sim_settings.vesc_link_ble;
+    return sim_settings.vesc_link_kind;
 #else
-    return settings_get_vesc_link_ble();
+    return (uint8_t)settings_get_vesc_link_kind();
 #endif
 }
 
-void settings_wrapper_set_vesc_link_ble(bool on) {
+void settings_wrapper_set_vesc_link_kind(uint8_t kind) {
+    if (kind > 2) kind = 0;
 #if SIMULATOR_MODE
-    sim_settings.vesc_link_ble = on;
+    sim_settings.vesc_link_kind = kind;
 #else
-    settings_set_vesc_link_ble(on);
+    settings_set_vesc_link_kind((vesc_link_kind_t)kind);
 #endif
+}
+
+bool settings_wrapper_get_vesc_link_ble(void) {
+    return settings_wrapper_get_vesc_link_kind() == 1;
+}
+
+void settings_wrapper_set_vesc_link_ble(bool on) {
+    settings_wrapper_set_vesc_link_kind(on ? 1 : 0);
 }
 
 uint8_t settings_wrapper_get_vesc_ble_route(void) {

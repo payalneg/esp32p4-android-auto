@@ -23,6 +23,7 @@
 #include "ble_speed_client.h"
 #include "ble_vesc_client.h"
 #include "vesc_ble_link.h"
+#include "vesc_usb_link.h"
 #include "vesc_can/can_scan.h"
 #include "vesc_can/comm_can.h"
 #include "bms_battery.h"
@@ -744,6 +745,20 @@ void vesc_ble_link_get_telem(vesc_ble_telem_t *out)
     out->replies = 410;
     out->peer = VESC_BLE_PEER_CONTROLLER;
     out->peer_id = 10;
+}
+
+void vesc_usb_link_init(void) { }
+void vesc_usb_link_start(void) { }
+void vesc_usb_link_stop(void) { }
+void vesc_usb_link_get_telem(vesc_usb_telem_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->started = true;
+    out->connected = true;
+    out->last_rt_ms = 4;
+    out->requests = 412;
+    out->replies = 410;
 }
 
 /* ------------------------------------------------------ CAN scan (fake) */

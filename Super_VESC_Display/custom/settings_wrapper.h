@@ -64,8 +64,12 @@ void  settings_wrapper_set_power_max_kw(float power_max_kw);
 bool  settings_wrapper_get_vesc_emulator(void);
 void  settings_wrapper_set_vesc_emulator(bool on);
 
-/* Which transport carries the VESC protocol: false = CAN bus, true = BLE to a
- * VESC Express adapter. Applied immediately on the device. */
+/* Which transport carries the VESC protocol: 0 = CAN bus, 1 = BLE to a VESC
+ * Express adapter, 2 = USB host CDC-ACM (VESC USB VCP). Applied immediately
+ * on the device. */
+uint8_t settings_wrapper_get_vesc_link_kind(void);
+void    settings_wrapper_set_vesc_link_kind(uint8_t kind);
+/* Back-compat CAN/BLE wrappers. */
 bool  settings_wrapper_get_vesc_link_ble(void);
 void  settings_wrapper_set_vesc_link_ble(bool on);
 /* BLE mode: how a request is addressed. 0 = auto (ask the link who it is

@@ -1,8 +1,9 @@
 /*
     Copyright 2026 ESP32-P4 Android Auto / VESC Display (GPL-3.0).
 
-    Transport selection for the VESC link: CAN bus (TWAI) or BLE (GATT
-    central to a VESC Express adapter speaking Nordic UART Service).
+    Transport selection for the VESC link: CAN bus (TWAI), BLE (GATT
+    central to a VESC Express adapter speaking Nordic UART Service), or USB
+    host CDC-ACM/VCP (the VESC's own USB serial port).
 
     The head unit's protocol boundary was always clean: everything above it
     builds a plain VESC payload (data[0] = COMM_*) and hands it to
@@ -41,14 +42,16 @@ extern "C" {
 typedef enum {
     VESC_LINK_MODE_CAN = 0,
     VESC_LINK_MODE_BLE = 1,
+    VESC_LINK_MODE_USB = 2,     /* USB host CDC-ACM (VESC VCP) */
 } vesc_link_mode_t;
 
 /* Reply id embedded in the LISP quick-action panel protocol. On CAN it is our
- * own node id and the script answers with (send-data buf 2 id); on BLE no CAN
- * id exists for us, so we send this sentinel and the script answers on the
+ * own node id and the script answers with (send-data buf 2 id); on BLE/USB no
+ * CAN id exists for us, so we send this sentinel and the script answers on the
  * interface the request arrived on. 255 is the CAN broadcast address, so no
  * real node can ever claim it. */
 #define VESC_LINK_REPLY_ID_BLE 255
+#define VESC_LINK_REPLY_ID_USB 255
 
 typedef void (*vesc_link_packet_handler_t)(const uint8_t *data, unsigned int len);
 
@@ -72,6 +75,8 @@ typedef struct {
 } vesc_link_ops_t;
 
 void vesc_link_register_ble(const vesc_link_ops_t *ops);
+/* Same contract, for the USB host CDC-ACM backend (main/vesc_usb_link.c). */
+void vesc_link_register_usb(const vesc_link_ops_t *ops);
 
 void             vesc_link_set_mode(vesc_link_mode_t mode);
 vesc_link_mode_t vesc_link_get_mode(void);
