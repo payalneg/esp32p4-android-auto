@@ -166,7 +166,7 @@ static void add_section(lv_obj_t *list, const char *txt)
     lv_obj_t *s = lv_label_create(list);
     lv_label_set_text(s, txt);
     lv_obj_set_style_text_color(s, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_set_style_text_font(s, &lv_font_Orbitron_SemiBold_16, 0);
+    lv_obj_set_style_text_font(s, &lv_font_montserratMedium_16, 0);
     lv_obj_set_style_pad_top(s, 8, 0);
 }
 

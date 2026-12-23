@@ -50,6 +50,16 @@ static void on_signal(int sig)
     s_running = 0;
 }
 
+/* Keep the original Montserrat default font on dashboard screens while
+ * LV_FONT_DEFAULT (Orbitron) applies globally to Settings and all submenus. */
+static void on_dashboard_theme_switched(lv_obj_t *new_screen, lv_obj_t *music_tile)
+{
+    (void)music_tile;
+    if (new_screen) {
+        lv_obj_set_style_text_font(new_screen, &lv_font_montserrat_14, 0);
+    }
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -83,6 +93,8 @@ int main(int argc, char **argv)
     /* Initialize Super VESC Display UI */
     setup_ui(&guider_ui);
     custom_init(&guider_ui);
+    dashboard_theme_set_switch_cb(on_dashboard_theme_switched);
+    on_dashboard_theme_switched(dashboard_theme_active_screen(), NULL);
     aa_stub_init();
     notif_toast_init();
 
