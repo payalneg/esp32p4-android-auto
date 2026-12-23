@@ -73,7 +73,7 @@ class FirmwareUpdater {
   /// BOARD_MODEL_ID (main/board.h) and the staged asset names
   /// (scripts/stage_firmware_asset.sh). Drives the manual firmware picker.
   static const boards = <String>[
-    'waveshare', 'waveshare-rev3', 'jc4880', 'jc4880-rev3',
+    'waveshare', 'waveshare-rev3', 'jc4880', 'jc4880-rev3', 'rpi3a',
   ];
 
   /// Human-readable product name for a board slug (untranslated — these are
@@ -88,6 +88,8 @@ class FirmwareUpdater {
         return 'Guition JC4880P443C (P4 v1.x)';
       case 'jc4880-rev3':
         return 'Guition JC4880P443C (P4 v3.x)';
+      case 'rpi3a':
+        return 'Raspberry Pi 3A+ (Linux)';
       case 's3touch4':
         return 'Waveshare ESP32-S3 4" (480x480)';
       default:
@@ -102,6 +104,9 @@ class FirmwareUpdater {
     final m = model ?? defaultModel;
     if (!boards.contains(m)) {
       throw ArgumentError.value(model, 'model', 'Unsupported firmware profile');
+    }
+    if (m == 'rpi3a') {
+      return 'assets/firmware/vesc-display-rpi3a.bin.gz';
     }
     return 'assets/firmware/esp32p4_android_auto-$m.bin';
   }
