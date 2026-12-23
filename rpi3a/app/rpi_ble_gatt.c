@@ -897,7 +897,12 @@ static bool call_register_with_path(DBusConnection *conn, const char *iface,
             if (dbus_message_get_type(reply) == DBUS_MESSAGE_TYPE_ERROR) {
                 const char *emsg = NULL;
                 dbus_message_get_args(reply, NULL, DBUS_TYPE_STRING, &emsg, DBUS_TYPE_INVALID);
-                fprintf(stderr, "rpi_ble: %s.%s failed: %s\n", iface, method, emsg ? emsg : "error");
+                if (emsg && strstr(emsg, "Already Exists")) {
+                    fprintf(stderr, "rpi_ble: %s.%s already registered — continuing\n", iface, method);
+                    ok = true;
+                } else {
+                    fprintf(stderr, "rpi_ble: %s.%s failed: %s\n", iface, method, emsg ? emsg : "error");
+                }
             } else {
                 ok = true;
             }
@@ -1141,6 +1146,7 @@ static void *dbus_ble_thread(void *arg)
         if (!gatt_ok || !adv_ok) {
             for (int i = 0; i < 20 && s_running; i++) {
                 dbus_connection_read_write_dispatch(conn, 100);
+                flush_outbound_cmds(conn);
             }
         }
     }

@@ -220,6 +220,8 @@ void ble_nav_ctrl_write(const uint8_t *data, uint16_t len)
     pthread_mutex_lock(&s_mtx);
     switch (op) {
     case OP_HELLO:
+        fprintf(stderr, "rpi_ble_nav: OP_HELLO received (active=%d tiles=%u)\n",
+                nav_screen_active() ? 1 : 0, (unsigned)s_stats.tiles_ok);
         nav_screen_set_phone(true);
         ble_nav_notify_state();
         if (s_stats.tiles_ok == 0) {
@@ -289,12 +291,16 @@ void ble_nav_ctrl_write(const uint8_t *data, uint16_t len)
         break;
     }
     case OP_VIEW:
-        if (len >= 14) {
+        if (len >= 12) {
             int32_t  lat = rd_i32(data + 1);
             int32_t  lon = rd_i32(data + 5);
             uint8_t  z   = data[9];
             uint16_t hdg = rd_u16(data + 10);
-            uint16_t spd = rd_u16(data + 12);
+            uint16_t spd = (len >= 14) ? rd_u16(data + 12) : 0;
+            if (s_stats.views == 0) {
+                fprintf(stderr, "rpi_ble_nav: first OP_VIEW lat=%d lon=%d z=%u hdg=%u spd=%u\n",
+                        (int)lat, (int)lon, z, hdg, spd);
+            }
             nav_map_set_view(lat, lon, z, hdg);
             nav_map_set_speed(spd);
             nav_screen_set_phone(true);
