@@ -162,6 +162,19 @@ if not defined FW_VER (
 set "BRANCH_SLUG=_%TARGET_BRANCH:/=_%"
 if /i "%BRANCH_SLUG%"=="_HEAD" set "BRANCH_SLUG=_detached"
 
+:: Build Raspberry Pi 3A+ binary (AArch64) via WSL FIRST (fast ~10s, single WSL
+:: call while WSL is warm, so a WSL error never wastes 10 min of ESP32 builds).
+set "RPI3A_BIN="
+if not exist "rpi3a\scripts\build.sh" goto skip_rpi3a_build
+echo ==^> build rpi3a (AArch64 via WSL)
+wsl -d Ubuntu -- bash -c "set -e; R=$(wslpath -u '%ROOT%'); \"$R/rpi3a/scripts/build.sh\"; mkdir -p \"$R/build_rpi3a\"; cp -f ~/pi-vesc-display-build/bin/vesc-display \"$R/build_rpi3a/vesc-display\""
+if !errorlevel! neq 0 exit /b !errorlevel!
+if exist "build_rpi3a\vesc-display" (
+    set "RPI3A_BIN=build_rpi3a\vesc-display"
+    python -c "import gzip, shutil; shutil.copyfileobj(open('build_rpi3a/vesc-display','rb'), gzip.open('build_rpi3a/vesc-display.gz','wb',compresslevel=9))"
+)
+:skip_rpi3a_build
+
 for %%B in (%BOARDS%) do (
     echo ==^> build %%B: reconfigure + build
     call scripts\build_board.bat %%B reconfigure
@@ -174,23 +187,10 @@ echo ==^> staging firmwares into the Flutter app
 call scripts\stage_firmware_asset.bat %BOARDS%
 if !errorlevel! neq 0 exit /b !errorlevel!
 
-:: Build Raspberry Pi 3A+ binary (AArch64) via WSL if rpi3a/ is present
-set "RPI3A_BIN="
-if not exist "rpi3a\scripts\build.sh" goto skip_rpi3a
-echo ==^> build rpi3a (AArch64 via WSL)
-for /f "usebackq tokens=*" %%P in (`wsl -d Ubuntu -- wslpath -u "%ROOT%"`) do set "WSL_ROOT=%%P"
-wsl -d Ubuntu -- bash -c "!WSL_ROOT!/rpi3a/scripts/build.sh"
-if !errorlevel! neq 0 exit /b !errorlevel!
-if not exist "build_rpi3a" mkdir build_rpi3a
-wsl -d Ubuntu -- bash -c "cp -f ~/pi-vesc-display-build/bin/vesc-display '!WSL_ROOT!/build_rpi3a/vesc-display'"
-if exist "build_rpi3a\vesc-display" (
-    set "RPI3A_BIN=build_rpi3a\vesc-display"
-    python -c "import gzip, shutil; shutil.copyfileobj(open('build_rpi3a/vesc-display','rb'), gzip.open('build_rpi3a/vesc-display.gz','wb',compresslevel=9))"
-    if exist "flutter-application\assets\firmware" (
-        copy /Y "build_rpi3a\vesc-display.gz" "flutter-application\assets\firmware\vesc-display-rpi3a.bin.gz" >nul
-    )
+if defined RPI3A_BIN if exist "build_rpi3a\vesc-display.gz" if exist "flutter-application\assets\firmware" (
+    copy /Y "build_rpi3a\vesc-display.gz" "flutter-application\assets\firmware\vesc-display-rpi3a.bin.gz" >nul
+    echo stage_firmware_asset: bundled rpi3a
 )
-:skip_rpi3a
 
 :: Deliberately a plain build: NO --with-key. Release APKs land in release\,
 :: which IS tracked by git, so a key baked in here would be committed and live in
