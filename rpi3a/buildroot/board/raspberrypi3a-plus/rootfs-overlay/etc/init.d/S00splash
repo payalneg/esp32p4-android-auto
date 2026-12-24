@@ -1,0 +1,23 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          splash
+# Required-Start:
+# Required-Stop:
+# Default-Start:     2 3 4 5
+# Default-Stop:
+# Short-Description: Paint 800x480 boot splash directly to /dev/fb0
+### END INIT INFO
+
+case "$1" in
+    start)
+        if [ -c /dev/fb0 ]; then
+            SPLASH="/etc/splash.fb.gz"
+            [ -r /vescfs/splash.fb.gz ] && SPLASH="/vescfs/splash.fb.gz"
+            if [ -r "$SPLASH" ]; then
+                zcat "$SPLASH" > /dev/fb0 2>/dev/null || true
+            fi
+        fi
+        ;;
+    stop|restart)
+        ;;
+esac
