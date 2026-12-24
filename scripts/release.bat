@@ -125,6 +125,18 @@ if not defined IDF_CCACHE_ENABLE (
     where /q ccache
     if not errorlevel 1 set IDF_CCACHE_ENABLE=1
 )
+
+:: Pre-flight WSL check before bumping versions or building ESP32 boards.
+if exist "rpi3a\scripts\build.sh" (
+    echo ==^> Checking WSL Ubuntu for rpi3a build
+    python -c "import subprocess, sys; r = subprocess.run(['wsl', '-d', 'Ubuntu', '--', 'true'], timeout=20); sys.exit(r.returncode)" 2>nul
+    if errorlevel 1 (
+        echo release: WSL Ubuntu is not responding ^(ERROR_NETNAME_DELETED / timeout^) 1>&2
+        echo release: fix WSL first ^(wsl --shutdown or Restart-Service WslService/LxssManager^), then re-run 1>&2
+        exit /b 1
+    )
+)
+
 set NEW_FW=%1
 set NEW_APP=%2
 
@@ -164,21 +176,21 @@ if !errorlevel! neq 0 exit /b !errorlevel!
 
 :: Build Raspberry Pi 3A+ binary (AArch64) via WSL if rpi3a/ is present
 set "RPI3A_BIN="
-if exist "rpi3a\scripts\build.sh" (
-    echo ==^> build rpi3a (AArch64 via WSL)
-    for /f "usebackq tokens=*" %%P in (`wsl -d Ubuntu -- wslpath -u "%ROOT%"`) do set "WSL_ROOT=%%P"
-    wsl -d Ubuntu -- bash -c "!WSL_ROOT!/rpi3a/scripts/build.sh"
-    if !errorlevel! neq 0 exit /b !errorlevel!
-    if not exist "build_rpi3a" mkdir build_rpi3a
-    wsl -d Ubuntu -- bash -c "cp -f ~/pi-vesc-display-build/bin/vesc-display '!WSL_ROOT!/build_rpi3a/vesc-display'"
-    if exist "build_rpi3a\vesc-display" (
-        set "RPI3A_BIN=build_rpi3a\vesc-display"
-        python -c "import gzip, shutil; shutil.copyfileobj(open('build_rpi3a/vesc-display','rb'), gzip.open('build_rpi3a/vesc-display.gz','wb',compresslevel=9))"
-        if exist "flutter-application\assets\firmware" (
-            copy /Y "build_rpi3a\vesc-display.gz" "flutter-application\assets\firmware\vesc-display-rpi3a.bin.gz" >nul
-        )
+if not exist "rpi3a\scripts\build.sh" goto skip_rpi3a
+echo ==^> build rpi3a (AArch64 via WSL)
+for /f "usebackq tokens=*" %%P in (`wsl -d Ubuntu -- wslpath -u "%ROOT%"`) do set "WSL_ROOT=%%P"
+wsl -d Ubuntu -- bash -c "!WSL_ROOT!/rpi3a/scripts/build.sh"
+if !errorlevel! neq 0 exit /b !errorlevel!
+if not exist "build_rpi3a" mkdir build_rpi3a
+wsl -d Ubuntu -- bash -c "cp -f ~/pi-vesc-display-build/bin/vesc-display '!WSL_ROOT!/build_rpi3a/vesc-display'"
+if exist "build_rpi3a\vesc-display" (
+    set "RPI3A_BIN=build_rpi3a\vesc-display"
+    python -c "import gzip, shutil; shutil.copyfileobj(open('build_rpi3a/vesc-display','rb'), gzip.open('build_rpi3a/vesc-display.gz','wb',compresslevel=9))"
+    if exist "flutter-application\assets\firmware" (
+        copy /Y "build_rpi3a\vesc-display.gz" "flutter-application\assets\firmware\vesc-display-rpi3a.bin.gz" >nul
     )
 )
+:skip_rpi3a
 
 :: Deliberately a plain build: NO --with-key. Release APKs land in release\,
 :: which IS tracked by git, so a key baked in here would be committed and live in
