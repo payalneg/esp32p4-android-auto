@@ -21,6 +21,7 @@ cp "$RPI_DIR/buildroot/configs/raspberrypi3a_plus_64_full_defconfig" "$BR_DIR/co
 for f in \
     "$BR_DIR/board/raspberrypi3a-plus/post-build.sh" \
     "$BR_DIR/board/raspberrypi3a-plus/post-image.sh" \
+    "$BR_DIR/board/raspberrypi3a-plus/rootfs-overlay/etc/init.d/S00splash" \
     "$BR_DIR/board/raspberrypi3a-plus/rootfs-overlay/etc/init.d/S85rpi-wireless" \
     "$BR_DIR/board/raspberrypi3a-plus/rootfs-overlay/etc/init.d/S90vesc-display"; do
     sed -i 's/\r$//' "$f"
