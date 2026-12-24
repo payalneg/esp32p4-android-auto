@@ -101,7 +101,7 @@ CSRCS += aa_tls.c aa_handshake.c aa_service.c aa_x509_patch.c rpi_x509_interpose
 endif
 
 # RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video, OTA/HTTP & AAP/BT/BLE servers
-CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_overlay.c rpi_img_jpeg.c rpi_ble_nav.c rpi_aa_server.c rpi_aa_bt.c rpi_ble_gatt.c rpi_ble_central.c rpi_ota.c rpi_http.c rpi_h264_pipe.c rpi_touch_bridge.c
+CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_overlay.c rpi_img_jpeg.c rpi_ble_nav.c rpi_aa_server.c rpi_aa_bt.c rpi_ble_gatt.c rpi_ble_central.c rpi_ota.c rpi_http.c rpi_h264_pipe.c rpi_touch_bridge.c rpi_wifi_sta.c
 
 # Auto-generated dashboard theme registrar
 THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c

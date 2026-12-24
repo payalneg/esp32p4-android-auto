@@ -34,18 +34,46 @@ case "$1" in
             fi
         fi
 
-        # Bring up WiFi AP for Android Auto Wireless (192.168.4.1/24) if wlan0 is present
+        # Bring up wlan0: either Wi-Fi Client (Debug) from /vescfs/wifi-client.conf,
+        # or default Android Auto SoftAP (192.168.4.1/24).
         if [ -d /sys/class/net/wlan0 ]; then
             sed -i "s/^ssid=.*/ssid=${SSID}/" /etc/hostapd-aa.conf 2>/dev/null || true
             sed -i "s/^SSID=.*/SSID=${SSID}/" /etc/vesc-display/aa-wifi.conf 2>/dev/null || true
             ip link set wlan0 up 2>/dev/null || true
             ip addr flush dev wlan0 2>/dev/null || true
-            ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
-            if [ -x /usr/sbin/hostapd ] && [ -f /etc/hostapd-aa.conf ]; then
-                hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true
+
+            STA_EN="0"
+            STA_SSID=""
+            STA_PASS=""
+            if [ -r /vescfs/wifi-client.conf ]; then
+                STA_EN="$(grep '^ENABLE=' /vescfs/wifi-client.conf | head -n1 | cut -d= -f2-)"
+                STA_SSID="$(grep '^SSID=' /vescfs/wifi-client.conf | head -n1 | cut -d= -f2-)"
+                STA_PASS="$(grep '^PASS=' /vescfs/wifi-client.conf | head -n1 | cut -d= -f2-)"
             fi
-            if [ -x /usr/sbin/dnsmasq ] && [ -f /etc/dnsmasq-aa.conf ]; then
-                dnsmasq -C /etc/dnsmasq-aa.conf 2>/dev/null || true
+
+            if [ "$STA_EN" = "1" ] && [ -n "$STA_SSID" ]; then
+                {
+                    echo "ctrl_interface=/var/run/wpa_supplicant"
+                    echo "update_config=0"
+                    echo "network={"
+                    echo "    ssid=\"${STA_SSID}\""
+                    if [ -n "$STA_PASS" ]; then
+                        echo "    psk=\"${STA_PASS}\""
+                    else
+                        echo "    key_mgmt=NONE"
+                    fi
+                    echo "}"
+                } > /tmp/wpa_supplicant-sta.conf
+                wpa_supplicant -B -i wlan0 -c /tmp/wpa_supplicant-sta.conf >/var/log/wpa_sta.log 2>&1 || true
+                udhcpc -i wlan0 -b -q >/var/log/udhcpc.log 2>&1 || true
+            else
+                ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
+                if [ -x /usr/sbin/hostapd ] && [ -f /etc/hostapd-aa.conf ]; then
+                    hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true
+                fi
+                if [ -x /usr/sbin/dnsmasq ] && [ -f /etc/dnsmasq-aa.conf ]; then
+                    dnsmasq -C /etc/dnsmasq-aa.conf 2>/dev/null || true
+                fi
             fi
         fi
 
