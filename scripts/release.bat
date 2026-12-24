@@ -167,7 +167,7 @@ if /i "%BRANCH_SLUG%"=="_HEAD" set "BRANCH_SLUG=_detached"
 set "RPI3A_BIN="
 if not exist "rpi3a\scripts\build.sh" goto skip_rpi3a_build
 echo ==^> build rpi3a (AArch64 via WSL)
-wsl -d Ubuntu -- bash -c "set -e; R=$(wslpath -u '%ROOT%'); \"$R/rpi3a/scripts/build.sh\"; mkdir -p \"$R/build_rpi3a\"; cp -f ~/pi-vesc-display-build/bin/vesc-display \"$R/build_rpi3a/vesc-display\""
+wsl -d Ubuntu -- bash -c "set -e; ./rpi3a/scripts/build.sh; mkdir -p build_rpi3a; cp -f ~/pi-vesc-display-build/bin/vesc-display build_rpi3a/vesc-display"
 if !errorlevel! neq 0 exit /b !errorlevel!
 if exist "build_rpi3a\vesc-display" (
     set "RPI3A_BIN=build_rpi3a\vesc-display"
