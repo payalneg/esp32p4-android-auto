@@ -67,11 +67,13 @@ case "$1" in
 
             if [ "$STA_EN" = "1" ] && [ -n "$STA_SSID" ]; then
                 {
+                    echo "country=PL"
                     echo "ctrl_interface=/var/run/wpa_supplicant"
                     echo "update_config=0"
                     echo "network={"
                     echo "    ssid=\"${STA_SSID}\""
                     echo "    scan_ssid=1"
+                    echo "    ieee80211w=1"
                     if [ -n "$STA_PASS" ]; then
                         echo "    psk=\"${STA_PASS}\""
                     else

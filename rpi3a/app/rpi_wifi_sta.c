@@ -91,11 +91,13 @@ static void write_wpa_conf(const char *ssid, const char *pass)
 {
     FILE *f = fopen(WPA_STA_TMP_CONF, "w");
     if (!f) return;
+    fprintf(f, "country=PL\n");
     fprintf(f, "ctrl_interface=/var/run/wpa_supplicant\n");
     fprintf(f, "update_config=0\n");
     fprintf(f, "network={\n");
     fprintf(f, "    ssid=\"%s\"\n", ssid);
     fprintf(f, "    scan_ssid=1\n");
+    fprintf(f, "    ieee80211w=1\n");
     if (pass && pass[0]) {
         fprintf(f, "    psk=\"%s\"\n", pass);
     } else {
@@ -243,7 +245,7 @@ static void *scan_worker(void *arg)
         (void)system("ip link set wlan0 up 2>/dev/null || true");
         FILE *f = fopen(WPA_SCAN_TMP_CONF, "w");
         if (f) {
-            fprintf(f, "ctrl_interface=/var/run/wpa_supplicant\nupdate_config=0\n");
+            fprintf(f, "country=PL\nctrl_interface=/var/run/wpa_supplicant\nupdate_config=0\n");
             fclose(f);
         }
         (void)system("rm -rf /var/run/wpa_supplicant 2>/dev/null || true");
