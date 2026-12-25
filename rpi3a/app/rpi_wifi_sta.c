@@ -97,8 +97,9 @@ static void write_wpa_conf(const char *ssid, const char *pass)
     fprintf(f, "network={\n");
     fprintf(f, "    ssid=\"%s\"\n", ssid);
     fprintf(f, "    scan_ssid=1\n");
-    fprintf(f, "    ieee80211w=1\n");
+    fprintf(f, "    ieee80211w=0\n");
     if (pass && pass[0]) {
+        fprintf(f, "    key_mgmt=WPA-PSK\n");
         fprintf(f, "    psk=\"%s\"\n", pass);
     } else {
         fprintf(f, "    key_mgmt=NONE\n");
@@ -150,13 +151,18 @@ static void *apply_worker(void *arg)
     usleep(200000);
 
     if (req->enabled && req->ssid[0]) {
+        /* Pause BT on shared 2.4 GHz BCM43455 antenna during WPA assoc + DHCP so
+         * BLE advertising/scanning cannot starve Wi-Fi 2.4 GHz handshake. */
+        (void)system("bluetoothctl power off >/dev/null 2>&1 || true");
+        usleep(200000);
+
         write_wpa_conf(req->ssid, req->pass);
         (void)system("rm -rf /var/run/wpa_supplicant 2>/dev/null || true");
         (void)system("wpa_supplicant -B -Dnl80211 -i wlan0 -c " WPA_STA_TMP_CONF " >/var/log/wpa_sta.log 2>&1 || true");
 
-        /* Wait up to 15s for WPA association before requesting DHCP */
+        /* Wait up to 12s for WPA association before requesting DHCP */
         bool associated = false;
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < 24; i++) {
             char st[48] = "";
             if (query_wpa_state(st, sizeof(st))) {
                 pthread_mutex_lock(&s_mtx);
@@ -174,8 +180,10 @@ static void *apply_worker(void *arg)
                 associated ? "OK" : "TIMEOUT", s_wpa_state);
         if (associated) {
             (void)system("wpa_cli -i wlan0 set power_save 0 >/dev/null 2>&1 || true");
-            (void)system("udhcpc -i wlan0 -b -R -t 6 -T 2 >/var/log/udhcpc.log 2>&1 || true");
+            (void)system("udhcpc -i wlan0 -n -q -t 5 -T 2 >/var/log/udhcpc.log 2>&1 || true");
+            (void)system("udhcpc -i wlan0 -b -R >/dev/null 2>&1 || true");
         }
+        (void)system("bluetoothctl power on >/dev/null 2>&1 || true");
     } else {
         pthread_mutex_lock(&s_mtx);
         s_wpa_state[0] = '\0';
