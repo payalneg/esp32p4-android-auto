@@ -33,12 +33,14 @@ trap 'rm -f "${TMP_DTS}"' EXIT
 patch_pi3_dtb() {
     local src_dtb="$1"
     local dst_dtb="$2"
+    local use_dwc_otg="${3:-0}"
     [ -f "${src_dtb}" ] || return 0
     "${DTC}" -q -I dtb -O dts -o "${TMP_DTS}" "${src_dtb}"
-    python3 - "${TMP_DTS}" <<'PY'
+    python3 - "${TMP_DTS}" "${use_dwc_otg}" <<'PY'
 import re, sys
 
 path = sys.argv[1]
+use_dwc_otg = (len(sys.argv) > 2 and sys.argv[2] == "1")
 text = open(path, "r", encoding="utf-8").read()
 
 # 3a. Patch /soc/dma-ranges (NOTE: /soc/ranges already contains "0x7e000000 0x3f000000 0x1000000",
@@ -124,6 +126,19 @@ if "microchip,mcp2515" not in text:
     )
     text = text[:m_spi.start()] + m_spi.group(1) + spi_body + spi_extra + m_spi.group(3) + text[m_spi.end():]
 
+# 3c. On Pi 3B / 3B+ switch usb@7e980000 from bcm2835-usb (captured by peripheral-only dwc2)
+#     to bcm2708-usb so native dwc_otg host driver brings up the onboard USB hub + 4 USB ports.
+if use_dwc_otg:
+    m_usb = re.search(r'(usb@7e980000\s*\{)(.*?)(\n\t\t\};)', text, re.S)
+    if m_usb:
+        ub = m_usb.group(2)
+        ub = re.sub(r'compatible\s*=\s*"brcm,bcm2835-usb";', 'compatible = "brcm,bcm2708-usb";', ub, count=1)
+        ub = re.sub(r'reg\s*=\s*<0x7e980000\s+0x10000>;',
+                    'reg = <0x7e980000 0x10000 0x7e006000 0x1000>;', ub, count=1)
+        ub = re.sub(r'interrupts\s*=\s*<0x01\s+0x09>;',
+                    'interrupt-names = "usb", "soft";\n\t\t\tinterrupts = <0x01 0x09 0x02 0x00>;', ub, count=1)
+        text = text[:m_usb.start()] + m_usb.group(1) + ub + m_usb.group(3) + text[m_usb.end():]
+
 open(path, "w", encoding="utf-8").write(text)
 PY
     "${DTC}" -q -@ -I dts -O dtb -o "${dst_dtb}" "${TMP_DTS}"
@@ -132,7 +147,11 @@ PY
 for name in bcm2837-rpi-3-a-plus bcm2837-rpi-3-b bcm2837-rpi-3-b-plus; do
     SRC_DTB="${LINUX_DTS_DIR}/${name}.dtb"
     [ -f "${SRC_DTB}" ] || SRC_DTB="${BINARIES_DIR}/${name}.dtb"
-    patch_pi3_dtb "${SRC_DTB}" "${BINARIES_DIR}/${name}.dtb"
+    USE_OTG=0
+    case "${name}" in
+        bcm2837-rpi-3-b|bcm2837-rpi-3-b-plus) USE_OTG=1 ;;
+    esac
+    patch_pi3_dtb "${SRC_DTB}" "${BINARIES_DIR}/${name}.dtb" "${USE_OTG}"
 done
 cp -f "${BINARIES_DIR}/bcm2837-rpi-3-a-plus.dtb" "${BINARIES_DIR}/bcm2837-rpi-3-a-plus-sd-dma.dtb"
 
