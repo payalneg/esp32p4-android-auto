@@ -742,15 +742,25 @@ void show_vesc_link_settings(void)
     add_section(list, "Connection");
     lv_obj_t *lrow = row_base(list, "Talk to the VESC over", 50);
     lv_obj_t *dd = lv_dropdown_create(lrow);
+#ifdef RPI3A_PORT
+    lv_dropdown_set_options(dd, "CAN / USB (auto)\nBluetooth");
+#else
     lv_dropdown_set_options(dd, "CAN bus\nBluetooth");
+#endif
     lv_obj_set_width(dd, lv_pct(ROW_CTRL_PCT));
     lv_obj_align(dd, LV_ALIGN_RIGHT_MID, -8, 0);
     lv_dropdown_set_selected(dd, settings_wrapper_get_vesc_link_ble() ? 1 : 0);
     lv_obj_add_event_cb(dd, link_dd_cb, LV_EVENT_VALUE_CHANGED, NULL);
+#ifdef RPI3A_PORT
+    add_hint(list, "CAN / USB mode automatically uses VESC over USB (/dev/ttyACM0) "
+                   "when plugged into any USB port, or SocketCAN (can0 / MCP2515). "
+                   "Bluetooth connects over Nordic UART Service to a VESC Express or BLE module.");
+#else
     add_hint(list, "Bluetooth needs no CAN wiring: this display connects over "
                    "the Nordic UART Service the same way VESC Tool does - to a "
                    "VESC Express, or straight to a BLE module on the "
                    "controller's own UART.");
+#endif
 
     /* ---- Which controller ---- */
     add_section(list, "Controller");

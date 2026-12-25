@@ -724,12 +724,21 @@ void rpi_vesc_get_can_status(char *out, size_t cap, bool *ok)
     if (!out || cap == 0) return;
     if (ok) *ok = false;
 
+    const char *usb_dev = NULL;
+    static const char *const k_usb[] = { "/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyUSB0" };
+    for (size_t i = 0; i < sizeof(k_usb) / sizeof(k_usb[0]); i++) {
+        if (access(k_usb[i], F_OK) == 0) { usb_dev = k_usb[i]; break; }
+    }
+
     FILE *f = fopen("/sys/class/net/can0/operstate", "r");
     if (!f) {
-        if (access("/sys/bus/spi/devices/spi0.0", F_OK) == 0) {
-            snprintf(out, cap, "CAN (MCP2515):\n  SPI0.0 present\n  can0: NO CHIP/DRIVER");
+        if (usb_dev) {
+            if (ok) *ok = true;
+            snprintf(out, cap, "VESC Bus:\n  CAN: NOT FOUND\n  USB: %s (OK)", usb_dev + 5);
+        } else if (access("/sys/bus/spi/devices/spi0.0", F_OK) == 0) {
+            snprintf(out, cap, "VESC Bus:\n  CAN: NO CHIP/DRIVER\n  USB: not plugged");
         } else {
-            snprintf(out, cap, "CAN (MCP2515):\n  Status: NOT FOUND\n  (check SPI0 / wiring)");
+            snprintf(out, cap, "VESC Bus:\n  CAN: NOT FOUND\n  USB: not plugged");
         }
         return;
     }
@@ -747,7 +756,7 @@ void rpi_vesc_get_can_status(char *out, size_t cap, bool *ok)
     if (ftx) { (void)fscanf(ftx, "%lu", &tx); fclose(ftx); }
 
     bool up = (strcmp(st, "up") == 0 || strcmp(st, "unknown") == 0);
-    if (ok) *ok = up;
-    snprintf(out, cap, "CAN (MCP2515):\n  can0: %s\n  RX:%lu  TX:%lu",
-             up ? "OK (UP)" : st, rx, tx);
+    if (ok) *ok = up || (usb_dev != NULL);
+    snprintf(out, cap, "VESC Bus:\n  CAN: %s (%lu/%lu)\n  USB: %s",
+             up ? "OK" : st, rx, tx, usb_dev ? (usb_dev + 5) : "not plugged");
 }

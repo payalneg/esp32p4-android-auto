@@ -78,11 +78,19 @@ static void rpi_wifi_ta_focus_cb(lv_event_t *e)
     if (!s_rpi_wifi_kb) {
         s_rpi_wifi_kb = lv_keyboard_create(lv_layer_top());
         lv_obj_set_size(s_rpi_wifi_kb, 800, 210);
-        /* Place keyboard at TOP so it never covers Wi-Fi SSID / Password fields below */
-        lv_obj_align(s_rpi_wifi_kb, LV_ALIGN_TOP_MID, 0, 0);
+        lv_obj_align(s_rpi_wifi_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
         lv_obj_add_event_cb(s_rpi_wifi_kb, rpi_wifi_kb_event_cb, LV_EVENT_ALL, NULL);
     }
     lv_keyboard_set_textarea(s_rpi_wifi_kb, ta);
+    /* Scroll the System tab so the active textarea sits cleanly above the bottom keyboard */
+    lv_obj_t *pg = lv_obj_get_parent(ta);
+    if (pg) {
+        lv_obj_set_style_pad_bottom(pg, 240, 0);
+        lv_obj_update_layout(pg);
+        lv_coord_t target_y = lv_obj_get_y(ta) - 110;
+        if (target_y < 0) target_y = 0;
+        lv_obj_scroll_to_y(pg, target_y, LV_ANIM_ON);
+    }
 }
 
 static void rpi_wifi_scan_pick_cb(lv_event_t *e)
@@ -4147,12 +4155,12 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_set_style_text_font(wifi_hdr, &lv_font_Orbitron_SemiBold_14, 0);
 
     s_rpi_wifi_sw = lv_switch_create(parent);
-    lv_obj_set_pos(s_rpi_wifi_sw, 240, wy);
+    lv_obj_set_pos(s_rpi_wifi_sw, 220, wy);
     if (sta_en) lv_obj_add_state(s_rpi_wifi_sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(s_rpi_wifi_sw, rpi_wifi_apply_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     s_rpi_wifi_ip_lbl = lv_label_create(parent);
-    lv_obj_set_pos(s_rpi_wifi_ip_lbl, 320, wy + 6);
+    lv_obj_set_pos(s_rpi_wifi_ip_lbl, 290, wy + 6);
     lv_obj_set_style_text_color(s_rpi_wifi_ip_lbl, lv_color_hex(0x62C2FF), 0);
     lv_obj_set_style_text_font(s_rpi_wifi_ip_lbl, &lv_font_Orbitron_SemiBold_14, 0);
     rpi_wifi_ip_refresh_cb(NULL);
@@ -4165,7 +4173,7 @@ void settings_ui_init(lv_ui *ui) {
     lv_textarea_set_one_line(s_rpi_wifi_ssid, true);
     lv_textarea_set_placeholder_text(s_rpi_wifi_ssid, "Wi-Fi SSID");
     lv_textarea_set_text(s_rpi_wifi_ssid, sta_ssid);
-    lv_obj_set_size(s_rpi_wifi_ssid, 220, 42);
+    lv_obj_set_size(s_rpi_wifi_ssid, 410, 42);
     lv_obj_set_pos(s_rpi_wifi_ssid, 20, wy);
     lv_obj_set_style_bg_color(s_rpi_wifi_ssid, lv_color_hex(0x141A24), 0);
     lv_obj_set_style_text_color(s_rpi_wifi_ssid, lv_color_hex(0xFFFFFF), 0);
@@ -4173,34 +4181,36 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_add_event_cb(s_rpi_wifi_ssid, rpi_wifi_ta_focus_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *scan_btn = lv_btn_create(parent);
-    lv_obj_set_size(scan_btn, 92, 42);
-    lv_obj_set_pos(scan_btn, 248, wy);
+    lv_obj_set_size(scan_btn, 130, 42);
+    lv_obj_set_pos(scan_btn, 442, wy);
     lv_obj_add_event_cb(scan_btn, rpi_wifi_scan_btn_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *scan_lbl = lv_label_create(scan_btn);
     lv_label_set_text(scan_lbl, "Scan");
     lv_obj_set_style_text_font(scan_lbl, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_center(scan_lbl);
 
+    wy += 50;
     s_rpi_wifi_pass = lv_textarea_create(parent);
     lv_textarea_set_one_line(s_rpi_wifi_pass, true);
     lv_textarea_set_password_mode(s_rpi_wifi_pass, true);
     lv_textarea_set_placeholder_text(s_rpi_wifi_pass, "Password");
     lv_textarea_set_text(s_rpi_wifi_pass, sta_pass);
-    lv_obj_set_size(s_rpi_wifi_pass, 230, 42);
-    lv_obj_set_pos(s_rpi_wifi_pass, 350, wy);
+    lv_obj_set_size(s_rpi_wifi_pass, 410, 42);
+    lv_obj_set_pos(s_rpi_wifi_pass, 20, wy);
     lv_obj_set_style_bg_color(s_rpi_wifi_pass, lv_color_hex(0x141A24), 0);
     lv_obj_set_style_text_color(s_rpi_wifi_pass, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_color(s_rpi_wifi_pass, lv_color_hex(0x3A4A60), 0);
     lv_obj_add_event_cb(s_rpi_wifi_pass, rpi_wifi_ta_focus_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *apply_btn = lv_btn_create(parent);
-    lv_obj_set_size(apply_btn, 140, 42);
-    lv_obj_set_pos(apply_btn, 590, wy);
+    lv_obj_set_size(apply_btn, 130, 42);
+    lv_obj_set_pos(apply_btn, 442, wy);
     lv_obj_add_event_cb(apply_btn, rpi_wifi_connect_btn_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *apply_lbl = lv_label_create(apply_btn);
     lv_label_set_text(apply_lbl, "Connect");
     lv_obj_set_style_text_font(apply_lbl, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_center(apply_lbl);
+    lv_obj_set_style_pad_bottom(parent, 32, 0);
 #endif
 
     /* Uniform SPS HUD monochrome restyle pass over every Settings page. */
