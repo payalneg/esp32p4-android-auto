@@ -171,6 +171,7 @@ static void *apply_worker(void *arg)
         fprintf(stderr, "rpi_wifi_sta: association %s (state=%s)\n",
                 associated ? "OK" : "TIMEOUT", s_wpa_state);
         if (associated) {
+            (void)system("wpa_cli -i wlan0 set power_save 0 >/dev/null 2>&1 || true");
             (void)system("udhcpc -i wlan0 -b -R -t 6 -T 2 >/var/log/udhcpc.log 2>&1 || true");
         }
     } else {
