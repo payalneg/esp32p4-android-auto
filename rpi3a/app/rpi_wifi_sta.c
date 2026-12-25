@@ -13,14 +13,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define WIFI_STA_CONF_PATH "/vescfs/wifi-client.conf"
-#define WPA_STA_TMP_CONF   "/tmp/wpa_supplicant-sta.conf"
+#define WIFI_STA_CONF_PATH  "/vescfs/wifi-client.conf"
+#define WPA_STA_TMP_CONF    "/tmp/wpa_supplicant-sta.conf"
+#define WPA_SCAN_TMP_CONF   "/tmp/wpa_supplicant-scan.conf"
+#define MAX_SCAN_APS        16
 
 static pthread_mutex_t s_mtx = PTHREAD_MUTEX_INITIALIZER;
 static bool s_enabled = false;
 static bool s_applying = false;
+static bool s_scanning = false;
 static char s_ssid[65] = "";
 static char s_pass[65] = "";
+static char s_wpa_state[48] = "";
+static rpi_wifi_ap_t s_scan_aps[MAX_SCAN_APS];
+static int s_scan_count = 0;
 
 static bool get_iface_ipv4(const char *ifname, char *out, size_t cap)
 {
@@ -89,6 +95,7 @@ static void write_wpa_conf(const char *ssid, const char *pass)
     fprintf(f, "update_config=0\n");
     fprintf(f, "network={\n");
     fprintf(f, "    ssid=\"%s\"\n", ssid);
+    fprintf(f, "    scan_ssid=1\n");
     if (pass && pass[0]) {
         fprintf(f, "    psk=\"%s\"\n", pass);
     } else {
@@ -96,6 +103,27 @@ static void write_wpa_conf(const char *ssid, const char *pass)
     }
     fprintf(f, "}\n");
     fclose(f);
+}
+
+static bool query_wpa_state(char *out, size_t cap)
+{
+    out[0] = '\0';
+    FILE *p = popen("wpa_cli -i wlan0 status 2>/dev/null", "r");
+    if (!p) return false;
+    char line[160];
+    bool found = false;
+    while (fgets(line, sizeof(line), p)) {
+        if (strncmp(line, "wpa_state=", 10) == 0) {
+            char *v = line + 10;
+            size_t l = strlen(v);
+            while (l > 0 && (v[l - 1] == '\n' || v[l - 1] == '\r')) v[--l] = '\0';
+            snprintf(out, cap, "%s", v);
+            found = true;
+            break;
+        }
+    }
+    pclose(p);
+    return found;
 }
 
 typedef struct {
@@ -110,17 +138,45 @@ static void *apply_worker(void *arg)
     fprintf(stderr, "rpi_wifi_sta: applying mode=%s ssid='%s'\n",
             req->enabled ? "CLIENT" : "AP", req->ssid);
 
-    /* Stop any existing Wi-Fi daemons on wlan0 */
+    /* Stop any existing Wi-Fi daemons on wlan0 and reset interface cleanly */
     (void)system("killall hostapd dnsmasq wpa_supplicant udhcpc 2>/dev/null || true");
     usleep(300000);
+    (void)system("ip link set wlan0 down 2>/dev/null || true");
     (void)system("ip addr flush dev wlan0 2>/dev/null || true");
+    usleep(200000);
     (void)system("ip link set wlan0 up 2>/dev/null || true");
+    usleep(200000);
 
     if (req->enabled && req->ssid[0]) {
         write_wpa_conf(req->ssid, req->pass);
-        (void)system("wpa_supplicant -B -i wlan0 -c " WPA_STA_TMP_CONF " >/var/log/wpa_sta.log 2>&1 || true");
-        (void)system("udhcpc -i wlan0 -b -q >/var/log/udhcpc.log 2>&1 || true");
+        (void)system("rm -rf /var/run/wpa_supplicant 2>/dev/null || true");
+        (void)system("wpa_supplicant -B -Dnl80211 -i wlan0 -c " WPA_STA_TMP_CONF " >/var/log/wpa_sta.log 2>&1 || true");
+
+        /* Wait up to 15s for WPA association before requesting DHCP */
+        bool associated = false;
+        for (int i = 0; i < 30; i++) {
+            char st[48] = "";
+            if (query_wpa_state(st, sizeof(st))) {
+                pthread_mutex_lock(&s_mtx);
+                snprintf(s_wpa_state, sizeof(s_wpa_state), "%s", st);
+                pthread_mutex_unlock(&s_mtx);
+                if (strcmp(st, "COMPLETED") == 0) {
+                    associated = true;
+                    break;
+                }
+            }
+            usleep(500000);
+        }
+
+        fprintf(stderr, "rpi_wifi_sta: association %s (state=%s)\n",
+                associated ? "OK" : "TIMEOUT", s_wpa_state);
+        if (associated) {
+            (void)system("udhcpc -i wlan0 -b -R -t 6 -T 2 >/var/log/udhcpc.log 2>&1 || true");
+        }
     } else {
+        pthread_mutex_lock(&s_mtx);
+        s_wpa_state[0] = '\0';
+        pthread_mutex_unlock(&s_mtx);
         /* Restore Android Auto SoftAP on 192.168.4.1/24 */
         (void)system("ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true");
         (void)system("hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true");
@@ -143,6 +199,7 @@ void rpi_wifi_sta_apply(bool enabled, const char *ssid, const char *pass)
     s_enabled = enabled;
     snprintf(s_ssid, sizeof(s_ssid), "%s", ssid ? ssid : "");
     snprintf(s_pass, sizeof(s_pass), "%s", pass ? pass : "");
+    s_wpa_state[0] = '\0';
     save_locked();
     s_applying = true;
     req->enabled = s_enabled;
@@ -161,41 +218,195 @@ void rpi_wifi_sta_apply(bool enabled, const char *ssid, const char *pass)
     }
 }
 
+static int cmp_ap_rssi(const void *a, const void *b)
+{
+    const rpi_wifi_ap_t *pa = (const rpi_wifi_ap_t *)a;
+    const rpi_wifi_ap_t *pb = (const rpi_wifi_ap_t *)b;
+    return pb->rssi - pa->rssi; /* strongest signal first */
+}
+
+static void *scan_worker(void *arg)
+{
+    (void)arg;
+    fprintf(stderr, "rpi_wifi_sta: starting Wi-Fi scan...\n");
+
+    /* Check if wpa_supplicant is already running; if not, stop hostapd and start a temporary scanner */
+    bool started_temp = false;
+    char st[48] = "";
+    if (!query_wpa_state(st, sizeof(st))) {
+        started_temp = true;
+        (void)system("killall hostapd dnsmasq 2>/dev/null || true");
+        usleep(250000);
+        (void)system("ip link set wlan0 down 2>/dev/null || true");
+        usleep(150000);
+        (void)system("ip link set wlan0 up 2>/dev/null || true");
+        FILE *f = fopen(WPA_SCAN_TMP_CONF, "w");
+        if (f) {
+            fprintf(f, "ctrl_interface=/var/run/wpa_supplicant\nupdate_config=0\n");
+            fclose(f);
+        }
+        (void)system("rm -rf /var/run/wpa_supplicant 2>/dev/null || true");
+        (void)system("wpa_supplicant -B -Dnl80211 -i wlan0 -c " WPA_SCAN_TMP_CONF " >/dev/null 2>&1 || true");
+        usleep(600000);
+    }
+
+    (void)system("wpa_cli -i wlan0 scan >/dev/null 2>&1 || true");
+    usleep(2600000);
+
+    rpi_wifi_ap_t found[MAX_SCAN_APS];
+    int n_found = 0;
+
+    FILE *p = popen("wpa_cli -i wlan0 scan_results 2>/dev/null", "r");
+    if (p) {
+        char line[256];
+        bool first = true;
+        while (fgets(line, sizeof(line), p)) {
+            if (first) { first = false; continue; } /* skip header */
+            size_t l = strlen(line);
+            while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+
+            /* Format: bssid \t freq \t signal \t flags \t ssid */
+            char *t1 = strchr(line, '\t'); if (!t1) continue;
+            char *t2 = strchr(t1 + 1, '\t'); if (!t2) continue;
+            char *t3 = strchr(t2 + 1, '\t'); if (!t3) continue;
+            char *t4 = strchr(t3 + 1, '\t'); if (!t4) continue;
+            *t3 = '\0';
+            *t4 = '\0';
+
+            int rssi = atoi(t2 + 1);
+            const char *flags = t3 + 1;
+            const char *ssid = t4 + 1;
+            if (!ssid[0] || ssid[0] == '\\') continue; /* skip hidden/escaped empty SSIDs */
+
+            bool secured = (strstr(flags, "WPA") != NULL || strstr(flags, "WEP") != NULL);
+
+            /* Deduplicate by SSID, keeping strongest RSSI */
+            int dup = -1;
+            for (int i = 0; i < n_found; i++) {
+                if (strcmp(found[i].ssid, ssid) == 0) {
+                    dup = i;
+                    break;
+                }
+            }
+            if (dup >= 0) {
+                if (rssi > found[dup].rssi) found[dup].rssi = rssi;
+            } else if (n_found < MAX_SCAN_APS) {
+                snprintf(found[n_found].ssid, sizeof(found[n_found].ssid), "%s", ssid);
+                found[n_found].rssi = rssi;
+                found[n_found].secured = secured;
+                n_found++;
+            }
+        }
+        pclose(p);
+    }
+
+    if (n_found > 1) {
+        qsort(found, (size_t)n_found, sizeof(found[0]), cmp_ap_rssi);
+    }
+
+    /* If we temporarily stopped SoftAP just to scan and client mode is off, restore SoftAP */
+    bool restore_ap = false;
+    pthread_mutex_lock(&s_mtx);
+    memcpy(s_scan_aps, found, (size_t)n_found * sizeof(found[0]));
+    s_scan_count = n_found;
+    restore_ap = (started_temp && !s_enabled && !s_applying);
+    s_scanning = false;
+    pthread_mutex_unlock(&s_mtx);
+
+    if (restore_ap) {
+        (void)system("killall wpa_supplicant 2>/dev/null || true");
+        usleep(200000);
+        (void)system("ip addr flush dev wlan0 2>/dev/null || true");
+        (void)system("ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true");
+        (void)system("hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true");
+        (void)system("dnsmasq -C /etc/dnsmasq-aa.conf 2>/dev/null || true");
+    }
+
+    fprintf(stderr, "rpi_wifi_sta: scan done, %d networks found\n", n_found);
+    return NULL;
+}
+
+void rpi_wifi_sta_start_scan(void)
+{
+    pthread_mutex_lock(&s_mtx);
+    if (s_scanning) {
+        pthread_mutex_unlock(&s_mtx);
+        return;
+    }
+    s_scanning = true;
+    pthread_mutex_unlock(&s_mtx);
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, scan_worker, NULL) == 0) {
+        pthread_detach(tid);
+    } else {
+        pthread_mutex_lock(&s_mtx);
+        s_scanning = false;
+        pthread_mutex_unlock(&s_mtx);
+    }
+}
+
+bool rpi_wifi_sta_is_scanning(void)
+{
+    pthread_mutex_lock(&s_mtx);
+    bool sc = s_scanning;
+    pthread_mutex_unlock(&s_mtx);
+    return sc;
+}
+
+int rpi_wifi_sta_get_scan_results(rpi_wifi_ap_t *out, int max_out)
+{
+    if (!out || max_out <= 0) return 0;
+    pthread_mutex_lock(&s_mtx);
+    int n = s_scan_count < max_out ? s_scan_count : max_out;
+    memcpy(out, s_scan_aps, (size_t)n * sizeof(out[0]));
+    pthread_mutex_unlock(&s_mtx);
+    return n;
+}
+
 void rpi_wifi_sta_get_status(char *out, size_t cap)
 {
     if (!out || cap == 0) return;
 
     bool en = false, busy = false;
     char ssid[65] = "";
+    char wst[48] = "";
     pthread_mutex_lock(&s_mtx);
     en = s_enabled;
     busy = s_applying;
     snprintf(ssid, sizeof(ssid), "%s", s_ssid);
+    snprintf(wst, sizeof(wst), "%s", s_wpa_state);
     pthread_mutex_unlock(&s_mtx);
 
     char wlan_ip[32] = "";
+    char eth_ip[32] = "";
     char usb_ip[32] = "";
     bool has_wlan = get_iface_ipv4("wlan0", wlan_ip, sizeof(wlan_ip));
+    bool has_eth  = get_iface_ipv4("eth0",  eth_ip,  sizeof(eth_ip));
     bool has_usb  = get_iface_ipv4("usb0",  usb_ip,  sizeof(usb_ip));
 
+    char extra[64] = "";
+    if (has_eth) {
+        snprintf(extra, sizeof(extra), " | ETH: %s", eth_ip);
+    } else if (has_usb) {
+        snprintf(extra, sizeof(extra), " | USB: %s", usb_ip);
+    }
+
     if (busy) {
-        snprintf(out, cap, "Wi-Fi: switching to %s...", en ? "Client" : "AP");
+        if (en && wst[0]) {
+            snprintf(out, cap, "Wi-Fi: %s...%s", wst, extra);
+        } else {
+            snprintf(out, cap, "Wi-Fi: switching to %s...%s", en ? "Client" : "AP", extra);
+        }
     } else if (en) {
         if (has_wlan && strcmp(wlan_ip, "192.168.4.1") != 0) {
-            if (has_usb) {
-                snprintf(out, cap, "Wi-Fi IP: %s  |  USB: %s", wlan_ip, usb_ip);
-            } else {
-                snprintf(out, cap, "Wi-Fi IP: %s  (%s)", wlan_ip, ssid);
-            }
+            snprintf(out, cap, "Wi-Fi IP: %s%s", wlan_ip, extra);
+        } else if (wst[0] && strcmp(wst, "COMPLETED") != 0) {
+            snprintf(out, cap, "Wi-Fi: %s (%s)%s", wst, ssid[0] ? ssid : "?", extra);
         } else {
-            snprintf(out, cap, "Connecting to '%s'...", ssid[0] ? ssid : "?");
+            snprintf(out, cap, "Connecting '%s'...%s", ssid[0] ? ssid : "?", extra);
         }
     } else {
-        if (has_usb) {
-            snprintf(out, cap, "AP Mode: %s  |  USB: %s",
-                     has_wlan ? wlan_ip : "192.168.4.1", usb_ip);
-        } else {
-            snprintf(out, cap, "AP Mode IP: %s", has_wlan ? wlan_ip : "192.168.4.1");
-        }
+        snprintf(out, cap, "AP: %s%s", has_wlan ? wlan_ip : "192.168.4.1", extra);
     }
 }

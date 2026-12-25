@@ -64,6 +64,7 @@ case "$1" in
                     echo "update_config=0"
                     echo "network={"
                     echo "    ssid=\"${STA_SSID}\""
+                    echo "    scan_ssid=1"
                     if [ -n "$STA_PASS" ]; then
                         echo "    psk=\"${STA_PASS}\""
                     else
@@ -71,8 +72,19 @@ case "$1" in
                     fi
                     echo "}"
                 } > /tmp/wpa_supplicant-sta.conf
-                wpa_supplicant -B -i wlan0 -c /tmp/wpa_supplicant-sta.conf >/var/log/wpa_sta.log 2>&1 || true
-                udhcpc -i wlan0 -b -q >/var/log/udhcpc.log 2>&1 || true
+                rm -rf /var/run/wpa_supplicant 2>/dev/null || true
+                wpa_supplicant -B -Dnl80211 -i wlan0 -c /tmp/wpa_supplicant-sta.conf >/var/log/wpa_sta.log 2>&1 || true
+                (
+                    k=0
+                    while [ "$k" -lt 30 ]; do
+                        if wpa_cli -i wlan0 status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
+                            break
+                        fi
+                        usleep 500000 2>/dev/null || sleep 1
+                        k=$((k + 1))
+                    done
+                    udhcpc -i wlan0 -b -R -t 6 -T 2 >/var/log/udhcpc.log 2>&1 || true
+                ) &
             else
                 ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
                 if [ -x /usr/sbin/hostapd ] && [ -f /etc/hostapd-aa.conf ]; then

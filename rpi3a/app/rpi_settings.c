@@ -24,6 +24,46 @@ static int s_last_can_speed_idx = -1;
 
 extern void rpi_vesc_apply_can_bitrate(uint8_t speed_index);
 
+const char *rpi_get_board_model(void)
+{
+    static char s_model[64];
+    static bool s_inited = false;
+    if (s_inited) return s_model;
+    s_inited = true;
+
+    char raw[128] = {0};
+    FILE *f = fopen("/proc/device-tree/model", "r");
+    if (f) {
+        size_t n = fread(raw, 1, sizeof(raw) - 1, f);
+        fclose(f);
+        raw[n] = '\0';
+        while (n > 0 && (raw[n - 1] == '\0' || raw[n - 1] == '\n' || raw[n - 1] == '\r' || raw[n - 1] == ' ')) {
+            raw[--n] = '\0';
+        }
+    }
+
+    if (strstr(raw, "3 Model A Plus")) {
+        snprintf(s_model, sizeof(s_model), "RPi 3A+");
+    } else if (strstr(raw, "3 Model B Plus")) {
+        snprintf(s_model, sizeof(s_model), "RPi 3B+");
+    } else if (strstr(raw, "3 Model B")) {
+        snprintf(s_model, sizeof(s_model), "RPi 3B");
+    } else if (strstr(raw, "Zero 2 W")) {
+        snprintf(s_model, sizeof(s_model), "RPi Zero 2 W");
+    } else if (strstr(raw, "4 Model B")) {
+        snprintf(s_model, sizeof(s_model), "RPi 4B");
+    } else if (strstr(raw, "Raspberry Pi 5")) {
+        snprintf(s_model, sizeof(s_model), "RPi 5");
+    } else if (raw[0]) {
+        char *rev = strstr(raw, " Rev ");
+        if (rev) *rev = '\0';
+        snprintf(s_model, sizeof(s_model), "%s", raw);
+    } else {
+        snprintf(s_model, sizeof(s_model), "Raspberry Pi");
+    }
+    return s_model;
+}
+
 static void apply_backlight(uint8_t pct)
 {
     if ((int)pct == s_last_backlight_pct) return;

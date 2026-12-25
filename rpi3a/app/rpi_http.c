@@ -104,7 +104,7 @@ static void handle_index(int fd)
     static const char html_fmt[] =
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>VESC Display OTA (RPi 3A+)</title>"
+        "<title>VESC Display OTA (%s)</title>"
         "<style>"
         "body{background:#08090c;color:#e8edf2;font-family:system-ui,sans-serif;max-width:520px;margin:24px auto;padding:0 16px}"
         "h1{font-size:20px;letter-spacing:1px;color:#fff;margin-bottom:4px}"
@@ -117,9 +117,9 @@ static void handle_index(int fd)
         "#st{margin-top:10px;font-size:14px;min-height:20px}"
         "a{color:#00b8ff}"
         "</style></head><body>"
-        "<h1>SUPER VESC DISPLAY — RPi 3A+</h1>"
+        "<h1>SUPER VESC DISPLAY — %s</h1>"
         "<div class='card'><div class='meta'>"
-        "Version: <b>%s</b><br>Platform: <b>Raspberry Pi 3A+ (AArch64)</b><br>"
+        "Version: <b>%s</b><br>Platform: <b>%s (AArch64)</b><br>"
         "Backup (.prev): <b>%s</b>"
         "</div></div>"
         "<div class='card'>"
@@ -145,9 +145,12 @@ static void handle_index(int fd)
         "fetch('/rollback',{method:'POST'}).then(r=>r.text()).then(t=>{document.getElementById('st').textContent=t;});}"
         "</script></body></html>";
 
+    extern const char *rpi_get_board_model(void);
+    const char *model = rpi_get_board_model();
     char page[4096];
     int n = snprintf(page, sizeof page, html_fmt,
-                     RPI_APP_VERSION,
+                     model, model,
+                     RPI_APP_VERSION, model,
                      rpi_ota_has_previous() ? "available" : "none");
     send_resp(fd, 200, "OK", "text/html; charset=utf-8", page, (size_t)n);
 }

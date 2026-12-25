@@ -79,7 +79,7 @@ int main(int argc, char **argv)
 
     s_start_ms = mono_ms();
 
-    fprintf(stderr, "vesc-display (RPi 3A+): starting...\n");
+    fprintf(stderr, "vesc-display (%s): starting...\n", rpi_get_board_model());
 
     lv_init();
 
@@ -125,8 +125,8 @@ int main(int argc, char **argv)
     rpi_ble_central_start();
     rpi_http_start();
 
-    fprintf(stderr, "vesc-display (RPi 3A+): UI initialized (%d themes, active=%u)\n",
-            dashboard_theme_count(), saved_theme);
+    fprintf(stderr, "vesc-display (%s): UI initialized (%d themes, active=%u)\n",
+            rpi_get_board_model(), dashboard_theme_count(), saved_theme);
 
     bool boot_confirmed = false;
     while (s_running && !rpi_ota_restart_requested()) {
@@ -141,7 +141,7 @@ int main(int argc, char **argv)
     }
 
     int exit_code = rpi_ota_restart_requested() ? RPI_OTA_EXIT_RESTART : 0;
-    fprintf(stderr, "vesc-display (RPi 3A+): shutting down (rc=%d)\n", exit_code);
+    fprintf(stderr, "vesc-display (%s): shutting down (rc=%d)\n", rpi_get_board_model(), exit_code);
     rpi_http_stop();
     rpi_ble_central_stop();
     rpi_ble_gatt_stop();

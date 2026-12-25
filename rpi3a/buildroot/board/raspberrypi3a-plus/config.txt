@@ -3,7 +3,10 @@ start_file=start.elf
 fixup_file=fixup.dat
 kernel=Image
 arm_64bit=1
-device_tree=bcm2837-rpi-3-a-plus-sd-dma.dtb
+# Auto-select patched DTB by board model:
+#   Pi 3 Model B  -> bcm2837-rpi-3-b.dtb
+#   Pi 3 Model B+ -> bcm2837-rpi-3-b-plus.dtb
+#   Pi 3 Model A+ -> bcm2837-rpi-3-a-plus.dtb
 gpu_mem=64
 disable_overscan=1
 disable_splash=1
@@ -19,14 +22,13 @@ dtoverlay=pi3a-mini-uart-console
 #dtoverlay=pi3a-sdhost-pio
 core_freq=250
 
-# USB mode selector on GPIO5 (Pin 29, BCM2837 hardware pull-up at boot):
-#   Pin 29 (GPIO5) + Pin 30 (GND) JUMPERED (LOW) -> USB Peripheral / RNDIS debug SSH (192.168.7.2)
-#   Pin 29 (GPIO5) OPEN (HIGH)                   -> USB Host mode (VESC over USB /dev/ttyACM0)
-[gpio5=0]
-dtoverlay=dwc2,dr_mode=peripheral
-[gpio5=1]
-dtoverlay=dwc2,dr_mode=host
-[all]
+# USB mode:
+#   Pi 3B / 3B+ have onboard USB hub + Ethernet and use standard dwc_otg host mode
+#   (all 4 USB ports + eth0 work out of the box; do NOT enable dwc2 here).
+#   For Pi 3A+ RNDIS debug SSH over USB (192.168.7.2), uncomment:
+# [gpio5=0]
+# dtoverlay=dwc2,dr_mode=peripheral
+# [all]
 
 # SPI0 + MCP2515 (8 MHz, CE0=GPIO8, INT=GPIO25) is patched directly into
-# bcm2837-rpi-3-a-plus-sd-dma.dtb by post-image.sh.
+# bcm2837-rpi-3-{b,b-plus,a-plus}.dtb by post-image.sh.

@@ -21,19 +21,21 @@ if [ -f "${MCP_DTBO}" ]; then
     install -m 0644 "${MCP_DTBO}" "${BINARIES_DIR}/rpi-firmware/overlays/mcp2515-can0.dtbo"
 fi
 
-# 3. Generate DMA-fixed + MCP2515-enabled DTB (bcm2837-rpi-3-a-plus-sd-dma.dtb)
-#    from the freshly built DTB:
+# 3. Generate DMA-fixed + MCP2515-enabled DTBs for Pi 3A+, Pi 3B, and Pi 3B+:
 #    - Adds peripheral bus window <0x7e000000 0x3f000000 0x01000000> to /soc/dma-ranges
-#      so bcm2835-sdhost DMA works reliably on Pi 3A+ with 64-bit kernel.
+#      so bcm2835-sdhost DMA works reliably on Pi 3 with 64-bit kernel.
 #    - Enables SPI0 (spi@7e204000) with Microchip MCP2515 (8 MHz crystal, CE0=GPIO8,
 #      INT=GPIO25 falling-edge, 2 MHz SPI clock for 1k/2k 5V->3.3V dividers).
-ORIG_DTB="${BINARIES_DIR}/bcm2837-rpi-3-a-plus.dtb"
-DMA_DTB="${BINARIES_DIR}/bcm2837-rpi-3-a-plus-sd-dma.dtb"
+LINUX_DTS_DIR="${BUILD_DIR}/linux-custom/arch/arm64/boot/dts/broadcom"
 TMP_DTS="$(mktemp)"
 trap 'rm -f "${TMP_DTS}"' EXIT
 
-"${DTC}" -q -I dtb -O dts -o "${TMP_DTS}" "${ORIG_DTB}"
-python3 - "${TMP_DTS}" <<'PY'
+patch_pi3_dtb() {
+    local src_dtb="$1"
+    local dst_dtb="$2"
+    [ -f "${src_dtb}" ] || return 0
+    "${DTC}" -q -I dtb -O dts -o "${TMP_DTS}" "${src_dtb}"
+    python3 - "${TMP_DTS}" <<'PY'
 import re, sys
 
 path = sys.argv[1]
@@ -84,7 +86,7 @@ if "microchip,mcp2515" not in text:
     )
     text = text[:m_gpio.end()] + gpio_children + text[m_gpio.end():]
 
-    # Insert 8 MHz fixed-clock node under /clocks (or root /)
+    # Insert 8 MHz fixed-clock node under root /
     osc_node = (
         f"\n\tcan0-osc {{\n"
         f"\t\tcompatible = \"fixed-clock\";\n"
@@ -124,7 +126,15 @@ if "microchip,mcp2515" not in text:
 
 open(path, "w", encoding="utf-8").write(text)
 PY
-"${DTC}" -q -@ -I dts -O dtb -o "${DMA_DTB}" "${TMP_DTS}"
+    "${DTC}" -q -@ -I dts -O dtb -o "${dst_dtb}" "${TMP_DTS}"
+}
+
+for name in bcm2837-rpi-3-a-plus bcm2837-rpi-3-b bcm2837-rpi-3-b-plus; do
+    SRC_DTB="${LINUX_DTS_DIR}/${name}.dtb"
+    [ -f "${SRC_DTB}" ] || SRC_DTB="${BINARIES_DIR}/${name}.dtb"
+    patch_pi3_dtb "${SRC_DTB}" "${BINARIES_DIR}/${name}.dtb"
+done
+cp -f "${BINARIES_DIR}/bcm2837-rpi-3-a-plus.dtb" "${BINARIES_DIR}/bcm2837-rpi-3-a-plus-sd-dma.dtb"
 
 # 4. Generate genimage.cfg including both DTBs, rpi-firmware/*, and Image
 FILES=()

@@ -33,7 +33,10 @@ static lv_obj_t   *s_rpi_wifi_pass = NULL;
 static lv_obj_t   *s_rpi_wifi_ip_lbl = NULL;
 static lv_obj_t   *s_rpi_can_lbl = NULL;
 static lv_obj_t   *s_rpi_wifi_kb = NULL;
+static lv_obj_t   *s_rpi_wifi_scan_modal = NULL;
+static lv_obj_t   *s_rpi_wifi_scan_list = NULL;
 static lv_timer_t *s_rpi_wifi_tmr = NULL;
+static bool        s_rpi_wifi_scan_wait = false;
 
 static void rpi_wifi_kb_close(void)
 {
@@ -41,6 +44,19 @@ static void rpi_wifi_kb_close(void)
         lv_obj_del(s_rpi_wifi_kb);
         s_rpi_wifi_kb = NULL;
     }
+    if (s_rpi_wifi_pass && lv_obj_is_valid(s_rpi_wifi_pass)) {
+        lv_textarea_set_password_mode(s_rpi_wifi_pass, true);
+    }
+}
+
+static void rpi_wifi_scan_close(void)
+{
+    s_rpi_wifi_scan_wait = false;
+    if (s_rpi_wifi_scan_modal && lv_obj_is_valid(s_rpi_wifi_scan_modal)) {
+        lv_obj_del(s_rpi_wifi_scan_modal);
+    }
+    s_rpi_wifi_scan_modal = NULL;
+    s_rpi_wifi_scan_list = NULL;
 }
 
 static void rpi_wifi_kb_event_cb(lv_event_t *e)
@@ -54,18 +70,140 @@ static void rpi_wifi_kb_event_cb(lv_event_t *e)
 static void rpi_wifi_ta_focus_cb(lv_event_t *e)
 {
     lv_obj_t *ta = lv_event_get_target(e);
+    rpi_wifi_scan_close();
+    /* Show password text while typing so typos are visible */
+    if (s_rpi_wifi_pass && lv_obj_is_valid(s_rpi_wifi_pass)) {
+        lv_textarea_set_password_mode(s_rpi_wifi_pass, ta != s_rpi_wifi_pass);
+    }
     if (!s_rpi_wifi_kb) {
         s_rpi_wifi_kb = lv_keyboard_create(lv_layer_top());
-        lv_obj_set_size(s_rpi_wifi_kb, 800, 220);
-        lv_obj_align(s_rpi_wifi_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+        lv_obj_set_size(s_rpi_wifi_kb, 800, 210);
+        /* Place keyboard at TOP so it never covers Wi-Fi SSID / Password fields below */
+        lv_obj_align(s_rpi_wifi_kb, LV_ALIGN_TOP_MID, 0, 0);
         lv_obj_add_event_cb(s_rpi_wifi_kb, rpi_wifi_kb_event_cb, LV_EVENT_ALL, NULL);
     }
     lv_keyboard_set_textarea(s_rpi_wifi_kb, ta);
 }
 
+static void rpi_wifi_scan_pick_cb(lv_event_t *e)
+{
+    lv_obj_t *btn = lv_event_get_target(e);
+    const char *ssid = (const char *)lv_event_get_user_data(e);
+    if (ssid && s_rpi_wifi_ssid && lv_obj_is_valid(s_rpi_wifi_ssid)) {
+        lv_textarea_set_text(s_rpi_wifi_ssid, ssid);
+    }
+    (void)btn;
+    rpi_wifi_scan_close();
+    /* Open keyboard on password field for quick entry */
+    if (s_rpi_wifi_pass && lv_obj_is_valid(s_rpi_wifi_pass)) {
+        lv_event_send(s_rpi_wifi_pass, LV_EVENT_CLICKED, NULL);
+    }
+}
+
+static void rpi_wifi_scan_close_cb(lv_event_t *e)
+{
+    (void)e;
+    rpi_wifi_scan_close();
+}
+
+static char s_rpi_scan_ssids[16][65];
+
+static void rpi_wifi_scan_populate(void)
+{
+    if (!s_rpi_wifi_scan_list || !lv_obj_is_valid(s_rpi_wifi_scan_list)) return;
+    lv_obj_clean(s_rpi_wifi_scan_list);
+
+    rpi_wifi_ap_t aps[16];
+    int n = rpi_wifi_sta_get_scan_results(aps, 16);
+    if (n <= 0) {
+        lv_obj_t *empty = lv_label_create(s_rpi_wifi_scan_list);
+        lv_label_set_text(empty, "No 2.4 GHz networks found");
+        lv_obj_set_style_text_color(empty, lv_color_hex(0xFF9A4A), 0);
+        lv_obj_set_style_text_font(empty, &lv_font_Orbitron_SemiBold_14, 0);
+        return;
+    }
+
+    for (int i = 0; i < n; i++) {
+        snprintf(s_rpi_scan_ssids[i], sizeof(s_rpi_scan_ssids[i]), "%s", aps[i].ssid);
+        lv_obj_t *btn = lv_btn_create(s_rpi_wifi_scan_list);
+        lv_obj_set_size(btn, LV_PCT(100), 42);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x161D28), 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x243246), LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(btn, lv_color_hex(0x2E3B4E), 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_radius(btn, 6, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_add_event_cb(btn, rpi_wifi_scan_pick_cb, LV_EVENT_CLICKED, s_rpi_scan_ssids[i]);
+
+        lv_obj_t *lbl = lv_label_create(btn);
+        lv_label_set_text_fmt(lbl, "%s   (%d dBm)%s",
+                              aps[i].ssid, aps[i].rssi, aps[i].secured ? " [WPA]" : "");
+        lv_obj_set_style_text_color(lbl, lv_color_hex(0xF4F7FA), 0);
+        lv_obj_set_style_text_font(lbl, &lv_font_Orbitron_SemiBold_14, 0);
+        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 8, 0);
+    }
+}
+
+static void rpi_wifi_scan_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    rpi_wifi_kb_close();
+    rpi_wifi_scan_close();
+
+    s_rpi_wifi_scan_modal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_rpi_wifi_scan_modal, 560, 340);
+    lv_obj_center(s_rpi_wifi_scan_modal);
+    lv_obj_set_style_bg_color(s_rpi_wifi_scan_modal, lv_color_hex(0x0D1117), 0);
+    lv_obj_set_style_bg_opa(s_rpi_wifi_scan_modal, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(s_rpi_wifi_scan_modal, lv_color_hex(0x00B8FF), 0);
+    lv_obj_set_style_border_width(s_rpi_wifi_scan_modal, 2, 0);
+    lv_obj_set_style_radius(s_rpi_wifi_scan_modal, 10, 0);
+    lv_obj_set_style_pad_all(s_rpi_wifi_scan_modal, 12, 0);
+    lv_obj_clear_flag(s_rpi_wifi_scan_modal, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *hdr = lv_label_create(s_rpi_wifi_scan_modal);
+    lv_label_set_text(hdr, "Wi-Fi Networks (2.4 GHz)");
+    lv_obj_set_style_text_color(hdr, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(hdr, &lv_font_Orbitron_SemiBold_16, 0);
+    lv_obj_align(hdr, LV_ALIGN_TOP_LEFT, 4, 4);
+
+    lv_obj_t *cls = lv_btn_create(s_rpi_wifi_scan_modal);
+    lv_obj_set_size(cls, 80, 32);
+    lv_obj_align(cls, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_set_style_bg_color(cls, lv_color_hex(0x2A1418), 0);
+    lv_obj_set_style_border_color(cls, lv_color_hex(0xFF4D4F), 0);
+    lv_obj_set_style_border_width(cls, 1, 0);
+    lv_obj_add_event_cb(cls, rpi_wifi_scan_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *clbl = lv_label_create(cls);
+    lv_label_set_text(clbl, "Close");
+    lv_obj_set_style_text_font(clbl, &lv_font_Orbitron_SemiBold_14, 0);
+    lv_obj_center(clbl);
+
+    s_rpi_wifi_scan_list = lv_obj_create(s_rpi_wifi_scan_modal);
+    lv_obj_set_size(s_rpi_wifi_scan_list, 532, 268);
+    lv_obj_align(s_rpi_wifi_scan_list, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(s_rpi_wifi_scan_list, lv_color_hex(0x090C10), 0);
+    lv_obj_set_style_border_width(s_rpi_wifi_scan_list, 0, 0);
+    lv_obj_set_style_pad_all(s_rpi_wifi_scan_list, 6, 0);
+    lv_obj_set_style_pad_row(s_rpi_wifi_scan_list, 6, 0);
+    lv_obj_set_flex_flow(s_rpi_wifi_scan_list, LV_FLEX_FLOW_COLUMN);
+
+    lv_obj_t *wait_lbl = lv_label_create(s_rpi_wifi_scan_list);
+    lv_label_set_text(wait_lbl, "Scanning Wi-Fi...");
+    lv_obj_set_style_text_color(wait_lbl, lv_color_hex(0x62C2FF), 0);
+    lv_obj_set_style_text_font(wait_lbl, &lv_font_Orbitron_SemiBold_14, 0);
+
+    s_rpi_wifi_scan_wait = true;
+    rpi_wifi_sta_start_scan();
+}
+
 static void rpi_wifi_ip_refresh_cb(lv_timer_t *t)
 {
     (void)t;
+    if (s_rpi_wifi_scan_wait && !rpi_wifi_sta_is_scanning()) {
+        s_rpi_wifi_scan_wait = false;
+        rpi_wifi_scan_populate();
+    }
     if (s_rpi_wifi_ip_lbl && lv_obj_is_valid(s_rpi_wifi_ip_lbl)) {
         char st[128];
         rpi_wifi_sta_get_status(st, sizeof(st));
@@ -110,6 +248,7 @@ static void rpi_wifi_cleanup_cb(lv_event_t *e)
 {
     (void)e;
     rpi_wifi_kb_close();
+    rpi_wifi_scan_close();
     if (s_rpi_wifi_tmr) {
         lv_timer_del(s_rpi_wifi_tmr);
         s_rpi_wifi_tmr = NULL;
@@ -3979,10 +4118,11 @@ void settings_ui_init(lv_ui *ui) {
 #elif defined(RPI3A_PORT)
     lv_obj_t *fw_label = lv_label_create(parent);
 #ifndef RPI_APP_VERSION
-#define RPI_APP_VERSION "1.4.4-rpi3a"
+#define RPI_APP_VERSION "1.4.12-rpi"
 #endif
-    lv_label_set_text_fmt(fw_label, "Firmware versions:\n  Host     : %s\n  Platform : RPi 3A+ (Linux)",
-                          RPI_APP_VERSION);
+    extern const char *rpi_get_board_model(void);
+    lv_label_set_text_fmt(fw_label, "Firmware versions:\n  Host     : %s\n  Platform : %s (Linux)",
+                          RPI_APP_VERSION, rpi_get_board_model());
     lv_obj_set_pos(fw_label, 20, y_pos);
     lv_obj_set_style_text_color(fw_label, lv_color_hex(0x00E676), 0);
     lv_obj_set_style_text_font(fw_label, &lv_font_Orbitron_SemiBold_14, 0);
@@ -4025,20 +4165,29 @@ void settings_ui_init(lv_ui *ui) {
     lv_textarea_set_one_line(s_rpi_wifi_ssid, true);
     lv_textarea_set_placeholder_text(s_rpi_wifi_ssid, "Wi-Fi SSID");
     lv_textarea_set_text(s_rpi_wifi_ssid, sta_ssid);
-    lv_obj_set_size(s_rpi_wifi_ssid, 260, 42);
+    lv_obj_set_size(s_rpi_wifi_ssid, 220, 42);
     lv_obj_set_pos(s_rpi_wifi_ssid, 20, wy);
     lv_obj_set_style_bg_color(s_rpi_wifi_ssid, lv_color_hex(0x141A24), 0);
     lv_obj_set_style_text_color(s_rpi_wifi_ssid, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_color(s_rpi_wifi_ssid, lv_color_hex(0x3A4A60), 0);
     lv_obj_add_event_cb(s_rpi_wifi_ssid, rpi_wifi_ta_focus_cb, LV_EVENT_CLICKED, NULL);
 
+    lv_obj_t *scan_btn = lv_btn_create(parent);
+    lv_obj_set_size(scan_btn, 92, 42);
+    lv_obj_set_pos(scan_btn, 248, wy);
+    lv_obj_add_event_cb(scan_btn, rpi_wifi_scan_btn_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *scan_lbl = lv_label_create(scan_btn);
+    lv_label_set_text(scan_lbl, "Scan");
+    lv_obj_set_style_text_font(scan_lbl, &lv_font_Orbitron_SemiBold_14, 0);
+    lv_obj_center(scan_lbl);
+
     s_rpi_wifi_pass = lv_textarea_create(parent);
     lv_textarea_set_one_line(s_rpi_wifi_pass, true);
     lv_textarea_set_password_mode(s_rpi_wifi_pass, true);
     lv_textarea_set_placeholder_text(s_rpi_wifi_pass, "Password");
     lv_textarea_set_text(s_rpi_wifi_pass, sta_pass);
-    lv_obj_set_size(s_rpi_wifi_pass, 240, 42);
-    lv_obj_set_pos(s_rpi_wifi_pass, 295, wy);
+    lv_obj_set_size(s_rpi_wifi_pass, 230, 42);
+    lv_obj_set_pos(s_rpi_wifi_pass, 350, wy);
     lv_obj_set_style_bg_color(s_rpi_wifi_pass, lv_color_hex(0x141A24), 0);
     lv_obj_set_style_text_color(s_rpi_wifi_pass, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_color(s_rpi_wifi_pass, lv_color_hex(0x3A4A60), 0);
@@ -4046,7 +4195,7 @@ void settings_ui_init(lv_ui *ui) {
 
     lv_obj_t *apply_btn = lv_btn_create(parent);
     lv_obj_set_size(apply_btn, 140, 42);
-    lv_obj_set_pos(apply_btn, 550, wy);
+    lv_obj_set_pos(apply_btn, 590, wy);
     lv_obj_add_event_cb(apply_btn, rpi_wifi_connect_btn_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *apply_lbl = lv_label_create(apply_btn);
     lv_label_set_text(apply_lbl, "Connect");
