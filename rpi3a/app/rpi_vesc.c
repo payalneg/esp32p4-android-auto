@@ -718,3 +718,36 @@ void rpi_vesc_get_battery_pack(int *soc_pct, float *volts, float *rem_ah, bool *
         }
     }
 }
+
+void rpi_vesc_get_can_status(char *out, size_t cap, bool *ok)
+{
+    if (!out || cap == 0) return;
+    if (ok) *ok = false;
+
+    FILE *f = fopen("/sys/class/net/can0/operstate", "r");
+    if (!f) {
+        if (access("/sys/bus/spi/devices/spi0.0", F_OK) == 0) {
+            snprintf(out, cap, "CAN (MCP2515):\n  SPI0.0 present\n  can0: NO CHIP/DRIVER");
+        } else {
+            snprintf(out, cap, "CAN (MCP2515):\n  Status: NOT FOUND\n  (check SPI0 / wiring)");
+        }
+        return;
+    }
+    char st[32] = "unknown";
+    if (fgets(st, sizeof(st), f)) {
+        size_t l = strlen(st);
+        while (l > 0 && (st[l - 1] == '\n' || st[l - 1] == '\r')) st[--l] = '\0';
+    }
+    fclose(f);
+
+    unsigned long rx = 0, tx = 0;
+    FILE *frx = fopen("/sys/class/net/can0/statistics/rx_packets", "r");
+    if (frx) { (void)fscanf(frx, "%lu", &rx); fclose(frx); }
+    FILE *ftx = fopen("/sys/class/net/can0/statistics/tx_packets", "r");
+    if (ftx) { (void)fscanf(ftx, "%lu", &tx); fclose(ftx); }
+
+    bool up = (strcmp(st, "up") == 0 || strcmp(st, "unknown") == 0);
+    if (ok) *ok = up;
+    snprintf(out, cap, "CAN (MCP2515):\n  can0: %s\n  RX:%lu  TX:%lu",
+             up ? "OK (UP)" : st, rx, tx);
+}

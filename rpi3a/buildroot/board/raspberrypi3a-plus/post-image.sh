@@ -21,9 +21,12 @@ if [ -f "${MCP_DTBO}" ]; then
     install -m 0644 "${MCP_DTBO}" "${BINARIES_DIR}/rpi-firmware/overlays/mcp2515-can0.dtbo"
 fi
 
-# 3. Generate DMA-fixed DTB (bcm2837-rpi-3-a-plus-sd-dma.dtb) from the freshly built DTB.
-#    Adds peripheral bus window <0x7e000000 0x3f000000 0x01000000> to /soc/dma-ranges
-#    so bcm2835-sdhost DMA works reliably on Pi 3A+ with 64-bit kernel.
+# 3. Generate DMA-fixed + MCP2515-enabled DTB (bcm2837-rpi-3-a-plus-sd-dma.dtb)
+#    from the freshly built DTB:
+#    - Adds peripheral bus window <0x7e000000 0x3f000000 0x01000000> to /soc/dma-ranges
+#      so bcm2835-sdhost DMA works reliably on Pi 3A+ with 64-bit kernel.
+#    - Enables SPI0 (spi@7e204000) with Microchip MCP2515 (8 MHz crystal, CE0=GPIO8,
+#      INT=GPIO25 falling-edge, 2 MHz SPI clock for 1k/2k 5V->3.3V dividers).
 ORIG_DTB="${BINARIES_DIR}/bcm2837-rpi-3-a-plus.dtb"
 DMA_DTB="${BINARIES_DIR}/bcm2837-rpi-3-a-plus-sd-dma.dtb"
 TMP_DTS="$(mktemp)"
@@ -32,18 +35,96 @@ trap 'rm -f "${TMP_DTS}"' EXIT
 "${DTC}" -q -I dtb -O dts -o "${TMP_DTS}" "${ORIG_DTB}"
 python3 - "${TMP_DTS}" <<'PY'
 import re, sys
+
 path = sys.argv[1]
 text = open(path, "r", encoding="utf-8").read()
+
+# 3a. Patch /soc/dma-ranges (NOTE: /soc/ranges already contains "0x7e000000 0x3f000000 0x1000000",
+#     so always match dma-ranges explicitly!)
 pat = re.compile(r'(dma-ranges\s*=\s*<0xc0000000\s+0x00?\s+0x3f000000)(>;)')
-new_text, n = pat.subn(r'\1 0x7e000000 0x3f000000 0x1000000\2', text, count=1)
+text, n = pat.subn(r'\1 0x7e000000 0x3f000000 0x1000000\2', text, count=1)
 if n != 1:
-    if "0x7e000000 0x3f000000 0x1000000" in text:
-        sys.exit(0)
-    sys.stderr.write("post-image: failed to patch /soc/dma-ranges in DTB\n")
-    sys.exit(1)
-open(path, "w", encoding="utf-8").write(new_text)
+    if not re.search(r'dma-ranges\s*=\s*<0xc0000000\s+0x00?\s+0x3f000000\s+0x7e000000', text):
+        sys.stderr.write("post-image: failed to patch /soc/dma-ranges in DTB\n")
+        sys.exit(1)
+
+# 3b. Enable SPI0 + MCP2515 (8 MHz crystal, CE0=GPIO8, INT=GPIO25)
+if "microchip,mcp2515" not in text:
+    phandles = [int(x, 0) for x in re.findall(r'phandle\s*=\s*<(0x[0-9a-fA-F]+|\d+)>;', text)]
+    next_ph = (max(phandles) if phandles else 0x100) + 1
+    ph_osc = next_ph
+    ph_spi_pins = next_ph + 1
+    ph_spi_cs = next_ph + 2
+    ph_mcp_int = next_ph + 3
+
+    m_gpio = re.search(r'gpio@7e200000\s*\{.*?\bphandle\s*=\s*<(0x[0-9a-fA-F]+|\d+)>;', text, re.S)
+    if not m_gpio:
+        sys.stderr.write("post-image: failed to find gpio@7e200000 phandle\n")
+        sys.exit(1)
+    gpio_ph = int(m_gpio.group(1), 0)
+
+    # Insert pinmux children inside gpio@7e200000 right after its phandle line
+    gpio_children = (
+        f"\n\n\t\t\tspi0-mcp-pins {{\n"
+        f"\t\t\t\tbrcm,pins = <0x09 0x0a 0x0b>;\n"
+        f"\t\t\t\tbrcm,function = <0x04>;\n"
+        f"\t\t\t\tphandle = <0x{ph_spi_pins:x}>;\n"
+        f"\t\t\t}};\n\n"
+        f"\t\t\tspi0-mcp-cs {{\n"
+        f"\t\t\t\tbrcm,pins = <0x08>;\n"
+        f"\t\t\t\tbrcm,function = <0x01>;\n"
+        f"\t\t\t\tphandle = <0x{ph_spi_cs:x}>;\n"
+        f"\t\t\t}};\n\n"
+        f"\t\t\tmcp2515-int-pin {{\n"
+        f"\t\t\t\tbrcm,pins = <0x19>;\n"
+        f"\t\t\t\tbrcm,function = <0x00>;\n"
+        f"\t\t\t\tbrcm,pull = <0x00>;\n"
+        f"\t\t\t\tphandle = <0x{ph_mcp_int:x}>;\n"
+        f"\t\t\t}};"
+    )
+    text = text[:m_gpio.end()] + gpio_children + text[m_gpio.end():]
+
+    # Insert 8 MHz fixed-clock node under /clocks (or root /)
+    osc_node = (
+        f"\n\tcan0-osc {{\n"
+        f"\t\tcompatible = \"fixed-clock\";\n"
+        f"\t\t#clock-cells = <0x00>;\n"
+        f"\t\tclock-frequency = <0x7a1200>;\n"
+        f"\t\tphandle = <0x{ph_osc:x}>;\n"
+        f"\t}};\n"
+    )
+    m_root = re.search(r'(\n\t__symbols__\s*\{|\n\};\s*$)', text)
+    if not m_root:
+        sys.stderr.write("post-image: failed to find root insertion point for can0-osc\n")
+        sys.exit(1)
+    text = text[:m_root.start()] + osc_node + text[m_root.start():]
+
+    # Patch spi@7e204000 block
+    m_spi = re.search(r'(spi@7e204000\s*\{)(.*?)(\n\t\t\};)', text, re.S)
+    if not m_spi:
+        sys.stderr.write("post-image: failed to find spi@7e204000 node\n")
+        sys.exit(1)
+    spi_body = re.sub(r'status\s*=\s*"disabled";', 'status = "okay";', m_spi.group(2), count=1)
+    spi_extra = (
+        f"\n\t\t\tpinctrl-names = \"default\";"
+        f"\n\t\t\tpinctrl-0 = <0x{ph_spi_pins:x} 0x{ph_spi_cs:x}>;"
+        f"\n\t\t\tcs-gpios = <0x{gpio_ph:x} 0x08 0x01>;"
+        f"\n\n\t\t\tmcp2515@0 {{"
+        f"\n\t\t\t\tcompatible = \"microchip,mcp2515\";"
+        f"\n\t\t\t\treg = <0x00>;"
+        f"\n\t\t\t\tpinctrl-names = \"default\";"
+        f"\n\t\t\t\tpinctrl-0 = <0x{ph_mcp_int:x}>;"
+        f"\n\t\t\t\tclocks = <0x{ph_osc:x}>;"
+        f"\n\t\t\t\tinterrupt-parent = <0x{gpio_ph:x}>;"
+        f"\n\t\t\t\tinterrupts = <0x19 0x02>;"
+        f"\n\t\t\t\tspi-max-frequency = <0x1e8480>;"
+        f"\n\t\t\t}};"
+    )
+    text = text[:m_spi.start()] + m_spi.group(1) + spi_body + spi_extra + m_spi.group(3) + text[m_spi.end():]
+
+open(path, "w", encoding="utf-8").write(text)
 PY
-"${DTC}" -q -I dts -O dtb -o "${DMA_DTB}" "${TMP_DTS}"
+"${DTC}" -q -@ -I dts -O dtb -o "${DMA_DTB}" "${TMP_DTS}"
 
 # 4. Generate genimage.cfg including both DTBs, rpi-firmware/*, and Image
 FILES=()

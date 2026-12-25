@@ -28,6 +28,5 @@ dtoverlay=dwc2,dr_mode=peripheral
 dtoverlay=dwc2,dr_mode=host
 [all]
 
-# SPI0 CAN controller (MCP2515 with 8 MHz crystal, INT on GPIO25 / Pin 22).
-dtparam=spi=on
-dtoverlay=mcp2515-can0,oscillator=8000000,interrupt=25
+# SPI0 + MCP2515 (8 MHz, CE0=GPIO8, INT=GPIO25) is patched directly into
+# bcm2837-rpi-3-a-plus-sd-dma.dtb by post-image.sh.

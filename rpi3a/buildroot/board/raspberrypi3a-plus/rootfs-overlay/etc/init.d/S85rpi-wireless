@@ -14,11 +14,18 @@ case "$1" in
         modprobe brcmfmac 2>/dev/null || true
         modprobe hci_uart 2>/dev/null || true
         modprobe rfcomm 2>/dev/null || true
+        modprobe spi-bcm2835 2>/dev/null || true
         modprobe can 2>/dev/null || true
         modprobe can_raw 2>/dev/null || true
+        modprobe mcp251x 2>/dev/null || true
         modprobe cdc_acm 2>/dev/null || true
 
         # Bring up SocketCAN (can0) if a CAN transceiver (e.g. MCP2515 SPI or USB-CAN) is present
+        i=0
+        while [ "$i" -lt 10 ] && [ ! -d /sys/class/net/can0 ]; do
+            usleep 100000 2>/dev/null || sleep 1
+            i=$((i + 1))
+        done
         if [ -d /sys/class/net/can0 ]; then
             ip link set can0 down 2>/dev/null || true
             ip link set can0 type can bitrate "${CAN_BITRATE:-500000}" 2>/dev/null || true

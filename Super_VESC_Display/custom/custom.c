@@ -26,10 +26,12 @@
 #include "sps_hud_icons.h"
 #ifdef RPI3A_PORT
 #include "rpi_wifi_sta.h"
+#include "rpi_vesc.h"
 static lv_obj_t   *s_rpi_wifi_sw = NULL;
 static lv_obj_t   *s_rpi_wifi_ssid = NULL;
 static lv_obj_t   *s_rpi_wifi_pass = NULL;
 static lv_obj_t   *s_rpi_wifi_ip_lbl = NULL;
+static lv_obj_t   *s_rpi_can_lbl = NULL;
 static lv_obj_t   *s_rpi_wifi_kb = NULL;
 static lv_timer_t *s_rpi_wifi_tmr = NULL;
 
@@ -64,10 +66,19 @@ static void rpi_wifi_ta_focus_cb(lv_event_t *e)
 static void rpi_wifi_ip_refresh_cb(lv_timer_t *t)
 {
     (void)t;
-    if (!s_rpi_wifi_ip_lbl || !lv_obj_is_valid(s_rpi_wifi_ip_lbl)) return;
-    char st[128];
-    rpi_wifi_sta_get_status(st, sizeof(st));
-    lv_label_set_text(s_rpi_wifi_ip_lbl, st);
+    if (s_rpi_wifi_ip_lbl && lv_obj_is_valid(s_rpi_wifi_ip_lbl)) {
+        char st[128];
+        rpi_wifi_sta_get_status(st, sizeof(st));
+        lv_label_set_text(s_rpi_wifi_ip_lbl, st);
+    }
+    if (s_rpi_can_lbl && lv_obj_is_valid(s_rpi_can_lbl)) {
+        char cst[128];
+        bool can_ok = false;
+        rpi_vesc_get_can_status(cst, sizeof(cst), &can_ok);
+        lv_label_set_text(s_rpi_can_lbl, cst);
+        lv_obj_set_style_text_color(s_rpi_can_lbl,
+            lv_color_hex(can_ok ? 0x00E676 : 0xFF9A4A), 0);
+    }
 }
 
 static void rpi_wifi_apply_cb(lv_event_t *e)
@@ -107,6 +118,7 @@ static void rpi_wifi_cleanup_cb(lv_event_t *e)
     s_rpi_wifi_ssid = NULL;
     s_rpi_wifi_pass = NULL;
     s_rpi_wifi_ip_lbl = NULL;
+    s_rpi_can_lbl = NULL;
 }
 #endif
 LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_18)
@@ -3946,6 +3958,12 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_set_style_text_font(fw_label, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_line_space(fw_label, 4, 0);
 
+    /* CAN / MCP2515 hardware status next to Firmware versions (mirrors ESP32-P4) */
+    s_rpi_can_lbl = lv_label_create(parent);
+    lv_obj_set_pos(s_rpi_can_lbl, SETTINGS_WIDE_X, y_pos);
+    lv_obj_set_style_text_font(s_rpi_can_lbl, &lv_font_Orbitron_SemiBold_14, 0);
+    lv_obj_set_style_text_line_space(s_rpi_can_lbl, 4, 0);
+
     /* CAN bus health, next to the version block. Refreshed live by
      * settings_can_health_timer_cb while Settings is the active screen —
      * the counter is exactly what you watch when hunting bus trouble. */
@@ -3969,6 +3987,12 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_set_style_text_color(fw_label, lv_color_hex(0x00E676), 0);
     lv_obj_set_style_text_font(fw_label, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_line_space(fw_label, 4, 0);
+
+    /* CAN / MCP2515 hardware status next to Firmware versions (mirrors ESP32-P4) */
+    s_rpi_can_lbl = lv_label_create(parent);
+    lv_obj_set_pos(s_rpi_can_lbl, SETTINGS_WIDE_X, y_pos);
+    lv_obj_set_style_text_font(s_rpi_can_lbl, &lv_font_Orbitron_SemiBold_14, 0);
+    lv_obj_set_style_text_line_space(s_rpi_can_lbl, 4, 0);
 
     /* Wi-Fi Client (Debug) section — lets RPi join a router/hotspot for SSH & OTA */
     int wy = y_pos + 74;
