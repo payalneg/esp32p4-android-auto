@@ -1,1 +1,1 @@
-root=/dev/mmcblk0p2 rootfstype=ext4 rootwait console=ttyS0,115200 earlycon=uart8250,mmio32,0x3f215040 quiet loglevel=3 8250.nr_uarts=1 vt.global_cursor_default=0 cfg80211.ieee80211_regdom=PL g_ether.host_addr=02:11:22:33:44:55 g_ether.dev_addr=02:11:22:33:44:56
+root=/dev/mmcblk0p2 rootfstype=ext4 rootwait console=ttyS0,115200 earlycon=uart8250,mmio32,0x3f215040 quiet loglevel=3 8250.nr_uarts=1 vt.global_cursor_default=0 cfg80211.ieee80211_regdom=PL brcmfmac.roamoff=1 g_ether.host_addr=02:11:22:33:44:55 g_ether.dev_addr=02:11:22:33:44:56
