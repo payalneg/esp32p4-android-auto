@@ -84,19 +84,6 @@ case "$1" in
                 } > /tmp/wpa_supplicant-sta.conf
                 rm -rf /var/run/wpa_supplicant 2>/dev/null || true
                 wpa_supplicant -B -Dnl80211 -i wlan0 -c /tmp/wpa_supplicant-sta.conf >/var/log/wpa_sta.log 2>&1 || true
-                (
-                    k=0
-                    while [ "$k" -lt 30 ]; do
-                        if wpa_cli -i wlan0 status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
-                            break
-                        fi
-                        usleep 500000 2>/dev/null || sleep 1
-                        k=$((k + 1))
-                    done
-                    wpa_cli -i wlan0 set power_save 0 >/dev/null 2>&1 || true
-                    udhcpc -i wlan0 -n -q -t 5 -T 2 >/var/log/udhcpc.log 2>&1 || true
-                    udhcpc -i wlan0 -b -R >/dev/null 2>&1 || true
-                ) &
             else
                 ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
                 if [ -x /usr/sbin/hostapd ] && [ -f /etc/hostapd-aa.conf ]; then
@@ -108,9 +95,27 @@ case "$1" in
             fi
         fi
 
-        # Power on Bluetooth Classic + BLE via bluetoothctl (serdev brings up hci0 automatically)
-        if [ -x /usr/bin/bluetoothctl ]; then
-            (
+        # Sequential background bring-up:
+        #   1) In Wi-Fi Client mode, finish WPA association + DHCP BEFORE powering on
+        #      Bluetooth so BLE/BT on the shared BCM43455 2.4 GHz antenna never starves
+        #      the initial Wi-Fi handshake or DHCP lease.
+        #   2) Then power on Bluetooth Classic + BLE via bluetoothctl.
+        (
+            if [ "${STA_EN:-0}" = "1" ] && [ -n "${STA_SSID:-}" ]; then
+                k=0
+                while [ "$k" -lt 24 ]; do
+                    if wpa_cli -i wlan0 status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
+                        break
+                    fi
+                    usleep 500000 2>/dev/null || sleep 1
+                    k=$((k + 1))
+                done
+                wpa_cli -i wlan0 set power_save 0 >/dev/null 2>&1 || true
+                udhcpc -i wlan0 -n -q -t 6 -T 2 >/var/log/udhcpc.log 2>&1 || true
+                udhcpc -i wlan0 -b -R >/dev/null 2>&1 || true
+            fi
+
+            if [ -x /usr/bin/bluetoothctl ]; then
                 # Derive a stable public BDADDR from wlan0 MAC (last byte ^ 0x01).
                 BDADDR="B8:27:EB:F0:1D:74"
                 if [ -r /sys/class/net/wlan0/address ]; then
@@ -121,7 +126,7 @@ case "$1" in
                     BDADDR="$(echo "${PREFIX}:${NEXT}" | tr 'a-f' 'A-F')"
                 fi
 
-                # Wait up to 30s for BCM4345C0.hcd patch upload (~12s on cold boot) to finish
+                # Wait up to 30s for BCM4345C0.hcd / BCM43430A1.hcd patch upload to finish
                 # and for bluetoothd to register the configured controller.
                 i=0
                 while [ "$i" -lt 30 ]; do
@@ -138,8 +143,8 @@ case "$1" in
                 bluetoothctl pairable on >/dev/null 2>&1 || true
                 bluetoothctl discoverable-timeout 0 >/dev/null 2>&1 || true
                 bluetoothctl discoverable on >/dev/null 2>&1 || true
-            ) &
-        fi
+            fi
+        ) &
         echo "OK"
         ;;
     stop)
