@@ -544,9 +544,11 @@ static void vesc_ble_feed_bytes(const uint8_t *data, size_t len)
 #ifndef RPI_UNIT_TEST
 /* ---------------- D-Bus helpers ---------------- */
 
-static bool dbus_call_simple(DBusConnection *conn, const char *path,
-                             const char *iface, const char *method, int timeout_ms)
+static bool dbus_call_simple_err(DBusConnection *conn, const char *path,
+                                 const char *iface, const char *method, int timeout_ms,
+                                 char *err_out, size_t err_cap)
 {
+    if (err_out && err_cap) err_out[0] = '\0';
     DBusMessage *msg = dbus_message_new_method_call("org.bluez", path, iface, method);
     if (!msg) return false;
     DBusError err;
@@ -558,9 +560,19 @@ static bool dbus_call_simple(DBusConnection *conn, const char *path,
         return true;
     }
     if (dbus_error_is_set(&err)) {
+        if (err_out && err_cap) {
+            snprintf(err_out, err_cap, "%s: %s",
+                     err.name ? err.name : "", err.message ? err.message : "");
+        }
         dbus_error_free(&err);
     }
     return false;
+}
+
+static bool dbus_call_simple(DBusConnection *conn, const char *path,
+                             const char *iface, const char *method, int timeout_ms)
+{
+    return dbus_call_simple_err(conn, path, iface, method, timeout_ms, NULL, 0);
 }
 
 static bool dbus_write_chr(DBusConnection *conn, const char *chr_path,
@@ -1125,10 +1137,13 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
             pthread_mutex_unlock(&s_lock);
             fprintf(stderr, "rpi_ble_central: connecting %s (%s) [next retry %us]...\n",
                     tag, dev, (unsigned)(backoff / 1000U));
-            if (dbus_call_simple(conn, dev, "org.bluez.Device1", "Connect", 5000)) {
+            char cerr[160];
+            if (dbus_call_simple_err(conn, dev, "org.bluez.Device1", "Connect", 5000, cerr, sizeof cerr)) {
                 pthread_mutex_lock(&s_lock);
                 p->fail_streak = 0;
                 pthread_mutex_unlock(&s_lock);
+            } else if (cerr[0]) {
+                fprintf(stderr, "rpi_ble_central: %s Connect failed: %s\n", tag, cerr);
             }
         }
         return;
@@ -1139,13 +1154,20 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
     }
 
     if (is_resolved && !sub && tx[0]) {
-        if (dbus_call_simple(conn, tx, "org.bluez.GattCharacteristic1", "StartNotify", 2000)) {
+        char serr[160];
+        bool ok = dbus_call_simple_err(conn, tx, "org.bluez.GattCharacteristic1", "StartNotify", 2000, serr, sizeof serr);
+        if (!ok && serr[0] && ci_contains(serr, "already")) {
+            ok = true;
+        }
+        if (ok) {
             fprintf(stderr, "rpi_ble_central: %s subscribed (%s)\n", tag, tx);
             pthread_mutex_lock(&s_lock);
             p->subscribed = true;
             p->devinfo_sent = false;
             pthread_mutex_unlock(&s_lock);
             sub = true;
+        } else if (serr[0]) {
+            fprintf(stderr, "rpi_ble_central: %s StartNotify failed: %s\n", tag, serr);
         }
     }
 
@@ -1264,14 +1286,14 @@ static void *central_thread(void *arg)
                                  &spd_s, &spd_c, &spd_r);
 
             pthread_mutex_lock(&s_lock);
-            bool need_bms_scan  = s_bms.bound  && !bms_c  && !bms_s;
-            bool need_vesc_scan = s_vesc.bound && !vesc_c && !vesc_s;
-            bool need_pas_scan  = s_pas.bound  && !pas_c  && !pas_s;
-            bool need_spd_scan  = s_spd.bound  && !spd_c  && !spd_s;
-            bool any_ready      = (s_bms.bound  && !bms_c  && bms_s)  ||
-                                  (s_vesc.bound && !vesc_c && vesc_s) ||
-                                  (s_pas.bound  && !pas_c  && pas_s)  ||
-                                  (s_spd.bound  && !spd_c  && spd_s);
+            bool need_bms_scan  = s_bms.bound  && !bms_c  && (!bms_s  || s_bms.fail_streak  >= 2);
+            bool need_vesc_scan = s_vesc.bound && !vesc_c && (!vesc_s || s_vesc.fail_streak >= 2);
+            bool need_pas_scan  = s_pas.bound  && !pas_c  && (!pas_s  || s_pas.fail_streak  >= 2);
+            bool need_spd_scan  = s_spd.bound  && !spd_c  && (!spd_s  || s_spd.fail_streak  >= 2);
+            bool any_ready      = (s_bms.bound  && !bms_c  && bms_s  && s_bms.fail_streak  < 2) ||
+                                  (s_vesc.bound && !vesc_c && vesc_s && s_vesc.fail_streak < 2) ||
+                                  (s_pas.bound  && !pas_c  && pas_s  && s_pas.fail_streak  < 2) ||
+                                  (s_spd.bound  && !spd_c  && spd_s  && s_spd.fail_streak  < 2);
             pthread_mutex_unlock(&s_lock);
 
             bool need_any_scan = need_bms_scan || need_vesc_scan || need_pas_scan || need_spd_scan;
