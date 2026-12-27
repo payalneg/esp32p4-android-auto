@@ -539,26 +539,7 @@ size_t strlcat(char *dst, const char *src, size_t sz)
 void files_screen_show(void);
 
 /* VESC BLE link (ble_vesc_* / vesc_ble_link_*) lives in rpi_ble_central.c */
-
-/* ------------------------------------------------------ CAN scan (no fake devices) */
-static can_scan_status_t s_sim_scan;
-
-bool can_scan_start(uint16_t restore_kbps)
-{
-    memset(&s_sim_scan, 0, sizeof s_sim_scan);
-    s_sim_scan.done = true;
-    s_sim_scan.speed_kbps = restore_kbps;
-    s_sim_scan.total_ids = 254;
-    s_sim_scan.progress = 254;
-    return true;
-}
-void can_scan_stop(void) { s_sim_scan.running = false; s_sim_scan.done = true; }
-void can_scan_stop_wait(void) { can_scan_stop(); }
-bool can_scan_is_running(void) { return false; }
-void can_scan_get_status(can_scan_status_t *out)
-{
-    if (out) *out = s_sim_scan;
-}
+/* Real SocketCAN bus scanner (can_scan_*) lives in rpi_vesc.c */
 
 /* ---------------------------------------------------- CAN debug (real can0 presence) */
 bool comm_can_is_running(void)

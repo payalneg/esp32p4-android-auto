@@ -6,6 +6,7 @@
 #include "dashboard_theme.h"
 #include "settings_wrapper.h"
 #include "vesc_can/buffer.h"
+#include "vesc_can/can_scan.h"
 #include "vesc_can/crc.h"
 #include "vesc_odo_persist.h"
 #include "lvgl/lvgl.h"
@@ -38,7 +39,12 @@
 #define CAN_PACKET_STATUS_2              14
 #define CAN_PACKET_STATUS_3              15
 #define CAN_PACKET_STATUS_4              16
+#define CAN_PACKET_PING                  17
+#define CAN_PACKET_PONG                  18
 #define CAN_PACKET_STATUS_5              27
+
+static volatile bool s_can_scan_active = false;
+static void send_can_frame_raw(int sock, uint32_t eid, const uint8_t *data, uint8_t dlc);
 
 extern void rpi_ble_gatt_notify_nus_tx(const uint8_t *data, size_t len);
 
@@ -260,7 +266,17 @@ static void *can_thread(void *arg)
     if (!ifname || !*ifname) ifname = "can0";
 
     int sock = -1;
+    uint32_t last_poll_ms = 0;
     while (s_running) {
+        if (s_can_scan_active) {
+            if (sock >= 0) {
+                s_can_sock_shared = -1;
+                close(sock);
+                sock = -1;
+            }
+            usleep(50000);
+            continue;
+        }
         if (sock < 0) {
             int s = socket(PF_CAN, SOCK_RAW, CAN_RAW);
             if (s < 0) {
@@ -289,7 +305,21 @@ static void *can_thread(void *arg)
             fprintf(stderr, "rpi_vesc: bound SocketCAN %s\n", ifname);
         }
 
-        struct timeval tv = { .tv_sec = 0, .tv_usec = 200000 };
+        /* Actively poll COMM_GET_VALUES over CAN every 250 ms when in CAN mode */
+        uint32_t now_ms = rpi_tick_ms();
+        if (!settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
+            (now_ms - last_poll_ms) >= 250U) {
+            last_poll_ms = now_ms;
+            uint8_t target = settings_wrapper_get_target_vesc_id();
+            uint8_t my_id  = settings_wrapper_get_controller_id();
+            if (target != 255) {
+                uint8_t req[3] = { my_id, 0, COMM_GET_VALUES };
+                send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_SHORT_BUFFER << 8) | target,
+                                   req, sizeof(req));
+            }
+        }
+
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 100000 };
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(sock, &rfds);
@@ -331,6 +361,9 @@ static void *can_thread(void *arg)
                 uint16_t plen = ((uint16_t)cf.data[2] << 8) | cf.data[3];
                 uint16_t rcrc = ((uint16_t)cf.data[4] << 8) | cf.data[5];
                 if (plen > 0 && plen <= sizeof(s_can_rx_reasm) && crc16(s_can_rx_reasm, plen) == rcrc) {
+                    /* Feed local dashboard telemetry (COMM_GET_VALUES over CAN) */
+                    rpi_vesc_feed_packet(s_can_rx_reasm, (int)plen);
+
                     uint8_t pkt[2056];
                     size_t pos = 0;
                     if (plen <= 255) { pkt[pos++] = 2; pkt[pos++] = (uint8_t)plen; }
@@ -523,17 +556,28 @@ void rpi_vesc_nus_rx(const uint8_t *data, size_t len)
     }
 }
 
+static bool set_can0_bitrate_bps(unsigned long bps)
+{
+    if (access("/sys/class/net/can0", F_OK) != 0) return false;
+    char cmd[192];
+    snprintf(cmd, sizeof(cmd),
+             "ip link set can0 down 2>/dev/null; ip link set can0 type can bitrate %lu 2>/dev/null && ip link set can0 up 2>/dev/null",
+             bps);
+    int rc = system(cmd);
+    return (rc == 0);
+}
+
 void rpi_vesc_apply_can_bitrate(uint8_t speed_index)
 {
     static const unsigned long rates[] = { 125000UL, 250000UL, 500000UL, 1000000UL };
     unsigned long bps = (speed_index < 4) ? rates[speed_index] : 500000UL;
     if (access("/sys/class/net/can0", F_OK) != 0) return;
-    char cmd[128];
-    snprintf(cmd, sizeof(cmd),
-             "ip link set can0 down 2>/dev/null; ip link set can0 type can bitrate %lu 2>/dev/null; ip link set can0 up 2>/dev/null",
-             bps);
-    int rc = system(cmd);
-    fprintf(stderr, "rpi_vesc: applied can0 bitrate %lu bps (rc=%d)\n", bps, rc);
+    if (!set_can0_bitrate_bps(bps)) {
+        fprintf(stderr, "rpi_vesc: bitrate %lu bps rejected (8MHz MCP2515?), falling back to 500000\n", bps);
+        set_can0_bitrate_bps(500000UL);
+    } else {
+        fprintf(stderr, "rpi_vesc: applied can0 bitrate %lu bps\n", bps);
+    }
 }
 
 static bool s_zeros_pushed = false;
@@ -759,4 +803,223 @@ void rpi_vesc_get_can_status(char *out, size_t cap, bool *ok)
     if (ok) *ok = up || (usb_dev != NULL);
     snprintf(out, cap, "VESC Bus:\n  CAN: %s (%lu/%lu)\n  USB: %s",
              up ? "OK" : st, rx, tx, usb_dev ? (usb_dev + 5) : "not plugged");
+}
+
+/* ======================================================================== *
+ *  Real SocketCAN Bus Scanner (sweeps 500/250/125/1000 kbps, IDs 1..254)
+ * ======================================================================== */
+static pthread_mutex_t   s_scan_mtx = PTHREAD_MUTEX_INITIALIZER;
+static can_scan_status_t s_scan_st;
+static volatile bool     s_scan_stop_req = false;
+static uint16_t          s_scan_restore_kbps = 500;
+static pthread_t         s_scan_tid;
+static bool              s_scan_tid_valid = false;
+
+static const char *scan_hw_label(uint8_t hw_type)
+{
+    switch (hw_type) {
+    case 0: return "VESC";
+    case 1: return "VESC BMS";
+    case 2: return "Custom module";
+    default: return "CAN device";
+    }
+}
+
+static void scan_record_device(uint8_t id, uint16_t kbps, uint8_t hw_type)
+{
+    if (id == 0 || id == 255) return;
+    pthread_mutex_lock(&s_scan_mtx);
+    for (int i = 0; i < s_scan_st.devices; i++) {
+        if (s_scan_st.dev[i].id == id && s_scan_st.dev[i].kbps == kbps) {
+            pthread_mutex_unlock(&s_scan_mtx);
+            return;
+        }
+    }
+    if (s_scan_st.devices < CAN_SCAN_MAX_DEVICES) {
+        can_scan_device_t *d = &s_scan_st.dev[s_scan_st.devices++];
+        memset(d, 0, sizeof(*d));
+        d->id = id;
+        d->kbps = kbps;
+        d->hw_type = hw_type;
+        snprintf(d->name, sizeof(d->name), "%s", scan_hw_label(hw_type));
+        fprintf(stderr, "rpi_vesc_scan: found node id=%u (%s) at %u kbps\n",
+                (unsigned)id, d->name, (unsigned)kbps);
+    }
+    pthread_mutex_unlock(&s_scan_mtx);
+}
+
+static void scan_drain_rx(int sock, uint16_t kbps, uint8_t my_id, int window_ms)
+{
+    uint32_t end_ms = rpi_tick_ms() + (uint32_t)window_ms;
+    while (!s_scan_stop_req) {
+        uint32_t now = rpi_tick_ms();
+        if ((int32_t)(end_ms - now) <= 0) break;
+        int rem_ms = (int)(end_ms - now);
+        if (rem_ms > 20) rem_ms = 20;
+
+        struct timeval tv = { .tv_sec = 0, .tv_usec = rem_ms * 1000 };
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(sock, &rfds);
+        int r = select(sock + 1, &rfds, NULL, NULL, &tv);
+        if (r <= 0) continue;
+
+        struct can_frame cf;
+        ssize_t n = read(sock, &cf, sizeof(cf));
+        if (n < (ssize_t)sizeof(cf)) break;
+        if (!(cf.can_id & CAN_EFF_FLAG)) continue;
+
+        uint32_t eid = cf.can_id & CAN_EFF_MASK;
+        uint8_t node_id = (uint8_t)(eid & 0xFF);
+        uint8_t pkt_id  = (uint8_t)((eid >> 8) & 0xFF);
+
+        if (pkt_id == CAN_PACKET_PONG && node_id == my_id && cf.can_dlc >= 1) {
+            uint8_t sender = cf.data[0];
+            uint8_t hw     = (cf.can_dlc >= 2) ? cf.data[1] : 0;
+            if (sender != my_id) scan_record_device(sender, kbps, hw);
+        } else if (pkt_id == CAN_PACKET_STATUS || pkt_id == CAN_PACKET_STATUS_2 ||
+                   pkt_id == CAN_PACKET_STATUS_3 || pkt_id == CAN_PACKET_STATUS_4 ||
+                   pkt_id == CAN_PACKET_STATUS_5) {
+            if (node_id != my_id) scan_record_device(node_id, kbps, 0);
+        }
+    }
+}
+
+static void *can_scan_thread(void *arg)
+{
+    (void)arg;
+    const uint16_t speeds[] = { 500, 250, 125, 1000 };
+    uint8_t my_id = settings_wrapper_get_controller_id();
+    uint16_t restore = s_scan_restore_kbps ? s_scan_restore_kbps : 500;
+
+    s_can_scan_active = true;
+    usleep(120000); /* let can_thread close its socket cleanly */
+
+    for (size_t si = 0; si < sizeof(speeds) / sizeof(speeds[0]) && !s_scan_stop_req; si++) {
+        uint16_t kbps = speeds[si];
+        pthread_mutex_lock(&s_scan_mtx);
+        s_scan_st.speed_kbps = kbps;
+        s_scan_st.progress = 0;
+        pthread_mutex_unlock(&s_scan_mtx);
+
+        if (!set_can0_bitrate_bps((unsigned long)kbps * 1000UL)) {
+            fprintf(stderr, "rpi_vesc_scan: skip unsupported bitrate %u kbps\n", (unsigned)kbps);
+            continue;
+        }
+        usleep(40000);
+
+        int sock = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+        if (sock < 0) continue;
+        struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
+        snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "can0");
+        if (ioctl(sock, SIOCGIFINDEX, &ifr) < 0) {
+            close(sock);
+            continue;
+        }
+        struct sockaddr_can addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.can_family = AF_CAN;
+        addr.can_ifindex = ifr.ifr_ifindex;
+        if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+            close(sock);
+            continue;
+        }
+
+        /* 1. Passive listen 300 ms for periodic VESC CAN_PACKET_STATUS frames */
+        scan_drain_rx(sock, kbps, my_id, 300);
+
+        /* 2. Active CAN_PACKET_PING sweep across IDs 1..254 in small bursts */
+        for (int id = 1; id <= 254 && !s_scan_stop_req; id++) {
+            if (id != my_id) {
+                uint8_t ping_data[1] = { my_id };
+                send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PING << 8) | (uint32_t)id,
+                                   ping_data, 1);
+            }
+            if ((id % 16) == 0 || id == 254) {
+                scan_drain_rx(sock, kbps, my_id, 45);
+                pthread_mutex_lock(&s_scan_mtx);
+                s_scan_st.progress = (uint16_t)id;
+                pthread_mutex_unlock(&s_scan_mtx);
+            }
+        }
+        close(sock);
+    }
+
+    /* Restore configured bitrate (fallback to 500 kbps if rejected by 8 MHz MCP2515) */
+    if (!set_can0_bitrate_bps((unsigned long)restore * 1000UL)) {
+        set_can0_bitrate_bps(500000UL);
+    }
+
+    pthread_mutex_lock(&s_scan_mtx);
+    s_scan_st.running = false;
+    s_scan_st.done = true;
+    s_scan_st.cancelled = s_scan_stop_req;
+    pthread_mutex_unlock(&s_scan_mtx);
+
+    s_can_scan_active = false;
+    fprintf(stderr, "rpi_vesc_scan: done (devices=%u, cancelled=%d)\n",
+            (unsigned)s_scan_st.devices, s_scan_stop_req ? 1 : 0);
+    return NULL;
+}
+
+bool can_scan_start(uint16_t restore_kbps)
+{
+    if (access("/sys/class/net/can0", F_OK) != 0) return false;
+    pthread_mutex_lock(&s_scan_mtx);
+    if (s_scan_st.running) {
+        pthread_mutex_unlock(&s_scan_mtx);
+        return false;
+    }
+    memset(&s_scan_st, 0, sizeof(s_scan_st));
+    s_scan_st.running = true;
+    s_scan_st.total_ids = 254;
+    s_scan_st.speed_kbps = 500;
+    s_scan_stop_req = false;
+    s_scan_restore_kbps = restore_kbps ? restore_kbps : 500;
+    pthread_mutex_unlock(&s_scan_mtx);
+
+    if (s_scan_tid_valid) {
+        pthread_join(s_scan_tid, NULL);
+        s_scan_tid_valid = false;
+    }
+    if (pthread_create(&s_scan_tid, NULL, can_scan_thread, NULL) == 0) {
+        s_scan_tid_valid = true;
+        return true;
+    }
+    pthread_mutex_lock(&s_scan_mtx);
+    s_scan_st.running = false;
+    s_scan_st.done = true;
+    pthread_mutex_unlock(&s_scan_mtx);
+    return false;
+}
+
+void can_scan_stop(void)
+{
+    s_scan_stop_req = true;
+}
+
+void can_scan_stop_wait(void)
+{
+    s_scan_stop_req = true;
+    if (s_scan_tid_valid) {
+        pthread_join(s_scan_tid, NULL);
+        s_scan_tid_valid = false;
+    }
+}
+
+bool can_scan_is_running(void)
+{
+    pthread_mutex_lock(&s_scan_mtx);
+    bool r = s_scan_st.running;
+    pthread_mutex_unlock(&s_scan_mtx);
+    return r;
+}
+
+void can_scan_get_status(can_scan_status_t *out)
+{
+    if (!out) return;
+    pthread_mutex_lock(&s_scan_mtx);
+    *out = s_scan_st;
+    pthread_mutex_unlock(&s_scan_mtx);
 }
