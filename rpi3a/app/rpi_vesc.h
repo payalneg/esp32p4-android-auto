@@ -15,6 +15,7 @@ void rpi_vesc_fill_setup_values(vesc_setup_values_t *out);
 void rpi_vesc_nus_rx(const uint8_t *data, size_t len);
 void rpi_vesc_feed_packet(const uint8_t *payload, int len);
 void rpi_vesc_send_payload(const uint8_t *payload, size_t len, bool no_reply);
+void rpi_vesc_send_payload_to(uint8_t target_id, const uint8_t *payload, size_t len, bool no_reply);
 void rpi_vesc_apply_can_bitrate(uint8_t speed_index);
 void rpi_vesc_get_can_status(char *out, size_t cap, bool *ok);
 

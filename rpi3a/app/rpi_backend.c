@@ -336,18 +336,70 @@ void odo_persist_set_km(float km)
 bool odo_persist_checkpoint_due(void) { return false; }
 void odo_persist_checkpoint_taken(void) { }
 
-static vesc_io_data_t s_io;
-static bool s_io_active;
+/* --------------------------------------------------- VESC IO data (ADC / PPM for Realtime) */
 
-void vesc_io_data_init(uint8_t id, uint32_t ms) { (void)id; (void)ms; }
+static pthread_mutex_t s_io_lock = PTHREAD_MUTEX_INITIALIZER;
+static vesc_io_data_t  s_io;
+static vesc_io_data_t  s_io_snap;
+static volatile bool   s_io_active = false;
+
+void vesc_io_data_init(uint8_t id, uint32_t ms)
+{
+    (void)id; (void)ms;
+    pthread_mutex_lock(&s_io_lock);
+    memset(&s_io, 0, sizeof s_io);
+    s_io_active = false;
+    pthread_mutex_unlock(&s_io_lock);
+}
+
 void vesc_io_data_set_active(bool on) { s_io_active = on; }
 bool vesc_io_data_is_active(void) { return s_io_active; }
-bool vesc_io_data_is_fresh(void) { return false; }
+
+void vesc_io_data_loop(void)
+{
+    if (!s_io_active) return;
+    uint8_t cmd1 = 32; /* COMM_GET_DECODED_ADC */
+    uint8_t cmd2 = 31; /* COMM_GET_DECODED_PPM */
+    rpi_vesc_send_payload(&cmd1, 1, false);
+    rpi_vesc_send_payload(&cmd2, 1, false);
+}
+
+void vesc_io_data_process_response(const uint8_t *data, unsigned int len)
+{
+    if (!data || len < 1) return;
+    int32_t ind = 1;
+    uint32_t now = rpi_tick_ms();
+    pthread_mutex_lock(&s_io_lock);
+    if (data[0] == 32 /* COMM_GET_DECODED_ADC */ && ind + 16 <= (int)len) {
+        s_io.adc1         = buffer_get_float32(data, 1e6f, &ind);
+        s_io.adc1_voltage = buffer_get_float32(data, 1e6f, &ind);
+        s_io.adc2         = buffer_get_float32(data, 1e6f, &ind);
+        s_io.adc2_voltage = buffer_get_float32(data, 1e6f, &ind);
+        s_io.adc_rx_time  = now;
+    } else if (data[0] == 31 /* COMM_GET_DECODED_PPM */ && ind + 8 <= (int)len) {
+        s_io.ppm         = buffer_get_float32(data, 1e6f, &ind);
+        s_io.ppm_ms      = buffer_get_float32(data, 1e6f, &ind);
+        s_io.ppm_rx_time = now;
+    }
+    pthread_mutex_unlock(&s_io_lock);
+}
+
+bool vesc_io_data_is_fresh(void)
+{
+    uint32_t now = rpi_tick_ms();
+    pthread_mutex_lock(&s_io_lock);
+    bool fresh = (s_io.adc_rx_time != 0 && (now - s_io.adc_rx_time) < 3000U) ||
+                 (s_io.ppm_rx_time != 0 && (now - s_io.ppm_rx_time) < 3000U);
+    pthread_mutex_unlock(&s_io_lock);
+    return fresh;
+}
 
 const vesc_io_data_t *vesc_io_data_get_latest(void)
 {
-    memset(&s_io, 0, sizeof s_io);
-    return &s_io;
+    pthread_mutex_lock(&s_io_lock);
+    s_io_snap = s_io;
+    pthread_mutex_unlock(&s_io_lock);
+    return &s_io_snap;
 }
 
 /* ----------------------------------------------------- LISP panel + dash (COMM_CUSTOM_APP_DATA) */
@@ -675,129 +727,215 @@ bool vesc_lisp_code_upload(const char *code, uint32_t len, bool run_after,
     return true;
 }
 
-/* ------------------------------------------------- fake CAN config transport
- *
- * vct_* is the whole boundary between the config runtime and the CAN bus, so
- * faking these seven functions gets the firmware's real runtime, real
- * parameter tables and real (de)serializer running on the host. A read is
- * answered out of the table's own firmware defaults — the same numbers a
- * freshly flashed VESC would report — and a write is accepted.
- */
+/* ------------------------------------------------- real CAN/USB config transport (vct_*) */
 
-#include "vesc_can/buffer.h"
 #include "vesc_can/vesc_datatypes.h"
 #include "vesc_config_priv.h"
 
-/* The firmware version the fake VESC reports. 7.00 is what the tables call the
- * newest baked version, and what Alexey's controllers run. */
-#define SIM_FW_MAJOR 7
-#define SIM_FW_MINOR 0
+#define VCT_TIMEOUT_MS 2000U
+#define VCT_MAX_TX     520
 
-/* One request in flight, like the real transport. */
-static bool s_vct_busy;
+typedef enum { REQ_NONE = 0, REQ_GET, REQ_SET, REQ_FW, REQ_DETECT, REQ_RAW } vct_req_kind_t;
+
+static pthread_mutex_t    s_vct_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile bool      s_vct_in_flight = false;
+static vct_req_kind_t     s_vct_req = REQ_NONE;
+static uint8_t            s_vct_expected_cmd = 0;
+static const vc_table_t  *s_vct_table = NULL;
+static vc_value_t        *s_vct_vals_out = NULL;
+static vct_cb_t           s_vct_cb = NULL;
+static vct_fw_cb_t        s_vct_fw_cb = NULL;
+static vct_detect_cb_t    s_vct_det_cb = NULL;
+static vct_raw_cb_t       s_vct_raw_cb = NULL;
+static void              *s_vct_user = NULL;
+static uint32_t           s_vct_deadline_ms = 0;
+static uint8_t            s_vct_target_override = 0;
+static uint8_t            s_vct_txbuf[VCT_MAX_TX];
+static lv_timer_t        *s_vct_timer = NULL;
 
 typedef struct {
-    vct_cb_t          cb;
-    vct_fw_cb_t       fw_cb;
-    vct_detect_cb_t   det_cb;
-    vct_raw_cb_t      raw_cb;
-    void             *user;
-    const vc_table_t *table;
-    vc_value_t       *vals_out;
-    uint8_t           cmd;
-    uint8_t           payload[16];
-    unsigned int      payload_len;
-} vct_job_t;
+    vct_req_kind_t   req;
+    vct_cb_t         cb;
+    vct_fw_cb_t      fw_cb;
+    vct_detect_cb_t  det_cb;
+    vct_raw_cb_t     raw_cb;
+    void            *user;
+    vc_result_t      res;
+    uint8_t          fw_major, fw_minor;
+    int              det_res;
+    uint8_t          raw_ok;
+    uint8_t          raw_data[128];
+    unsigned int     raw_len;
+} vct_done_msg_t;
 
-static void vct_finish_get(void *p)
+static void vct_dispatch_lvgl(void *arg)
 {
-    vct_job_t *j = p;
-    s_vct_busy = false;
-    if (j->table && j->vals_out) vesc_config_load_defaults(j->table, j->vals_out);
-    if (j->cb) j->cb(VC_OK, j->user);
-    free(j);
+    vct_done_msg_t *m = (vct_done_msg_t *)arg;
+    if (!m) return;
+    if (m->req == REQ_FW) {
+        if (m->fw_cb) m->fw_cb(m->fw_major, m->fw_minor, m->res == VC_OK, m->user);
+    } else if (m->req == REQ_DETECT) {
+        if (m->det_cb) m->det_cb(m->det_res, m->user);
+    } else if (m->req == REQ_RAW) {
+        if (m->raw_cb) m->raw_cb(m->raw_ok, m->raw_len ? m->raw_data : NULL, m->raw_len, m->user);
+    } else {
+        if (m->cb) m->cb(m->res, m->user);
+    }
+    free(m);
 }
 
-static void vct_finish_plain(void *p)
+static void vct_timeout_timer_cb(lv_timer_t *t)
 {
-    vct_job_t *j = p;
-    s_vct_busy = false;
-    if (j->cb) j->cb(VC_OK, j->user);
-    free(j);
+    (void)t;
+    vct_done_msg_t *m = NULL;
+    pthread_mutex_lock(&s_vct_lock);
+    if (s_vct_in_flight && (int32_t)(rpi_tick_ms() - s_vct_deadline_ms) >= 0) {
+        s_vct_in_flight = false;
+        m = calloc(1, sizeof *m);
+        if (m) {
+            m->req    = s_vct_req;
+            m->cb     = s_vct_cb;
+            m->fw_cb  = s_vct_fw_cb;
+            m->det_cb = s_vct_det_cb;
+            m->raw_cb = s_vct_raw_cb;
+            m->user   = s_vct_user;
+            m->res    = VC_ERR_TIMEOUT;
+            m->det_res = VCT_DETECT_TIMEOUT;
+            m->raw_ok  = 0;
+        }
+    }
+    pthread_mutex_unlock(&s_vct_lock);
+    if (m) vct_dispatch_lvgl(m);
 }
 
-static void vct_finish_fw(void *p)
+static inline uint8_t vct_target(void)
 {
-    vct_job_t *j = p;
-    s_vct_busy = false;
-    if (j->fw_cb) j->fw_cb(SIM_FW_MAJOR, SIM_FW_MINOR, true, j->user);
-    free(j);
+    return s_vct_target_override ? s_vct_target_override : settings_wrapper_get_target_vesc_id();
 }
 
-static void vct_finish_detect(void *p)
+void vct_init(void)
 {
-    vct_job_t *j = p;
-    s_vct_busy = false;
-    if (j->det_cb) j->det_cb(1, j->user);   /* one motor detected */
-    free(j);
+    if (!s_vct_timer) {
+        s_vct_timer = lv_timer_create(vct_timeout_timer_cb, 100, NULL);
+    }
 }
 
-static void vct_finish_raw(void *p)
+bool vct_busy(void) { return s_vct_in_flight; }
+void vesc_config_set_target(uint8_t controller_id) { s_vct_target_override = controller_id; }
+
+static bool vct_begin(vct_req_kind_t req, uint8_t expected_cmd, const vc_table_t *t,
+                      vc_value_t *vals_out, vct_cb_t cb, vct_fw_cb_t fw_cb,
+                      vct_detect_cb_t det_cb, vct_raw_cb_t raw_cb,
+                      void *user, uint32_t timeout_ms)
 {
-    vct_job_t *j = p;
-    s_vct_busy = false;
-    if (j->raw_cb) j->raw_cb(1, j->payload, j->payload_len, j->user);
-    free(j);
+    vct_init();
+    pthread_mutex_lock(&s_vct_lock);
+    if (s_vct_in_flight) {
+        pthread_mutex_unlock(&s_vct_lock);
+        return false;
+    }
+    s_vct_in_flight    = true;
+    s_vct_req          = req;
+    s_vct_expected_cmd = expected_cmd;
+    s_vct_table        = t;
+    s_vct_vals_out     = vals_out;
+    s_vct_cb           = cb;
+    s_vct_fw_cb        = fw_cb;
+    s_vct_det_cb       = det_cb;
+    s_vct_raw_cb       = raw_cb;
+    s_vct_user         = user;
+    s_vct_deadline_ms  = rpi_tick_ms() + timeout_ms;
+    pthread_mutex_unlock(&s_vct_lock);
+    return true;
 }
 
-static vct_job_t *vct_job_new(void *user)
+bool vesc_config_transport_process_response(const uint8_t *data, unsigned int len)
 {
-    if (s_vct_busy) return NULL;
-    vct_job_t *j = calloc(1, sizeof *j);
-    if (!j) return NULL;
-    s_vct_busy = true;
-    j->user = user;
-    return j;
-}
+    if (!data || len < 1) return false;
+    uint8_t cmd = data[0];
 
-void vct_init(void) { }
-bool vct_busy(void) { return s_vct_busy; }
-void vesc_config_set_target(uint8_t controller_id) { (void)controller_id; }
+    pthread_mutex_lock(&s_vct_lock);
+    if (!s_vct_in_flight || cmd != s_vct_expected_cmd) {
+        pthread_mutex_unlock(&s_vct_lock);
+        return false;
+    }
+    s_vct_in_flight = false;
+    vct_req_kind_t    req      = s_vct_req;
+    const vc_table_t *table    = s_vct_table;
+    vc_value_t       *vals_out = s_vct_vals_out;
+    vct_done_msg_t *m = calloc(1, sizeof *m);
+    if (m) {
+        m->req    = req;
+        m->cb     = s_vct_cb;
+        m->fw_cb  = s_vct_fw_cb;
+        m->det_cb = s_vct_det_cb;
+        m->raw_cb = s_vct_raw_cb;
+        m->user   = s_vct_user;
+        m->res    = VC_OK;
+    }
+    pthread_mutex_unlock(&s_vct_lock);
 
-bool vesc_config_transport_process_response(const uint8_t *d, unsigned int l)
-{
-    (void)d; (void)l;
-    return false;
+    if (!m) return true;
+
+    if (req == REQ_FW) {
+        if (len >= 3) {
+            m->fw_major = data[1];
+            m->fw_minor = data[2];
+        } else {
+            m->res = VC_ERR_INTERNAL;
+        }
+    } else if (req == REQ_GET) {
+        if (!table || !vals_out || !vesc_config_deserialize(table, data + 1, len - 1, vals_out)) {
+            m->res = VC_ERR_SIGNATURE;
+        }
+    } else if (req == REQ_DETECT) {
+        int32_t ind = 1;
+        m->det_res = (len >= 3) ? (int)buffer_get_int16(data, &ind) : VCT_DETECT_TIMEOUT;
+    } else if (req == REQ_RAW) {
+        m->raw_ok  = 1;
+        m->raw_len = (len > 1) ? (len - 1) : 0;
+        if (m->raw_len > sizeof(m->raw_data)) m->raw_len = sizeof(m->raw_data);
+        if (m->raw_len > 0) memcpy(m->raw_data, data + 1, m->raw_len);
+    }
+
+    lv_async_call(vct_dispatch_lvgl, m);
+    return true;
 }
 
 vc_result_t vct_get(const vc_table_t *t, bool defaults, vc_value_t *vals_out,
                     vct_cb_t cb, void *user)
 {
-    (void)defaults;
-    vct_job_t *j = vct_job_new(user);
-    if (!j) return VC_ERR_BUSY;
-    j->cb = cb; j->table = t; j->vals_out = vals_out;
-    sim_later(vct_finish_get, j, 350);      /* long enough to see the spinner */
+    uint8_t cmd = (t->kind == 0)
+        ? (defaults ? COMM_GET_MCCONF_DEFAULT : COMM_GET_MCCONF)
+        : (defaults ? COMM_GET_APPCONF_DEFAULT : COMM_GET_APPCONF);
+    if (!vct_begin(REQ_GET, cmd, t, vals_out, cb, NULL, NULL, NULL, user, VCT_TIMEOUT_MS)) {
+        return VC_ERR_BUSY;
+    }
+    rpi_vesc_send_payload_to(vct_target(), &cmd, 1, false);
     return VC_OK;
 }
 
 vc_result_t vct_set(const vc_table_t *t, const vc_value_t *vals,
                     vct_cb_t cb, void *user)
 {
-    (void)t; (void)vals;
-    vct_job_t *j = vct_job_new(user);
-    if (!j) return VC_ERR_BUSY;
-    j->cb = cb;
-    sim_later(vct_finish_plain, j, 350);
+    uint8_t cmd = (t->kind == 0) ? COMM_SET_MCCONF : COMM_SET_APPCONF;
+    s_vct_txbuf[0] = cmd;
+    size_t n = vesc_config_serialize(t, vals, s_vct_txbuf + 1, sizeof(s_vct_txbuf) - 1);
+    if (n == 0) return VC_ERR_INTERNAL;
+    if (!vct_begin(REQ_SET, cmd, t, NULL, cb, NULL, NULL, NULL, user, VCT_TIMEOUT_MS)) {
+        return VC_ERR_BUSY;
+    }
+    rpi_vesc_send_payload_to(vct_target(), s_vct_txbuf, n + 1, false);
     return VC_OK;
 }
 
 vc_result_t vct_probe_fw(vct_fw_cb_t cb, void *user)
 {
-    vct_job_t *j = vct_job_new(user);
-    if (!j) return VC_ERR_BUSY;
-    j->fw_cb = cb;
-    sim_later(vct_finish_fw, j, 200);
+    if (!vct_begin(REQ_FW, COMM_FW_VERSION, NULL, NULL, NULL, cb, NULL, NULL, user, VCT_TIMEOUT_MS)) {
+        return VC_ERR_BUSY;
+    }
+    uint8_t cmd = COMM_FW_VERSION;
+    rpi_vesc_send_payload_to(vct_target(), &cmd, 1, false);
     return VC_OK;
 }
 
@@ -805,51 +943,32 @@ vc_result_t vct_detect_foc(bool detect_can, double max_power_loss, double min_cu
                            double max_current_in, double openloop_rpm, double sl_erpm,
                            vct_detect_cb_t cb, void *user)
 {
-    (void)detect_can; (void)max_power_loss; (void)min_current_in;
-    (void)max_current_in; (void)openloop_rpm; (void)sl_erpm;
-    vct_job_t *j = vct_job_new(user);
-    if (!j) return VC_ERR_BUSY;
-    j->det_cb = cb;
-    sim_later(vct_finish_detect, j, 1500);  /* a real detection spins the motor */
+    int32_t ind = 0;
+    s_vct_txbuf[ind++] = COMM_DETECT_APPLY_ALL_FOC;
+    s_vct_txbuf[ind++] = detect_can ? 1 : 0;
+    buffer_append_int32(s_vct_txbuf, (int32_t)llround(max_power_loss * 1e3), &ind);
+    buffer_append_int32(s_vct_txbuf, (int32_t)llround(min_current_in  * 1e3), &ind);
+    buffer_append_int32(s_vct_txbuf, (int32_t)llround(max_current_in  * 1e3), &ind);
+    buffer_append_int32(s_vct_txbuf, (int32_t)llround(openloop_rpm    * 1e3), &ind);
+    buffer_append_int32(s_vct_txbuf, (int32_t)llround(sl_erpm         * 1e3), &ind);
+    if (!vct_begin(REQ_DETECT, COMM_DETECT_APPLY_ALL_FOC, NULL, NULL, NULL, NULL,
+                   cb, NULL, user, 120000U)) {
+        return VC_ERR_BUSY;
+    }
+    rpi_vesc_send_payload_to(vct_target(), s_vct_txbuf, (size_t)ind, false);
     return VC_OK;
 }
 
 vc_result_t vct_request_raw(uint8_t cmd, const uint8_t *body, unsigned int body_len,
                             unsigned int timeout_ms, vct_raw_cb_t cb, void *user)
 {
-    (void)body; (void)body_len; (void)timeout_ms;
-    vct_job_t *j = vct_job_new(user);
-    if (!j) return VC_ERR_BUSY;
-    j->raw_cb = cb;
-    j->cmd = cmd;
-
-    /* Plausible measurements, in the wire scaling the runtime expects. */
-    int32_t ind = 0;
-    switch (cmd) {
-    case COMM_DETECT_MOTOR_R_L:
-        buffer_append_int32(j->payload, (int32_t)(0.0185 * 1e6), &ind);   /* 18.5 mOhm */
-        buffer_append_int32(j->payload, (int32_t)(24.0 * 1e3), &ind);     /* 24 uH */
-        buffer_append_int32(j->payload, (int32_t)(1.5 * 1e3), &ind);      /* Ld-Lq */
-        break;
-    case COMM_DETECT_MOTOR_FLUX_LINKAGE_OPENLOOP:
-        buffer_append_int32(j->payload, (int32_t)(0.0081 * 1e7), &ind);   /* 8.1 mWb */
-        break;
-    case COMM_DETECT_ENCODER:
-        buffer_append_int32(j->payload, (int32_t)(142.5 * 1e6), &ind);    /* offset */
-        buffer_append_int32(j->payload, (int32_t)(7.0 * 1e6), &ind);      /* ratio */
-        j->payload[ind++] = 0;                                            /* inverted */
-        break;
-    case COMM_DETECT_HALL_FOC: {
-        static const uint8_t hall[9] = { 255, 1, 3, 2, 5, 6, 4, 255, 0 };
-        memcpy(j->payload, hall, sizeof hall);
-        ind = (int32_t)sizeof hall;
-        break;
+    if (1U + body_len > sizeof(s_vct_txbuf)) return VC_ERR_INTERNAL;
+    s_vct_txbuf[0] = cmd;
+    if (body_len && body) memcpy(s_vct_txbuf + 1, body, body_len);
+    if (!vct_begin(REQ_RAW, cmd, NULL, NULL, NULL, NULL, NULL, cb, user, timeout_ms)) {
+        return VC_ERR_BUSY;
     }
-    default:
-        break;
-    }
-    j->payload_len = (unsigned int)ind;
-    sim_later(vct_finish_raw, j, 900);
+    rpi_vesc_send_payload_to(vct_target(), s_vct_txbuf, 1U + body_len, false);
     return VC_OK;
 }
 
@@ -880,26 +999,4 @@ size_t strlcat(char *dst, const char *src, size_t sz)
 void files_screen_show(void);
 
 /* VESC BLE link (ble_vesc_* / vesc_ble_link_*) lives in rpi_ble_central.c */
-/* Real SocketCAN bus scanner (can_scan_*) lives in rpi_vesc.c */
-
-/* ---------------------------------------------------- CAN debug (real can0 presence) */
-bool comm_can_is_running(void)
-{
-    return access("/sys/class/net/can0", F_OK) == 0;
-}
-
-bool comm_can_get_stats(can_bus_stats_t *out)
-{
-    if (!out) return false;
-    memset(out, 0, sizeof *out);
-    out->running = comm_can_is_running();
-    out->state = out->running ? 1 : 0;
-    out->speed_kbps = 500;
-    return out->running;
-}
-
-size_t comm_can_log_read(can_frame_t *out, size_t max)
-{
-    (void)out; (void)max;
-    return 0;
-}
+/* Real SocketCAN bus scanner, stats & frame log live in rpi_vesc.c */

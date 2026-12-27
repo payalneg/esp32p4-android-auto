@@ -63,8 +63,14 @@ void rpi_touch_forward_to_aa(uint16_t x, uint16_t y, bool pressed)
     }
 }
 
+static touch_gesture_fn s_edge_swipe_cb = NULL;
+
 void touch_input_set_gesture_cb(touch_gesture_fn cb) { (void)cb; }
-void touch_input_set_edge_swipe_cb(touch_gesture_fn cb) { (void)cb; }
+void touch_input_set_edge_swipe_cb(touch_gesture_fn cb) { s_edge_swipe_cb = cb; }
+void rpi_touch_fire_edge_swipe(void)
+{
+    if (s_edge_swipe_cb) s_edge_swipe_cb();
+}
 void touch_input_lvgl_read(uint16_t *out_x, uint16_t *out_y, bool *out_pressed)
 {
     if (out_x) *out_x = 0;

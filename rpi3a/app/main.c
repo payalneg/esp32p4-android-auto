@@ -30,6 +30,7 @@
 #include "rpi_tick.h"
 #include "rpi_vesc.h"
 #include "settings_wrapper.h"
+#include "touch_input.h"
 
 lv_ui guider_ui;
 
@@ -102,6 +103,7 @@ int main(int argc, char **argv)
     /* Initialize Super VESC Display UI */
     setup_ui(&guider_ui);
     custom_init(&guider_ui);
+    touch_input_set_edge_swipe_cb(lisp_panel_open_async);
     dashboard_theme_set_switch_cb(on_dashboard_theme_switched);
     dashboard_theme_reapply_chrome();
     aa_stub_init();

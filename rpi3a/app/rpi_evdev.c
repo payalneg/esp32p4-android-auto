@@ -299,9 +299,30 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
         return;
     }
 
+    /* Left-edge swipe detector (opens the LISP quick-action drawer, matching ESP32-P4) */
+    extern void rpi_touch_fire_edge_swipe(void);
+    static bool    edge_prev_pressed = false;
+    static bool    edge_candidate    = false;
+    static bool    edge_fired        = false;
+    static int32_t edge_start_x      = 0;
+
+    if (s_pressed && !edge_prev_pressed) {
+        edge_candidate = (out_x < 60);
+        edge_fired     = false;
+        edge_start_x   = out_x;
+    } else if (s_pressed && edge_candidate && !edge_fired &&
+               (out_x - edge_start_x) >= 80) {
+        edge_fired = true;
+        rpi_touch_fire_edge_swipe();
+    } else if (!s_pressed) {
+        edge_candidate = false;
+        edge_fired     = false;
+    }
+    edge_prev_pressed = s_pressed;
+
     data->point.x = (lv_coord_t)out_x;
     data->point.y = (lv_coord_t)out_y;
-    data->state   = s_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    data->state   = (s_pressed && !edge_fired) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 lv_indev_t *rpi_evdev_register_lvgl(void)

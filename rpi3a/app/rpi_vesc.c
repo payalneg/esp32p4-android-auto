@@ -7,9 +7,14 @@
 #include "settings_wrapper.h"
 #include "vesc_can/buffer.h"
 #include "vesc_can/can_scan.h"
+#include "vesc_can/comm_can.h"
 #include "vesc_can/crc.h"
+#include "vesc_can/vesc_io_data.h"
 #include "vesc_can/vesc_lisp_panel.h"
 #include "vesc_odo_persist.h"
+
+extern bool vct_busy(void);
+extern bool vesc_config_transport_process_response(const uint8_t *d, unsigned int l);
 #include "lvgl/lvgl.h"
 
 #include <errno.h>
@@ -30,6 +35,8 @@
 #include <unistd.h>
 
 #define COMM_GET_VALUES                 4
+#define COMM_GET_DECODED_PPM            31
+#define COMM_GET_DECODED_ADC            32
 #define COMM_CUSTOM_APP_DATA            36
 #define COMM_GET_VALUES_SETUP           47
 #define COMM_GET_VALUES_SELECTIVE       50
@@ -205,12 +212,18 @@ static void parse_comm_get_values_setup(const uint8_t *data, int len);
 void rpi_vesc_feed_packet(const uint8_t *payload, int len)
 {
     if (!payload || len <= 0) return;
+    if (vesc_config_transport_process_response(payload, (unsigned int)len)) {
+        return;
+    }
     if (payload[0] == COMM_GET_VALUES) {
         parse_comm_get_values(payload, len);
     } else if (payload[0] == COMM_GET_VALUES_SETUP ||
                payload[0] == COMM_GET_VALUES_SELECTIVE ||
                payload[0] == COMM_GET_VALUES_SETUP_SELECTIVE) {
         parse_comm_get_values_setup(payload, len);
+    } else if (payload[0] == COMM_GET_DECODED_ADC ||
+               payload[0] == COMM_GET_DECODED_PPM) {
+        vesc_io_data_process_response(payload, (unsigned int)len);
     } else if (payload[0] == COMM_CUSTOM_APP_DATA) {
         vesc_lisp_panel_process_response(payload, (unsigned int)len);
     }
@@ -366,18 +379,23 @@ static void *usb_thread(void *arg)
             MASK_WATT_HOURS | MASK_WATT_HOURS_CHARGED |
             MASK_TACHOMETER_ABS | MASK_FAULT_CODE |
             MASK_BATTERY_WH | MASK_ODOMETER | MASK_UPTIME_MS;
-        uint8_t req[5];
-        int32_t rind = 0;
-        req[rind++] = COMM_GET_VALUES_SETUP_SELECTIVE;
-        buffer_append_uint32(req, mask, &rind);
-        send_vesc_packet(fd, req, (uint16_t)rind);
+        if (!vct_busy()) {
+            uint8_t req[5];
+            int32_t rind = 0;
+            req[rind++] = COMM_GET_VALUES_SETUP_SELECTIVE;
+            buffer_append_uint32(req, mask, &rind);
+            send_vesc_packet(fd, req, (uint16_t)rind);
 
-        static uint32_t s_usb_vlp_ms = 0;
-        uint32_t now_usb = rpi_tick_ms();
-        if (now_usb - s_usb_vlp_ms >= 250U) {
-            s_usb_vlp_ms = now_usb;
-            vesc_lisp_panel_dash_loop();
-            vesc_lisp_panel_poll_loop();
+            static uint32_t s_usb_vlp_ms = 0;
+            uint32_t now_usb = rpi_tick_ms();
+            if (now_usb - s_usb_vlp_ms >= 200U) {
+                s_usb_vlp_ms = now_usb;
+                vesc_lisp_panel_dash_loop();
+                vesc_lisp_panel_poll_loop();
+                if (vesc_io_data_is_active()) {
+                    vesc_io_data_loop();
+                }
+            }
         }
 
         struct timeval tv = { .tv_sec = 0, .tv_usec = 50000 };
@@ -428,11 +446,38 @@ static void *usb_thread(void *arg)
     return NULL;
 }
 
+static pthread_mutex_t s_can_log_lock = PTHREAD_MUTEX_INITIALIZER;
+static can_frame_t     s_can_log[CAN_FRAME_LOG_SIZE];
+static size_t          s_can_log_head = 0;
+static size_t          s_can_log_count = 0;
+static uint32_t        s_can_rx_frames = 0;
+static uint32_t        s_can_tx_frames = 0;
+
+static void can_log_push(uint32_t eid, const uint8_t *data, uint8_t dlc, bool tx)
+{
+    pthread_mutex_lock(&s_can_log_lock);
+    can_frame_t *e = &s_can_log[s_can_log_head];
+    e->ms   = rpi_tick_ms();
+    e->id   = eid;
+    e->dlc  = dlc > 8 ? 8 : dlc;
+    e->tx   = tx;
+    e->extd = true;
+    e->rtr  = false;
+    if (data && e->dlc > 0) memcpy(e->data, data, e->dlc);
+    if (e->dlc < 8) memset(e->data + e->dlc, 0, 8 - e->dlc);
+    s_can_log_head = (s_can_log_head + 1) % CAN_FRAME_LOG_SIZE;
+    if (s_can_log_count < CAN_FRAME_LOG_SIZE) s_can_log_count++;
+    if (tx) s_can_tx_frames++;
+    else    s_can_rx_frames++;
+    pthread_mutex_unlock(&s_can_log_lock);
+}
+
 static void process_can_frame(const struct can_frame *cf)
 {
     if (!cf || !(cf->can_id & CAN_EFF_FLAG)) return;
 
     uint32_t eid = cf->can_id & CAN_EFF_MASK;
+    can_log_push(eid, cf->data, cf->can_dlc, false);
     uint8_t  node_id = (uint8_t)(eid & 0xFF);
     uint8_t  pkt_id  = (uint8_t)((eid >> 8) & 0xFF);
     uint8_t  my_id   = settings_wrapper_get_controller_id();
@@ -586,11 +631,13 @@ static void *can_thread(void *arg)
             fprintf(stderr, "rpi_vesc: bound SocketCAN %s\n", ifname);
         }
 
-        /* Actively poll COMM_GET_VALUES_SETUP_SELECTIVE over CAN every 250 ms when in CAN mode
-         * (matches ESP32-P4 vesc_rt_data_request() so battery_level, regen Ah, Wh, speed & odo arrive). */
+        /* Actively poll COMM_GET_VALUES_SETUP_SELECTIVE over CAN every 80 ms (~12.5 Hz)
+         * when in CAN mode (matches ESP32-P4 vesc_rt_data_request()). Pause while a
+         * VESC Config multi-frame transfer is in flight so replies never collide. */
         uint32_t now_ms = rpi_tick_ms();
-        if (!settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
-            (now_ms - last_poll_ms) >= 250U) {
+        static uint8_t s_aux_slot = 0;
+        if (!vct_busy() && !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
+            (now_ms - last_poll_ms) >= 80U) {
             last_poll_ms = now_ms;
             uint8_t target = settings_wrapper_get_target_vesc_id();
             uint8_t my_id  = settings_wrapper_get_controller_id();
@@ -613,16 +660,26 @@ static void *can_thread(void *arg)
                 send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_SHORT_BUFFER << 8) | target,
                                    req, (uint8_t)ind);
             }
-        } else if (!settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
-                   (now_ms - last_poll_ms) >= 120U &&
-                   (now_ms - last_vlp_ms) >= 250U) {
-            /* Interleave LISP dash/panel polls between RT polls so reassembly buffers never collide */
+        } else if (!vct_busy() && !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
+                   (now_ms - last_poll_ms) >= 35U &&
+                   (now_ms - last_vlp_ms) >= 80U) {
+            /* Interleave one auxiliary poll per slot between RT polls so CAN reassembly never collides */
             last_vlp_ms = now_ms;
-            vesc_lisp_panel_dash_loop();
-            vesc_lisp_panel_poll_loop();
+            uint8_t slot = s_aux_slot++ % 4;
+            if (slot == 0) {
+                vesc_lisp_panel_dash_loop();
+            } else if (slot == 1) {
+                vesc_lisp_panel_poll_loop();
+            } else if (slot == 2 && vesc_io_data_is_active()) {
+                uint8_t cmd = COMM_GET_DECODED_ADC;
+                rpi_vesc_send_payload(&cmd, 1, false);
+            } else if (slot == 3 && vesc_io_data_is_active()) {
+                uint8_t cmd = COMM_GET_DECODED_PPM;
+                rpi_vesc_send_payload(&cmd, 1, false);
+            }
         }
 
-        struct timeval tv = { .tv_sec = 0, .tv_usec = 100000 };
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 20000 };
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(sock, &rfds);
@@ -656,15 +713,16 @@ static void send_can_frame_raw(int sock, uint32_t eid, const uint8_t *data, uint
     cf.can_dlc = dlc;
     memcpy(cf.data, data, dlc);
     ssize_t wr = write(sock, &cf, sizeof(cf));
-    (void)wr;
+    if (wr == (ssize_t)sizeof(cf)) {
+        can_log_push(eid & CAN_EFF_MASK, data, dlc, true);
+    }
 }
 
-static void forward_vesc_payload_to_can_ex(const uint8_t *payload, size_t plen, uint8_t send_mode)
+static void forward_vesc_payload_to_can_ex(uint8_t target, const uint8_t *payload, size_t plen, uint8_t send_mode)
 {
     int sock = s_can_sock_shared;
     if (sock < 0 || plen == 0) return;
 
-    uint8_t target = settings_wrapper_get_target_vesc_id();
     if (target == 255) target = 0;
     uint8_t my_id = settings_wrapper_get_controller_id();
 
@@ -712,10 +770,10 @@ static void forward_vesc_payload_to_can_ex(const uint8_t *payload, size_t plen, 
 
 static void forward_vesc_payload_to_can(const uint8_t *payload, size_t plen)
 {
-    forward_vesc_payload_to_can_ex(payload, plen, 0);
+    forward_vesc_payload_to_can_ex(settings_wrapper_get_target_vesc_id(), payload, plen, 0);
 }
 
-void rpi_vesc_send_payload(const uint8_t *payload, size_t len, bool no_reply)
+void rpi_vesc_send_payload_to(uint8_t target_id, const uint8_t *payload, size_t len, bool no_reply)
 {
     if (!payload || len == 0) return;
     if (s_usb_fd_shared >= 0) {
@@ -723,8 +781,51 @@ void rpi_vesc_send_payload(const uint8_t *payload, size_t len, bool no_reply)
         return;
     }
     if (s_can_sock_shared >= 0) {
-        forward_vesc_payload_to_can_ex(payload, len, no_reply ? 3 : 0);
+        forward_vesc_payload_to_can_ex(target_id, payload, len, no_reply ? 3 : 0);
     }
+}
+
+void rpi_vesc_send_payload(const uint8_t *payload, size_t len, bool no_reply)
+{
+    rpi_vesc_send_payload_to(settings_wrapper_get_target_vesc_id(), payload, len, no_reply);
+}
+
+/* ---------------- Real CAN stats & frame log (replaces simulator stubs) ---------------- */
+
+bool comm_can_is_running(void)
+{
+    return access("/sys/class/net/can0", F_OK) == 0;
+}
+
+bool comm_can_get_stats(can_bus_stats_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    out->running       = comm_can_is_running();
+    out->state         = out->running ? 1 : 0;
+    out->controller_id = settings_wrapper_get_controller_id();
+    static const uint16_t k_kbps[] = { 125, 250, 500, 1000 };
+    uint8_t idx = settings_wrapper_get_can_speed_index();
+    out->speed_kbps    = (idx < 4) ? k_kbps[idx] : 500;
+    pthread_mutex_lock(&s_can_log_lock);
+    out->rx_frames     = s_can_rx_frames;
+    out->tx_frames     = s_can_tx_frames;
+    pthread_mutex_unlock(&s_can_log_lock);
+    return out->running;
+}
+
+size_t comm_can_log_read(can_frame_t *out, size_t max)
+{
+    if (!out || max == 0) return 0;
+    pthread_mutex_lock(&s_can_log_lock);
+    size_t n = s_can_log_count;
+    if (n > max) n = max;
+    size_t start = (s_can_log_head + CAN_FRAME_LOG_SIZE - n) % CAN_FRAME_LOG_SIZE;
+    for (size_t i = 0; i < n; i++) {
+        out[i] = s_can_log[(start + i) % CAN_FRAME_LOG_SIZE];
+    }
+    pthread_mutex_unlock(&s_can_log_lock);
+    return n;
 }
 
 void rpi_vesc_nus_rx(const uint8_t *data, size_t len)
