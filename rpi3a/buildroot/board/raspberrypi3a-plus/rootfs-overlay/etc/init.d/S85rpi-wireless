@@ -53,6 +53,15 @@ case "$1" in
         if [ -d /sys/class/net/wlan0 ]; then
             sed -i "s/^ssid=.*/ssid=${SSID}/" /etc/hostapd-aa.conf 2>/dev/null || true
             sed -i "s/^SSID=.*/SSID=${SSID}/" /etc/vesc-display/aa-wifi.conf 2>/dev/null || true
+            # Use 5 GHz (ch 36) for Android Auto SoftAP on dual-band boards (Pi 3B+, 3A+, 4, 5)
+            # so AA Wi-Fi never collides with 2.4 GHz Bluetooth/BLE; fall back to 2.4 GHz on Pi 3B.
+            if grep -qE "3 Model [AB] Plus|4 Model B|Raspberry Pi 5" /proc/device-tree/model 2>/dev/null; then
+                sed -i "s/^hw_mode=.*/hw_mode=a/" /etc/hostapd-aa.conf 2>/dev/null || true
+                sed -i "s/^channel=.*/channel=36/" /etc/hostapd-aa.conf 2>/dev/null || true
+            else
+                sed -i "s/^hw_mode=.*/hw_mode=g/" /etc/hostapd-aa.conf 2>/dev/null || true
+                sed -i "s/^channel=.*/channel=6/" /etc/hostapd-aa.conf 2>/dev/null || true
+            fi
             ip link set wlan0 up 2>/dev/null || true
             ip addr flush dev wlan0 2>/dev/null || true
 
