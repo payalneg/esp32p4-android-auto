@@ -785,6 +785,10 @@ void rpi_vesc_send_payload_to(uint8_t target_id, const uint8_t *payload, size_t 
         send_vesc_packet(s_usb_fd_shared, payload, (uint16_t)len);
         return;
     }
+    if (settings_wrapper_get_vesc_link_ble()) {
+        extern bool rpi_ble_vesc_send_payload(uint8_t target_id, const uint8_t *payload, size_t len);
+        if (rpi_ble_vesc_send_payload(target_id, payload, len)) return;
+    }
     if (s_can_sock_shared >= 0) {
         forward_vesc_payload_to_can_ex(target_id, payload, len, no_reply ? 3 : 0);
     }

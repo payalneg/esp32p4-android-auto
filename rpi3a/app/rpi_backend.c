@@ -494,7 +494,7 @@ void     vesc_rt_data_start(void) { }
 void     vesc_rt_data_stop(void) { }
 void     vesc_rt_data_request(void) { }
 float    vesc_rt_data_get_speed_kmh(void) { float spd = 0.0f; rpi_vesc_get_hud(&spd, NULL, NULL, NULL); return spd; }
-float    vesc_rt_data_get_trip_km(void) { rpi_vesc_fill_setup_values(&s_rt); return s_rt.tachometer_abs / 1000.0f; }
+float    vesc_rt_data_get_trip_km(void) { extern float rpi_trip_get_km(void); return rpi_trip_get_km(); }
 float    vesc_rt_data_get_odometer_km(void) { return odo_persist_get_km(); }
 float    vesc_rt_data_get_efficiency_whkm(void)
 {
@@ -755,6 +755,7 @@ const vesc_io_data_t *vesc_io_data_get_latest(void)
 /* ----------------------------------------------------- LISP panel + dash (COMM_CUSTOM_APP_DATA) */
 
 static pthread_mutex_t s_vlp_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t         s_vlp_target = 0;
 static vlp_model_t     s_vlp_model;
 static bool            s_vlp_have_ui = false;
 static vlp_dash_t      s_vlp_dash;
@@ -766,6 +767,11 @@ typedef struct { uint8_t id; float value; } rpi_vlp_action_t;
 #define RPI_VLP_Q_CAP 8
 static rpi_vlp_action_t s_vlp_q[RPI_VLP_Q_CAP];
 static int              s_vlp_q_head = 0, s_vlp_q_tail = 0;
+
+static inline uint8_t vlp_target_id(void)
+{
+    return s_vlp_target ? s_vlp_target : settings_wrapper_get_target_vesc_id();
+}
 
 static void vlp_send_req(uint8_t msg, uint8_t ctrl_id, float value, bool has_action)
 {
@@ -780,7 +786,7 @@ static void vlp_send_req(uint8_t msg, uint8_t ctrl_id, float value, bool has_act
         buf[ind++] = ctrl_id;
         buffer_append_float32(buf, value, VLP_SCALE, &ind);
     }
-    rpi_vesc_send_payload(buf, (size_t)ind, false);
+    rpi_vesc_send_payload_to(vlp_target_id(), buf, (size_t)ind, false);
 }
 
 static void vlp_parse_ui_desc(const uint8_t *data, unsigned int len, int32_t ind)
@@ -927,7 +933,7 @@ void vesc_lisp_panel_init(uint8_t id)
     pthread_mutex_unlock(&s_vlp_lock);
 }
 
-void vesc_lisp_panel_set_target(uint8_t id) { (void)id; }
+void vesc_lisp_panel_set_target(uint8_t id) { s_vlp_target = id; }
 void vesc_lisp_panel_set_enabled(bool en) { s_vlp_enabled = en; }
 void vesc_lisp_panel_polls_pause(bool p) { s_vlp_paused = p; }
 void vesc_lisp_panel_request_ui(void) { vlp_send_req(VLP_MSG_REQ_UI, 0, 0.0f, false); }
@@ -976,7 +982,7 @@ void vesc_lisp_panel_set_pas(float a)
     buf[ind++] = VLP_MSG_PAS_SET;
     buf[ind++] = settings_wrapper_get_controller_id();
     buffer_append_float32(buf, a, VLP_SCALE, &ind);
-    rpi_vesc_send_payload(buf, (size_t)ind, true);
+    rpi_vesc_send_payload_to(vlp_target_id(), buf, (size_t)ind, true);
 }
 
 bool vesc_lisp_panel_get_dash(vlp_dash_t *out)

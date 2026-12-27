@@ -53,8 +53,19 @@
 #define JK_TYPE_CELL     0x02
 #define JK_TYPE_DEVINFO  0x03
 
-#define COMM_GET_VALUES  4
-#define COMM_FORWARD_CAN 34
+#define COMM_GET_VALUES                 4
+#define COMM_FORWARD_CAN                34
+#define COMM_GET_VALUES_SETUP_SELECTIVE 51
+
+/* Outgoing VESC BLE framed packet queue (for Config / LISP / IO / PAS over BLE) */
+#define BLE_VESC_TX_Q_CAP 8
+#define BLE_VESC_TX_MAX   560
+typedef struct {
+    uint8_t  data[BLE_VESC_TX_MAX];
+    uint16_t len;
+} ble_vesc_tx_item_t;
+static ble_vesc_tx_item_t s_ble_tx_q[BLE_VESC_TX_Q_CAP];
+static int                s_ble_tx_head = 0, s_ble_tx_tail = 0;
 
 static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t       s_tid;
@@ -964,18 +975,82 @@ static void jk_send_cmd(DBusConnection *conn, const char *chr_path, uint8_t cmd)
     dbus_write_chr(conn, chr_path, pkt, sizeof pkt, false);
 }
 
+static void vesc_ble_write_framed(DBusConnection *conn, const char *chr_path,
+                                  const uint8_t *frame, size_t len)
+{
+    /* Chunk to <=180 bytes per WriteValue so BLE MTU never rejects large MCCONF/LISP packets */
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 180) chunk = 180;
+        if (!dbus_write_chr(conn, chr_path, frame + off, chunk, false)) break;
+        off += chunk;
+    }
+}
+
+bool rpi_ble_vesc_send_payload(uint8_t target_id, const uint8_t *payload, size_t len)
+{
+    if (!payload || len == 0 || len + 10 > BLE_VESC_TX_MAX) return false;
+    uint8_t route = settings_wrapper_get_vesc_ble_route();
+    uint8_t raw[BLE_VESC_TX_MAX];
+    size_t rlen = 0;
+    if (route == 2 /* Forward CAN */) {
+        raw[rlen++] = COMM_FORWARD_CAN;
+        raw[rlen++] = target_id;
+    }
+    memcpy(raw + rlen, payload, len);
+    rlen += len;
+
+    pthread_mutex_lock(&s_lock);
+    if (!s_vesc.connected || !s_vesc.subscribed) {
+        pthread_mutex_unlock(&s_lock);
+        return false;
+    }
+    int next = (s_ble_tx_head + 1) % BLE_VESC_TX_Q_CAP;
+    if (next == s_ble_tx_tail) {
+        pthread_mutex_unlock(&s_lock);
+        return false;
+    }
+    ble_vesc_tx_item_t *it = &s_ble_tx_q[s_ble_tx_head];
+    size_t pos = 0;
+    if (rlen <= 255) {
+        it->data[pos++] = 2;
+        it->data[pos++] = (uint8_t)rlen;
+    } else {
+        it->data[pos++] = 3;
+        it->data[pos++] = (uint8_t)(rlen >> 8);
+        it->data[pos++] = (uint8_t)(rlen & 0xFF);
+    }
+    memcpy(it->data + pos, raw, rlen);
+    pos += rlen;
+    uint16_t c = crc16(raw, (unsigned)rlen);
+    it->data[pos++] = (uint8_t)(c >> 8);
+    it->data[pos++] = (uint8_t)(c & 0xFF);
+    it->data[pos++] = 3;
+    it->len = (uint16_t)pos;
+    s_ble_tx_head = next;
+    pthread_mutex_unlock(&s_lock);
+    return true;
+}
+
 static void vesc_ble_poll_values(DBusConnection *conn, const char *chr_path)
 {
-    uint8_t payload[4];
+    /* Poll COMM_GET_VALUES_SETUP_SELECTIVE (same mask as CAN/USB) for full telemetry + odometer */
+    uint8_t payload[8];
     uint16_t plen = 0;
     uint8_t route = settings_wrapper_get_vesc_ble_route();
     if (route == 2 /* Forward CAN */) {
         payload[plen++] = COMM_FORWARD_CAN;
         payload[plen++] = settings_wrapper_get_target_vesc_id();
     }
-    payload[plen++] = COMM_GET_VALUES;
+    payload[plen++] = COMM_GET_VALUES_SETUP_SELECTIVE;
+    uint32_t mask = 0x001D7FFFu; /* temp/curr/duty/rpm/speed/vin/batt/ah/wh/tach_abs/fault/batt_wh/odo/uptime */
+    payload[plen++] = (uint8_t)(mask >> 24);
+    payload[plen++] = (uint8_t)(mask >> 16);
+    payload[plen++] = (uint8_t)(mask >> 8);
+    payload[plen++] = (uint8_t)(mask & 0xFF);
 
-    uint8_t frame[16];
+    uint8_t frame[24];
     size_t pos = 0;
     frame[pos++] = 2;
     frame[pos++] = (uint8_t)plen;
@@ -1075,6 +1150,22 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
     }
 
     if (sub && rx[0]) {
+        if (!is_bms) {
+            /* Drain queued VESC BLE packets (Config / LISP / IO / PAS) first */
+            for (;;) {
+                ble_vesc_tx_item_t item;
+                bool has = false;
+                pthread_mutex_lock(&s_lock);
+                if (s_ble_tx_tail != s_ble_tx_head) {
+                    item = s_ble_tx_q[s_ble_tx_tail];
+                    s_ble_tx_tail = (s_ble_tx_tail + 1) % BLE_VESC_TX_Q_CAP;
+                    has = true;
+                }
+                pthread_mutex_unlock(&s_lock);
+                if (!has) break;
+                vesc_ble_write_framed(conn, rx, item.data, item.len);
+            }
+        }
         uint32_t period = is_bms ? 1000U : 150U;
         if (now - last_poll >= period) {
             pthread_mutex_lock(&s_lock);
@@ -1087,7 +1178,11 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
                 if (need_info) jk_send_cmd(conn, rx, 0x97);
                 jk_send_cmd(conn, rx, 0x96);
             } else {
-                vesc_ble_poll_values(conn, rx);
+                extern bool vct_busy(void);
+                extern bool vesc_lisp_code_busy(void);
+                if (!vct_busy() && !vesc_lisp_code_busy()) {
+                    vesc_ble_poll_values(conn, rx);
+                }
             }
         }
     }
