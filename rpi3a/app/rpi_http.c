@@ -13,6 +13,8 @@
 #define _DEFAULT_SOURCE
 #include "rpi_http.h"
 #include "rpi_ota.h"
+#include "nav_tile_store.h"
+#include "nav_tiles.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -259,6 +261,58 @@ static void handle_files_get(int fd, const char *query)
     close(f);
 }
 
+static bool query_param_u32(const char *query, const char *key, uint32_t *out)
+{
+    if (!query || !key || !out) return false;
+    size_t klen = strlen(key);
+    const char *p = query;
+    while (*p) {
+        if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            char *end = NULL;
+            unsigned long v = strtoul(p + klen + 1, &end, 10);
+            if (end && end != p + klen + 1) {
+                *out = (uint32_t)v;
+                return true;
+            }
+            return false;
+        }
+        p = strchr(p, '&');
+        if (!p) break;
+        p++;
+    }
+    return false;
+}
+
+static void handle_navtiles_stats(int fd)
+{
+    nav_tile_store_stats_t ss;
+    nav_tiles_stats_t ts;
+    nav_tile_store_get_stats(&ss);
+    nav_tiles_get_stats(&ts);
+    char body[320];
+    int n = snprintf(body, sizeof body,
+        "{\"ready\":%s,\"vector\":%s,\"saved\":%u,\"loaded\":%u,\"missing\":%u,"
+        "\"ram_stored\":%u,\"ram_capacity\":%u,\"from_sd\":%u}\n",
+        ss.ready ? "true" : "false",
+        ss.vector ? "true" : "false",
+        (unsigned)ss.saved, (unsigned)ss.loaded, (unsigned)ss.missing,
+        (unsigned)ts.stored, (unsigned)ts.capacity, (unsigned)ts.from_sd);
+    send_resp(fd, 200, "OK", "application/json", body, (size_t)n);
+}
+
+static void handle_navtiles_has(int fd, const char *query)
+{
+    uint32_t z = 0, x = 0, y = 0;
+    if (!query_param_u32(query, "z", &z) || !query_param_u32(query, "x", &x) ||
+        !query_param_u32(query, "y", &y) || z > 22) {
+        send_resp(fd, 400, "Bad Request", "application/json", "{\"error\":\"bad z/x/y\"}\n", 22);
+        return;
+    }
+    bool has = nav_tiles_have((uint8_t)z, x, y) || nav_tile_store_has((uint8_t)z, x, y);
+    const char *body = has ? "{\"has\":true}\n" : "{\"has\":false}\n";
+    send_resp(fd, 200, "OK", "application/json", body, strlen(body));
+}
+
 static void handle_client(int cfd)
 {
     struct timeval tv = { .tv_sec = 15, .tv_usec = 0 };
@@ -300,6 +354,10 @@ static void handle_client(int cfd)
             handle_files_list(cfd, query);
         } else if (strcmp(uri, "/files/get") == 0) {
             handle_files_get(cfd, query);
+        } else if (strcmp(uri, "/navtiles/stats") == 0) {
+            handle_navtiles_stats(cfd);
+        } else if (strcmp(uri, "/navtiles/has") == 0) {
+            handle_navtiles_has(cfd, query);
         } else {
             send_resp(cfd, 404, "Not Found", "text/plain", "Not Found\n", 10);
         }
@@ -313,6 +371,50 @@ static void handle_client(int cfd)
             send_resp(cfd, 200, "OK", "text/plain", "Rolling back and restarting...\n", 31);
         } else {
             send_resp(cfd, 400, "Bad Request", "text/plain", emsg, strlen(emsg));
+        }
+        return;
+    }
+
+    if (strcmp(method, "POST") == 0 && strcmp(uri, "/navtiles/put") == 0) {
+        uint32_t z = 0, x = 0, y = 0;
+        if (!query_param_u32(query, "z", &z) || !query_param_u32(query, "x", &x) ||
+            !query_param_u32(query, "y", &y) || z > 22) {
+            send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"bad z/x/y\"}\n", 22);
+            return;
+        }
+        size_t content_len = 0;
+        char *line = strstr(hdr, "\r\n");
+        while (line && line < body_start - 2) {
+            line += 2;
+            if (strncasecmp(line, "Content-Length:", 15) == 0) {
+                content_len = (size_t)strtoull(line + 15, NULL, 10);
+            }
+            line = strstr(line, "\r\n");
+        }
+        if (content_len == 0 || content_len > NAV_TILE_STORE_MAX_BYTES) {
+            send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"bad length\"}\n", 23);
+            return;
+        }
+        uint8_t *buf = (uint8_t *)malloc(content_len);
+        if (!buf) {
+            send_resp(cfd, 500, "Internal Server Error", "application/json", "{\"error\":\"oom\"}\n", 16);
+            return;
+        }
+        size_t have = hlen - (size_t)(body_start - hdr);
+        if (have > content_len) have = content_len;
+        if (have > 0) memcpy(buf, body_start, have);
+        while (have < content_len) {
+            ssize_t r = recv(cfd, buf + have, content_len - have, 0);
+            if (r <= 0) break;
+            have += (size_t)r;
+        }
+        bool ok = (have == content_len) &&
+                  nav_tile_store_save((uint8_t)z, x, y, NAV_TILE_FMT_VECTOR, buf, content_len);
+        free(buf);
+        if (ok) {
+            send_resp(cfd, 200, "OK", "application/json", "{\"ok\":true}\n", 12);
+        } else {
+            send_resp(cfd, 500, "Internal Server Error", "application/json", "{\"ok\":false}\n", 13);
         }
         return;
     }

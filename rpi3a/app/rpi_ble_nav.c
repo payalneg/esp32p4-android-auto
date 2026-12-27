@@ -36,6 +36,7 @@ extern void rpi_ble_gatt_notify_nav_ctrl(const uint8_t *data, size_t len);
 #define OP_FOUND_BEGIN 0x0B
 #define OP_FOUND_END   0x0C
 #define OP_PHONE_BATT  0x12
+#define OP_TILE_CHECK  0x13
 
 #define ST_STATE       0x10
 #define ST_TILE_ACK    0x12
@@ -46,6 +47,7 @@ extern void rpi_ble_gatt_notify_nav_ctrl(const uint8_t *data, size_t len);
 #define ST_EMPTY       0x17
 #define ST_LOOK        0x18
 #define ST_SOURCE      0x19
+#define ST_TILE_HAVE   0x1C
 
 #define STAGE_MAX_BYTES (128 * 1024)
 
@@ -276,9 +278,7 @@ void ble_nav_ctrl_write(const uint8_t *data, uint16_t len)
                 s_stats.tiles_ok++;
                 s_stats.tile_last_bytes = s_stage_got;
                 s_stats.tile_last_ms = ms;
-                /* Persist tile onto Pi SD card (/vescfs/navtiles) */
-                nav_tile_store_save(s_tile_z, s_tile_x, s_tile_y, s_tile_fmt,
-                                    s_stage_buf, s_stage_got);
+                /* nav_tiles_put() already persisted the tile into /vescfs/navtiles */
                 send_status6(ST_TILE_ACK, NAV_ACK_OK, seq, ms);
                 s_dirty_render = true;
                 pthread_cond_signal(&s_cv);
@@ -386,6 +386,41 @@ void ble_nav_ctrl_write(const uint8_t *data, uint16_t len)
             nav_screen_set_phone_battery((int)data[1], (data[2] & 0x01) != 0);
         }
         break;
+    case OP_TILE_CHECK:
+        /* Batch disk/RAM cache probe: [0x13, z(u8), x0(u32 LE), y0(u32 LE), w(u8), h(u8)]
+         * Replies with ST_TILE_HAVE (20 bytes) containing a 64-bit presence mask so
+         * Cycleway skips re-sending tiles already cached on /vescfs/navtiles. */
+        if (len >= 12) {
+            uint8_t  z  = data[1];
+            uint32_t x0 = rd_u32(data + 2);
+            uint32_t y0 = rd_u32(data + 6);
+            uint8_t  w  = data[10];
+            uint8_t  h  = data[11];
+            if (w > 0 && h > 0 && (uint32_t)w * (uint32_t)h <= 64U && z <= 22) {
+                uint32_t n = 1U << z;
+                uint64_t mask = 0;
+                for (uint8_t dy = 0; dy < h; dy++) {
+                    uint32_t ty = y0 + dy;
+                    if (ty >= n) continue;
+                    for (uint8_t dx = 0; dx < w; dx++) {
+                        uint32_t tx = (x0 + dx) & (n - 1U);
+                        if (nav_tiles_have(z, tx, ty) || nav_tile_store_has(z, tx, ty)) {
+                            mask |= (1ULL << ((uint32_t)dy * w + dx));
+                        }
+                    }
+                }
+                uint8_t rsp[20];
+                rsp[0]  = ST_TILE_HAVE;
+                rsp[1]  = z;
+                wr_u32(rsp + 2, x0);
+                wr_u32(rsp + 6, y0);
+                rsp[10] = w;
+                rsp[11] = h;
+                for (int bi = 0; bi < 8; bi++) rsp[12 + bi] = (uint8_t)(mask >> (bi * 8));
+                rpi_ble_gatt_notify_nav_ctrl(rsp, sizeof(rsp));
+            }
+        }
+        break;
     default:
         break;
     }
@@ -455,14 +490,32 @@ static void *nav_render_worker(void *arg)
         nav_map_dead_reckon(dt);
         if (!need && !nav_map_pose_changed()) continue;
 
-        /* Preload any missing visible tiles from Pi SD card (/vescfs/navtiles) */
+        /* Preload any missing visible tiles (detail zoom + coarse z-2 fallback) from /vescfs/navtiles */
         uint8_t vz = 0;
         int64_t x0 = 0, x1 = 0, y0 = 0, y1 = 0;
         if (nav_map_view_tiles(&vz, &x0, &x1, &y0, &y1)) {
+            int64_t n = (int64_t)1 << vz;
             for (int64_t ty = y0; ty <= y1; ty++) {
+                if (ty < 0 || ty >= n) continue;
                 for (int64_t tx = x0; tx <= x1; tx++) {
-                    if (tx >= 0 && ty >= 0 && !nav_tiles_have(vz, (uint32_t)tx, (uint32_t)ty)) {
-                        nav_tiles_load_cached(vz, (uint32_t)tx, (uint32_t)ty);
+                    uint32_t wx = (uint32_t)(((tx % n) + n) % n);
+                    if (!nav_tiles_have(vz, wx, (uint32_t)ty)) {
+                        nav_tiles_load_cached(vz, wx, (uint32_t)ty);
+                    }
+                }
+            }
+            if (vz >= 13) {
+                uint8_t cz = (uint8_t)(vz - 2);
+                int64_t cn = (int64_t)1 << cz;
+                int64_t cx0 = x0 >> 2, cx1 = x1 >> 2;
+                int64_t cy0 = y0 >> 2, cy1 = y1 >> 2;
+                for (int64_t ty = cy0; ty <= cy1; ty++) {
+                    if (ty < 0 || ty >= cn) continue;
+                    for (int64_t tx = cx0; tx <= cx1; tx++) {
+                        uint32_t wx = (uint32_t)(((tx % cn) + cn) % cn);
+                        if (!nav_tiles_have(cz, wx, (uint32_t)ty)) {
+                            nav_tiles_load_cached(cz, wx, (uint32_t)ty);
+                        }
                     }
                 }
             }

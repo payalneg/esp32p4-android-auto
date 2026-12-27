@@ -44,12 +44,20 @@ extern "C" {
  * re-sent the same ground over and over — every eviction is reported, and a
  * tile still wanted comes straight back. Watch `evicted` in `navstat`: it
  * should creep up as ground goes behind, not run away. */
+#ifdef RPI3A_PORT
+#define NAV_TILE_SLOTS 512
+#else
 #define NAV_TILE_SLOTS 96
+#endif
 
 /* How many of those slots the blurred fallback layers may hold. A third: the
  * detail still has room for a panel and its surroundings, and the coarse
  * layers survive long enough to be there when a hole opens. */
+#ifdef RPI3A_PORT
+#define NAV_TILE_FALLBACK_RESERVE 128
+#else
 #define NAV_TILE_FALLBACK_RESERVE 32
+#endif
 
 /* PSRAM the cache will not take, however many slots are still empty.
  *

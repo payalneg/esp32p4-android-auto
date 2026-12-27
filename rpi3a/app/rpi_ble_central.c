@@ -26,6 +26,7 @@
 #include <ctype.h>
 #ifndef RPI_UNIT_TEST
 #include <dbus/dbus.h>
+#include "rpi_ble_ready.h"
 #endif
 #include <math.h>
 #include <pthread.h>
@@ -36,6 +37,7 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <time.h>
 
 #define ADAPTER_PATH     "/org/bluez/hci0"
 #define CENTRAL_CONF     "/vescfs/ble_central.conf"
@@ -650,7 +652,7 @@ static void set_le_discovery_filter(DBusConnection *conn)
 
 /* Parse an org.bluez.Device1 property dict and dispatch to active scan callbacks */
 static void inspect_device_props(const char *obj_path, DBusMessageIter *props_dict,
-                                 bool *out_connected, bool *out_resolved)
+                                 bool *out_connected, bool *out_resolved, bool *has_rssi)
 {
     char mac[32] = "";
     char name[64] = "";
@@ -683,6 +685,7 @@ static void inspect_device_props(const char *obj_path, DBusMessageIter *props_di
             if (s && strcmp(s, "random") == 0) addr_type = 1;
         } else if (strcmp(key, "RSSI") == 0 && vt == DBUS_TYPE_INT16) {
             dbus_message_iter_get_basic(&val, &rssi);
+            *has_rssi = true;
         } else if (strcmp(key, "Connected") == 0 && vt == DBUS_TYPE_BOOLEAN) {
             dbus_bool_t b = FALSE;
             dbus_message_iter_get_basic(&val, &b);
@@ -747,22 +750,22 @@ static void inspect_device_props(const char *obj_path, DBusMessageIter *props_di
  *  - dispatch matching devices during scan
  *  - find GATT characteristics for bound BMS / VESC devices
  */
-static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
-                                 bool *bms_seen, bool *bms_conn, bool *bms_res,
+static bool scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
+                                 bool *bms_seen, bool *bms_conn, bool *bms_res, bool *bms_rssi,
                                  bool *vesc_seen, bool *vesc_conn, bool *vesc_res,
                                  bool *pas_seen, bool *pas_conn, bool *pas_res,
                                  bool *spd_seen, bool *spd_conn, bool *spd_res)
 {
     DBusMessage *msg = dbus_message_new_method_call(
         "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
-    if (!msg) return;
+    if (!msg) return false;
     DBusError err;
     dbus_error_init(&err);
     DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, 2500, &err);
     dbus_message_unref(msg);
     if (!rep) {
         if (dbus_error_is_set(&err)) dbus_error_free(&err);
-        return;
+        return false;
     }
 
     char bms_dev[96] = "", vesc_dev[96] = "", pas_dev[96] = "", spd_dev[96] = "";
@@ -794,15 +797,16 @@ static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
                 dbus_message_iter_recurse(&ient, &props);
 
                 if (strcmp(iname, "org.bluez.Device1") == 0 && opath) {
-                    bool c = false, r = false;
+                    bool c = false, r = false, has_rssi = false;
                     if (dispatch_scan || (bms_dev[0] && strcmp(opath, bms_dev) == 0) ||
                         (vesc_dev[0] && strcmp(opath, vesc_dev) == 0) ||
                         (pas_dev[0] && strcmp(opath, pas_dev) == 0) ||
                         (spd_dev[0] && strcmp(opath, spd_dev) == 0)) {
-                        inspect_device_props(opath, &props, &c, &r);
+                        inspect_device_props(opath, &props, &c, &r, &has_rssi);
                     }
                     if (bms_dev[0] && strcmp(opath, bms_dev) == 0) {
                         if (bms_seen) *bms_seen = true;
+                        *bms_rssi = has_rssi;
                         if (bms_conn) *bms_conn = c;
                         if (bms_res)  *bms_res = r;
                     }
@@ -891,6 +895,7 @@ static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
         }
     }
     dbus_message_unref(rep);
+    return true;
 }
 
 static void handle_signal(DBusMessage *msg)
@@ -1080,6 +1085,78 @@ static void vesc_ble_poll_values(DBusConnection *conn, const char *chr_path)
     }
 }
 
+/* Only the central worker owns this slot. Dispatch signals through a filter
+ * so libdbus can route method replies to their pending calls. */
+static struct {
+    DBusPendingCall *call;
+    ble_peer_t *peer;
+    const char *tag;
+    char path[96];
+    uint32_t started, replies;
+    bool cancelling;
+} pending;
+
+static DBusHandlerResult central_filter(DBusConnection *conn, DBusMessage *msg, void *data)
+{
+    (void)conn;
+    (void)data;
+    if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_SIGNAL) handle_signal(msg);
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+
+static bool queue_device_call(DBusConnection *conn, const char *method, int timeout)
+{
+    DBusMessage *msg = dbus_message_new_method_call("org.bluez", pending.path,
+                                                    "org.bluez.Device1", method);
+    if (!msg) return false;
+    bool ok = dbus_connection_send_with_reply(conn, msg, &pending.call, timeout);
+    dbus_message_unref(msg);
+    return ok && pending.call;
+}
+
+static bool begin_connect(DBusConnection *conn, ble_peer_t *peer, const char *tag, const char *path)
+{
+    if (pending.call) return false;
+    pending.peer = peer;
+    pending.tag = tag;
+    pending.started = rpi_tick_ms();
+    pending.cancelling = false;
+    snprintf(pending.path, sizeof pending.path, "%s", path);
+    pthread_mutex_lock(&s_lock);
+    pending.replies = s_bms.replies;
+    pthread_mutex_unlock(&s_lock);
+    return queue_device_call(conn, "Connect", peer == &s_bms ? 9000 : 6000);
+}
+
+/* Check against a fresh snapshot before cancelling a timed-out request.
+ * Never disconnect a link which already came up during service discovery. */
+static void finish_connect(DBusConnection *conn, bool connected)
+{
+    if (!pending.call || !dbus_pending_call_get_completed(pending.call)) return;
+    DBusMessage *reply = dbus_pending_call_steal_reply(pending.call);
+    dbus_pending_call_unref(pending.call);
+    pending.call = NULL;
+    const char *error = reply ? dbus_message_get_error_name(reply) : DBUS_ERROR_NO_REPLY;
+    bool timeout = error && !strcmp(error, DBUS_ERROR_NO_REPLY);
+    pthread_mutex_lock(&s_lock);
+    ble_peer_t *p = pending.peer;
+    bool current = p->bound && !strcmp(p->dev_path, pending.path);
+    if (current && !pending.cancelling) {
+        if (connected || !error) p->fail_streak = 0;
+        else if (timeout) p->fail_streak = 2;
+    }
+    unsigned frames = s_bms.replies - pending.replies;
+    pthread_mutex_unlock(&s_lock);
+    fprintf(stderr, "rpi_ble_central: %s %s %s after %ums, BMS frames=%u\n",
+            pending.tag, pending.cancelling ? "Disconnect" : "Connect",
+            error ? error : "OK", (unsigned)(rpi_tick_ms() - pending.started), frames);
+    if (reply) dbus_message_unref(reply);
+    if (current && timeout && !connected && !pending.cancelling) {
+        pending.cancelling = true;
+        queue_device_call(conn, "Disconnect", 1500);
+    }
+}
+
 static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
                          bool is_seen, bool is_connected, bool is_resolved, uint32_t now,
                          bool is_bms, bool allow_connect)
@@ -1138,38 +1215,7 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
             pthread_mutex_unlock(&s_lock);
             fprintf(stderr, "rpi_ble_central: connecting %s (%s) [next retry %us]...\n",
                     tag, dev, (unsigned)(backoff / 1000U));
-            char cerr[160];
-            if (dbus_call_simple_err(conn, dev, "org.bluez.Device1", "Connect", 5000, cerr, sizeof cerr)) {
-                pthread_mutex_lock(&s_lock);
-                p->fail_streak = 0;
-                pthread_mutex_unlock(&s_lock);
-            } else if (cerr[0]) {
-                fprintf(stderr, "rpi_ble_central: %s Connect failed: %s\n", tag, cerr);
-                if (ci_contains(cerr, "InProgress") || ci_contains(cerr, "NoReply")) {
-                    /* Connection is still in progress in BlueZ — don't escalate to 20-30s backoff */
-                    pthread_mutex_lock(&s_lock);
-                    if (p->fail_streak > 0) p->fail_streak--;
-                    pthread_mutex_unlock(&s_lock);
-                } else if (ci_contains(cerr, "Input/output") || ci_contains(cerr, "abort") ||
-                           ci_contains(cerr, "Page Timeout") || ci_contains(cerr, "br-connection")) {
-                    /* BlueZ cached entry is stale (wrong address type or missed adv): remove it
-                     * immediately so a short 2.5s auto-scan rediscovers the fresh advertisement. */
-                    DBusMessage *rm = dbus_message_new_method_call("org.bluez", ADAPTER_PATH,
-                                                                   "org.bluez.Adapter1", "RemoveDevice");
-                    if (rm) {
-                        const char *dp = dev;
-                        dbus_message_append_args(rm, DBUS_TYPE_OBJECT_PATH, &dp, DBUS_TYPE_INVALID);
-                        DBusMessage *rrep = dbus_connection_send_with_reply_and_block(conn, rm, 1500, NULL);
-                        if (rrep) dbus_message_unref(rrep);
-                        dbus_message_unref(rm);
-                        fprintf(stderr, "rpi_ble_central: cleared stale BlueZ cache for %s\n", tag);
-                    }
-                    pthread_mutex_lock(&s_lock);
-                    p->fail_streak = 2;
-                    pthread_mutex_unlock(&s_lock);
-                }
-            }
-            return true; /* performed a Connect attempt: do not overlap a second LE Connect on BCM43455 */
+            return begin_connect(conn, p, tag, dev);
         }
         return false;
     } else {
@@ -1249,6 +1295,11 @@ static void *central_thread(void *arg)
         return NULL;
     }
 
+    if (!dbus_connection_add_filter(conn, central_filter, NULL, NULL)) {
+        dbus_connection_close(conn);
+        dbus_connection_unref(conn);
+        return NULL;
+    }
     dbus_bus_add_match(conn,
         "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'",
         &err);
@@ -1260,15 +1311,20 @@ static void *central_thread(void *arg)
     uint32_t last_obj_poll_ms = 0;
     uint32_t auto_scan_until_ms = 0;
     uint32_t last_auto_scan_ms = 0;
+    uint32_t scan_frames = 0;
     uint8_t  auto_scan_misses  = 0;
+    const uint32_t wait_start = rpi_tick_ms();
+    while (s_running && !rpi_ble_powered(conn)) usleep(100000);
+    const uint32_t worker_start_ms = rpi_tick_ms();
+    fprintf(stderr, "rpi_ble_central: adapter powered after %ums wait\n",
+            (unsigned)(worker_start_ms - wait_start));
+    bool jk_detected = false;
+    bool startup_complete = false;
 
     while (s_running) {
-        while (dbus_connection_read_write_dispatch(conn, 40)) {
-            DBusMessage *msg = dbus_connection_pop_message(conn);
-            if (!msg) break;
-            handle_signal(msg);
-            dbus_message_unref(msg);
-        }
+        if (!dbus_connection_read_write_dispatch(conn, 40)) break;
+        for (int n = 0; n < 64 && dbus_connection_get_dispatch_status(conn) == DBUS_DISPATCH_DATA_REMAINS; n++)
+            dbus_connection_dispatch(conn);
 
         uint32_t now = rpi_tick_ms();
 
@@ -1305,28 +1361,44 @@ static void *central_thread(void *arg)
             set_le_discovery_filter(conn);
             if (dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StartDiscovery", 2000)) {
                 s_discovery_active = true;
+                scan_frames = s_bms.replies;
                 fprintf(stderr, "rpi_ble_central: LE discovery started (%s)\n",
                         user_disc ? "user" : "auto-reconnect");
             }
         } else if (!want_disc && s_discovery_active) {
             dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1500);
             s_discovery_active = false;
-            fprintf(stderr, "rpi_ble_central: LE discovery stopped\n");
+            fprintf(stderr, "rpi_ble_central: LE discovery stopped, BMS frames=%u\n", (unsigned)(s_bms.replies - scan_frames));
         }
 
-        uint32_t poll_interval = want_disc ? 300U : 1000U;
+        uint32_t poll_interval = (want_disc || pending.call || !startup_complete) ? 300U : 1000U;
         if (last_obj_poll_ms == 0 || (now - last_obj_poll_ms >= poll_interval)) {
             last_obj_poll_ms = now ? now : 1;
-            bool bms_s = false, bms_c = false, bms_r = false;
+            bool bms_s = false, bms_c = false, bms_r = false, bms_rssi = false;
             bool vesc_s = false, vesc_c = false, vesc_r = false;
             bool pas_s = false, pas_c = false, pas_r = false;
             bool spd_s = false, spd_c = false, spd_r = false;
-            scan_managed_objects(conn, user_disc,
-                                 &bms_s, &bms_c, &bms_r,
+            if (!scan_managed_objects(conn, user_disc,
+                                 &bms_s, &bms_c, &bms_r, &bms_rssi,
                                  &vesc_s, &vesc_c, &vesc_r,
                                  &pas_s, &pas_c, &pas_r,
-                                 &spd_s, &spd_c, &spd_r);
+                                 &spd_s, &spd_c, &spd_r)) continue;
+            if (pending.call) {
+                bool connected = pending.peer == &s_bms ? bms_c : pending.peer == &s_vesc ? vesc_c :
+                                 pending.peer == &s_pas ? pas_c : spd_c;
+                finish_connect(conn, connected);
+            }
 
+            /* A cached Device1 alone says nothing about radio reachability.
+             * Latch RSSI before StopDiscovery clears it. Allow a fallback
+             * for adapters which never report RSSI. */
+            if (!jk_detected && (bms_c || (s_discovery_active && bms_rssi))) {
+                jk_detected = true;
+                fprintf(stderr, "rpi_ble_central: JK-BMS detected after %ums\n",
+                        (unsigned)(now - worker_start_ms));
+            }
+            if (!startup_complete && !user_disc && !jk_detected &&
+                now - worker_start_ms < 4000U) bms_s = false;
             pthread_mutex_lock(&s_lock);
             bool need_bms_scan  = s_bms.bound  && !bms_c  && (!bms_s  || s_bms.fail_streak  >= 2);
             bool need_vesc_scan = s_vesc.bound && !vesc_c && (!vesc_s || s_vesc.fail_streak >= 2);
@@ -1343,10 +1415,24 @@ static void *central_thread(void *arg)
                                   (s_pas.last_try_ms  == 0 || (now - s_pas.last_try_ms)  >= (s_pas.fail_streak  ? 4000U : 2000U));
             bool spd_ready_now  = s_spd.bound  && !spd_c  && spd_s  && s_spd.fail_streak  < 2 &&
                                   (s_spd.last_try_ms  == 0 || (now - s_spd.last_try_ms)  >= (s_spd.fail_streak  ? 4000U : 2000U));
-            bool any_ready      = bms_ready_now || vesc_ready_now || pas_ready_now || spd_ready_now;
+            /* Give JK a bounded head start. A cached PAS can otherwise occupy
+             * the controller while BlueZ is still establishing the BMS link. */
+            /* PAS Connect blocks dispatch, so wait for telemetry, not just Notify. */
+            if (!startup_complete && (!s_bms.bound || s_bms_telem.has_data ||
+                                      user_disc || now - worker_start_ms >= 12000U)) {
+                startup_complete = true;
+                struct timespec boot = {0};
+                clock_gettime(CLOCK_MONOTONIC, &boot);
+                fprintf(stderr, "rpi_ble_central: BMS priority ended after %ums (subscribed=%d data=%d uptime=%ld.%03lds)\n",
+                        (unsigned)(now - worker_start_ms), (int)s_bms.subscribed,
+                        (int)s_bms_telem.has_data, (long)boot.tv_sec, boot.tv_nsec / 1000000L);
+            }
+            bool any_ready = bms_ready_now ||
+                             (startup_complete && (vesc_ready_now || pas_ready_now || spd_ready_now));
             pthread_mutex_unlock(&s_lock);
 
-            bool need_any_scan = need_bms_scan || need_vesc_scan || need_pas_scan || need_spd_scan;
+            bool need_any_scan = need_bms_scan ||
+                                 (startup_complete && (need_vesc_scan || need_pas_scan || need_spd_scan));
             if (auto_disc && (any_ready || !need_any_scan)) {
                 /* Stop auto-scan the instant ANY bound device appears (e.g. JK-BMS) so a
                  * sleeping PAS/speed sensor never delays connecting to the battery! */
@@ -1358,12 +1444,16 @@ static void *central_thread(void *arg)
                     fprintf(stderr, "rpi_ble_central: bound device ready, stopping auto-scan\n");
                 }
                 want_disc = false;
-            } else if (!want_disc && !any_ready && need_any_scan) {
+            } else if (!want_disc && !pending.call && !any_ready && need_any_scan) {
                 /* Short 2.5s auto-scan with 5s -> 10s -> 15s gap so sleeping PAS/BMS
                  * reconnect quickly (~5-15s) while leaving ~85% airtime for BLE advertising. */
                 uint32_t gap = 5000U;
                 if (auto_scan_misses == 1) gap = 10000U;
                 else if (auto_scan_misses >= 2) gap = 15000U;
+                /* A sleeping PAS may wake on any pedal stroke. Keep the
+                 * normal cadence without extending the 2.5 s scan window. */
+                if (need_pas_scan) gap = 5000U;
+                if (!startup_complete) gap = 3000U;
                 if (last_auto_scan_ms == 0 || (now - last_auto_scan_ms) >= gap) {
                     last_auto_scan_ms = now ? now : 1;
                     auto_scan_until_ms = now + 2500U;
@@ -1371,23 +1461,33 @@ static void *central_thread(void *arg)
                 }
             }
 
-            if (!want_disc) {
-                /* Strictly serialize LE Connect attempts (at most 1 per loop) so BCM43455
-                 * never gets overlapping HCI 0x200d LE Create Connection commands. */
-                bool can_conn = true;
+            {
+                /* Discovery only gates NEW connections, never existing links. */
+                bool can_conn = !want_disc && !pending.call && !auto_scan_until_ms;
                 if (service_peer(conn, &s_bms,  "JK-BMS", bms_s,  bms_c,  bms_r,  now, true,  can_conn)) can_conn = false;
+                if (!startup_complete) can_conn = false;
                 if (service_peer(conn, &s_vesc, "VESC",   vesc_s, vesc_c, vesc_r, now, false, can_conn)) can_conn = false;
                 if (service_peer(conn, &s_pas,  "PAS",    pas_s,  pas_c,  pas_r,  now, false, can_conn)) can_conn = false;
                 if (service_peer(conn, &s_spd,  "SPEED",  spd_s,  spd_c,  spd_r,  now, false, can_conn)) can_conn = false;
             }
-        } else if (!want_disc) {
+        } else {
             /* Fast 150ms VESC BLE polling when already connected & subscribed */
-            if (s_vesc.connected && s_vesc.subscribed) {
+            pthread_mutex_lock(&s_lock);
+            bool poll_vesc = s_vesc.connected && s_vesc.subscribed;
+            bool poll_bms = s_bms.connected && s_bms.subscribed;
+            pthread_mutex_unlock(&s_lock);
+            if (poll_bms) service_peer(conn, &s_bms, "JK-BMS", true, true, true, now, true, false);
+            if (poll_vesc) {
                 service_peer(conn, &s_vesc, "VESC", true, true, true, now, false, false);
             }
         }
     }
 
+    if (pending.call) {
+        dbus_pending_call_cancel(pending.call);
+        dbus_pending_call_unref(pending.call);
+        pending.call = NULL;
+    }
     if (s_discovery_active) {
         dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1000);
     }
@@ -1476,6 +1576,7 @@ void bms_battery_select(const uint8_t addr[6], uint8_t addr_type)
     s_bms.rx_chr_path[0] = '\0';
     s_bms.tx_chr_path[0] = '\0';
     s_bms.last_try_ms = 0;
+    s_bms.fail_streak = 0;
     addr_to_mac(addr, s_bms.mac_str);
     mac_to_dev_path(s_bms.mac_str, s_bms.dev_path);
     save_bindings_locked();

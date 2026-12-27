@@ -47,6 +47,9 @@ bool nav_tile_store_save(uint8_t z, uint32_t x, uint32_t y, uint8_t fmt,
 uint8_t *nav_tile_store_read(uint8_t z, uint32_t x, uint32_t y,
                              uint8_t *fmt, size_t *len);
 
+/* Fast existence check (stat only, no payload read) for a cached tile on disk. */
+bool nav_tile_store_has(uint8_t z, uint32_t x, uint32_t y);
+
 /* Whether the card holds an NVT1 package (`vector.idx` beside the zoom
  * folders). Cheap after the first answer; a missing marker is re-checked
  * when the card is remounted, not on every pass. */

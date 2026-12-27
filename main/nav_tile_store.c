@@ -228,14 +228,15 @@ bool nav_tile_store_save(uint8_t z, uint32_t x, uint32_t y, uint8_t fmt,
                          const uint8_t *data, size_t len)
 {
     if (!data || len == 0 || len > NAV_TILE_STORE_MAX_BYTES) return false;
-    /* Anything but PNG is not kept, and says so: the slot it is in must then
-     * tell the phone when it goes, because nothing here can give it back. */
-    if (fmt != NAV_TILE_FMT_PNG) return false;
+    /* Keep both PNG and NVT1 vector tiles on disk so streamed Cycleway vector
+     * tiles survive RAM eviction and reboots without re-sending over BLE. */
+    if (fmt != NAV_TILE_FMT_PNG && fmt != NAV_TILE_FMT_VECTOR) return false;
     if (s_full) return false;
     if (!nav_tile_store_ready()) return false;
 
+    const char *ext = (fmt == NAV_TILE_FMT_VECTOR) ? "vtile" : "png";
     char path[96], tmp[96];
-    tile_path(path, sizeof path, z, x, y, "png");
+    tile_path(path, sizeof path, z, x, y, ext);
     /* Write beside the real name and rename: a card pulled out mid-write
      * then leaves no half tile for the next ride to decode. */
     snprintf(tmp, sizeof tmp, "%s/navtiles/%u/%lu/%lu.tmp", pal_storage_root(),
@@ -301,25 +302,21 @@ uint8_t *nav_tile_store_read(uint8_t z, uint32_t x, uint32_t y,
     char path[96];
     size_t n = 0;
 
-    /* A vector tile wins when the card has both: it is the offline package
-     * the rider copied there, it carries labels, and it is a few kilobytes
-     * instead of a PNG. Without a package marker, do not pay for two failed
-     * opens on every PNG read. */
+    /* Always prefer a cached NVT1 vector tile (either streamed from Cycleway
+     * and saved here, or preloaded from an offline package) over PNG. */
     uint8_t *buf = NULL;
-    if (nav_tile_store_vector_ready()) {
-        tile_path(path, sizeof path, z, x, y, "vtile");
+    tile_path(path, sizeof path, z, x, y, "vtile");
+    buf = read_file(path, &n);
+    if (!buf && nav_tile_store_vector_ready()) {
+        tile_path_vec_fallback(path, sizeof path, z, x, y);
         buf = read_file(path, &n);
-        if (!buf) {
-            tile_path_vec_fallback(path, sizeof path, z, x, y);
-            buf = read_file(path, &n);
-        }
-        if (buf) {
-            note_success();
-            s_stats.loaded++;
-            *fmt = NAV_TILE_FMT_VECTOR;
-            *len = n;
-            return buf;
-        }
+    }
+    if (buf) {
+        note_success();
+        s_stats.loaded++;
+        *fmt = NAV_TILE_FMT_VECTOR;
+        *len = n;
+        return buf;
     }
 
     tile_path(path, sizeof path, z, x, y, "png");
@@ -337,6 +334,27 @@ uint8_t *nav_tile_store_read(uint8_t z, uint32_t x, uint32_t y,
     s_stats.missing++;
     miss_add(key);
     return NULL;
+}
+
+bool nav_tile_store_has(uint8_t z, uint32_t x, uint32_t y)
+{
+    if (!nav_tile_store_ready()) return false;
+    const uint64_t key = key_of(z, x, y);
+    if (miss_known(key)) return false;
+
+    char path[96];
+    struct stat st;
+    tile_path(path, sizeof path, z, x, y, "vtile");
+    if (stat(path, &st) == 0 && st.st_size > 0) return true;
+    if (nav_tile_store_vector_ready()) {
+        tile_path_vec_fallback(path, sizeof path, z, x, y);
+        if (stat(path, &st) == 0 && st.st_size > 0) return true;
+    }
+    tile_path(path, sizeof path, z, x, y, "png");
+    if (stat(path, &st) == 0 && st.st_size > 0) return true;
+
+    miss_add(key);
+    return false;
 }
 
 void nav_tile_store_get_stats(nav_tile_store_stats_t *out)
