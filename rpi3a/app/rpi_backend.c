@@ -1023,9 +1023,9 @@ bool vesc_lisp_panel_get_dash(vlp_dash_t *out)
 #define LISP_CHUNK_SZ     256
 #define LISP_MAX_SZ       (120 * 1024)
 #define LISP_BLOB_HDR     6
-#define LISP_STEP_TO_MS   1800
+#define LISP_STEP_TO_MS   2000
 #define LISP_ERASE_TO_MS  8000
-#define LISP_RETRIES      3
+#define LISP_RETRIES      5
 
 enum { VLC_OP_NONE = 0, VLC_OP_UPLOAD, VLC_OP_READ };
 
@@ -1181,6 +1181,9 @@ static bool vlc_step_read(uint32_t offset, uint32_t n)
         if (vlc_wait_ack(COMM_LISP_READ_CODE, LISP_STEP_TO_MS) && s_vlc_ack_off == offset) {
             return true;
         }
+        fprintf(stderr, "vlc: read retry %d/%d off=%u (got_off=%u len=%u)\n",
+                retry + 1, LISP_RETRIES, (unsigned)offset,
+                (unsigned)s_vlc_ack_off, (unsigned)s_vlc_ack_len);
     }
     return false;
 }
@@ -1189,6 +1192,8 @@ static void *vlc_worker_thread(void *arg)
 {
     (void)arg;
     vesc_lisp_panel_polls_pause(true);
+    /* Wait 120ms so any in-flight telemetry reply finishes before LISP uses s_can_rx_reasm[] */
+    usleep(120000);
 
     if (s_vlc_op == VLC_OP_UPLOAD) {
         vlc_result_t res = VLC_OK;
@@ -1261,6 +1266,8 @@ static void *vlc_worker_thread(void *arg)
                 s_vlc_buf[have] = '\0';
                 code_len = (uint32_t)strnlen((const char *)s_vlc_buf, have);
             }
+            fprintf(stderr, "vlc: read finished res=%d have=%u/%u code_len=%u\n",
+                    (int)res, (unsigned)have, (unsigned)total, (unsigned)code_len);
         }
 
         char *code_copy = NULL;

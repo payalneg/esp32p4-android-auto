@@ -14,7 +14,12 @@ static const char *TAG = "idle_screen";
 static lv_obj_t *s_root;
 static lv_obj_t *s_title;
 static lv_obj_t *s_subtitle;
+static lv_obj_t *s_btn_row;
 static lv_obj_t *s_connect_btn;
+static lv_obj_t *s_pair_btn;
+static lv_obj_t *s_pair_lbl;
+
+__attribute__((weak)) void aa_pair_toggle(void) { }
 static lv_obj_t *s_info;
 static char      s_line1[40];
 static char      s_line2[80];
@@ -36,6 +41,13 @@ static void connect_btn_cb(lv_event_t *e)
     (void)e;
     PAL_LOGI(TAG, "Connect button tapped — restarting the AA link");
     aa_reconnect_manual();
+}
+
+static void pair_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    PAL_LOGI(TAG, "Pair button tapped — toggling AA BT discoverable/advertising");
+    aa_pair_toggle();
 }
 
 esp_err_t idle_screen_init(void)
@@ -72,19 +84,37 @@ esp_err_t idle_screen_init(void)
     lv_label_set_text(s_info, "");
     lv_obj_set_style_text_color(s_info, lv_color_hex(0x606060), 0);
 
-    /* "Connect" button — hidden by default, unhidden once we reach the
-     * "Waiting for phone" state. Sits below the subtitle in the column. */
-    s_connect_btn = lv_btn_create(s_root);
+    /* Horizontal row holding "Connect" + "Pair" buttons below the subtitle. */
+    s_btn_row = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_btn_row);
+    lv_obj_set_size(s_btn_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_btn_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_btn_row, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_btn_row, 16, 0);
+    lv_obj_add_flag(s_btn_row, LV_OBJ_FLAG_HIDDEN);
+
+    s_connect_btn = lv_btn_create(s_btn_row);
     lv_obj_set_style_pad_hor(s_connect_btn, 32, 0);
     lv_obj_set_style_pad_ver(s_connect_btn, 14, 0);
     lv_obj_set_style_bg_color(s_connect_btn, lv_color_hex(0x1f6feb), 0);
     lv_obj_set_style_radius(s_connect_btn, 8, 0);
     lv_obj_add_event_cb(s_connect_btn, connect_btn_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(s_connect_btn, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *btn_lbl = lv_label_create(s_connect_btn);
     lv_label_set_text(btn_lbl, "Connect");
     lv_obj_set_style_text_color(btn_lbl, lv_color_white(), 0);
     lv_obj_center(btn_lbl);
+
+    s_pair_btn = lv_btn_create(s_btn_row);
+    lv_obj_set_style_pad_hor(s_pair_btn, 24, 0);
+    lv_obj_set_style_pad_ver(s_pair_btn, 14, 0);
+    lv_obj_set_style_bg_color(s_pair_btn, lv_color_hex(0x28303d), 0);
+    lv_obj_set_style_radius(s_pair_btn, 8, 0);
+    lv_obj_add_event_cb(s_pair_btn, pair_btn_cb, LV_EVENT_CLICKED, NULL);
+    s_pair_lbl = lv_label_create(s_pair_btn);
+    lv_label_set_text(s_pair_lbl, "Pair");
+    lv_obj_set_style_text_color(s_pair_lbl, lv_color_white(), 0);
+    lv_obj_center(s_pair_lbl);
 
     pal_ui_unlock();
     s_initialized = true;
@@ -173,10 +203,23 @@ void idle_screen_set_connect_visible(bool visible)
     }
     if (pal_ui_lock(200)) {
         if (visible) {
-            lv_obj_clear_flag(s_connect_btn, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_btn_row, LV_OBJ_FLAG_HIDDEN);
         } else {
-            lv_obj_add_flag(s_connect_btn, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_btn_row, LV_OBJ_FLAG_HIDDEN);
         }
+        pal_ui_unlock();
+    }
+}
+
+void idle_screen_set_pair_active(bool active)
+{
+    if (!s_initialized || !s_pair_btn || !s_pair_lbl) {
+        return;
+    }
+    if (pal_ui_lock(200)) {
+        lv_label_set_text(s_pair_lbl, active ? "Pairing..." : "Pair");
+        lv_obj_set_style_bg_color(s_pair_btn,
+            lv_color_hex(active ? 0xd97706 : 0x28303d), 0);
         pal_ui_unlock();
     }
 }

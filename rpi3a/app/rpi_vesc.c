@@ -96,6 +96,7 @@ static int s_usb_fd_shared   = -1;
 static uint8_t s_can_rx_reasm[2048];
 static volatile bool     s_can_req_in_flight = false;
 static volatile uint32_t s_can_req_sent_ms   = 0;
+static volatile uint32_t s_nus_last_rx_ms    = 0;
 static uint8_t s_nus_rx_buf[2048];
 static size_t  s_nus_rx_len = 0;
 
@@ -662,7 +663,8 @@ static void *can_thread(void *arg)
             had_rx = true;
             s_can_tx_err_streak = 0;
         }
-        bool can_polling_active = !vct_busy() && !vesc_lisp_code_busy() &&
+        bool nus_active = (s_nus_last_rx_ms != 0 && (now_ms - s_nus_last_rx_ms) < 500U);
+        bool can_polling_active = !vct_busy() && !vesc_lisp_code_busy() && !nus_active &&
                                   !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0;
         bool tx_broken = (s_can_tx_err_streak >= 4U);
         bool rx_stalled = (had_rx && can_polling_active && (now_ms - last_rx_change_ms) >= 3500U);
@@ -688,8 +690,7 @@ static void *can_thread(void *arg)
             s_can_req_in_flight = false;
         }
         static uint8_t s_aux_slot = 0;
-        if (!s_can_req_in_flight && !vct_busy() && !vesc_lisp_code_busy() &&
-            !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0) {
+        if (!s_can_req_in_flight && can_polling_active) {
             if ((now_ms - last_poll_ms) >= 65U) {
                 last_poll_ms = now_ms;
                 uint8_t target = settings_wrapper_get_target_vesc_id();
@@ -980,6 +981,7 @@ void rpi_vesc_nus_rx(const uint8_t *data, size_t len)
             uint16_t rcrc = ((uint16_t)s_nus_rx_buf[hdr_len + plen] << 8) |
                              s_nus_rx_buf[hdr_len + plen + 1];
             if (crc16(s_nus_rx_buf + hdr_len, (uint32_t)plen) == rcrc) {
+                s_nus_last_rx_ms = rpi_tick_ms();
                 forward_vesc_payload_to_can(s_nus_rx_buf + hdr_len, plen);
             }
         }

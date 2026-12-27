@@ -27,15 +27,19 @@ static void sync_idle_screen_cb(lv_timer_t *t)
     (void)t;
     bool aa_live   = rpi_aa_server_is_connected();
     bool bt_conn   = rpi_aa_bt_is_connecting();
+    bool bt_pair   = rpi_aa_bt_is_pairing();
     bool wifi_dbg  = rpi_wifi_sta_is_enabled();
 
     idle_screen_state_t st = aa_live ? IDLE_STATE_CONNECTED
-                           : (bt_conn && !wifi_dbg) ? IDLE_STATE_CONNECTING
-                                                    : IDLE_STATE_DISCONNECTED;
+                           : ((bt_conn || bt_pair) && !wifi_dbg) ? IDLE_STATE_CONNECTING
+                                                                 : IDLE_STATE_DISCONNECTED;
     const char *detail = aa_live  ? "Android Auto projection active"
                        : wifi_dbg ? "Disabled in Wi-Fi Debug mode — turn OFF in Settings"
+                       : bt_pair  ? "Bluetooth visible — pair AAHU on your phone"
                        : bt_conn  ? rpi_aa_bt_status()
                                   : "Waiting for phone";
+
+    idle_screen_set_pair_active(bt_pair && !aa_live && !wifi_dbg);
 
     if ((int)st != s_last_state || strcmp(detail, s_last_detail) != 0) {
         s_last_state = (int)st;

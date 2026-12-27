@@ -1,7 +1,9 @@
 #define _DEFAULT_SOURCE
 #include "rpi_aa_bt.h"
+#include "rpi_wifi_sta.h"
 #include "rpi_tick.h"
-#include "settings_wrapper.h"
+#include "rpi_aa_server.h"
+#include <stdatomic.h>
 
 #include <errno.h>
 #include <pthread.h>
@@ -65,12 +67,19 @@ static char     s_ip[32]    = "192.168.4.1";
 static uint16_t s_port      = 5288;
 static char     s_last_phone_path[128] = "";
 static volatile bool s_connecting = false;
-static volatile bool s_reconnect_req = false;
-static volatile uint32_t s_manual_until_ms = 0;
+static _Atomic bool s_reconnect_req = false;
+static _Atomic uint32_t s_pair_until_ms = 0;
+static _Atomic uint32_t s_manual_until_ms = 0;
 
-static bool aa_connect_allowed(void)
+void rpi_aa_manual_done(void)
 {
-    if (settings_wrapper_get_aa_autoconnect()) return true;
+    s_manual_until_ms = 0;
+    s_reconnect_req = false;
+}
+
+bool rpi_aa_manual_window(void)
+{
+    if (rpi_wifi_sta_is_enabled()) return false;
     uint32_t until = s_manual_until_ms;
     return (until != 0 && (int32_t)(until - rpi_tick_ms()) > 0);
 }
@@ -219,7 +228,7 @@ static void send_wifi_info_response(int fd)
 
 static void handle_bt_client(int cfd)
 {
-    if (!aa_connect_allowed()) {
+    if (!rpi_aa_manual_window()) {
         fprintf(stderr, "rpi_aa_bt: AA auto-connect disabled in Settings — ignoring RFCOMM\n");
         close(cfd);
         return;
@@ -353,6 +362,52 @@ static void append_opt_bool(DBusMessageIter *dict, const char *key, dbus_bool_t 
     dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &val);
     dbus_message_iter_close_container(&entry, &var);
     dbus_message_iter_close_container(dict, &entry);
+}
+
+/* Send raw HCI Write Scan Enable (0x0C1A) to control ONLY BT Classic (BR/EDR)
+ * Inquiry/Page Scan without affecting BLE advertising or BLE Central links:
+ *   0x00 = no scans (paired phone cannot see BT Classic AA in idle/debug)
+ *   0x02 = Page Scan only (Connect button: paired phone can connect)
+ *   0x03 = Inquiry + Page Scan (Pair button: visible for new pairing) */
+static void hci_set_bredr_scan(uint8_t scan_enable)
+{
+    struct {
+        sa_family_t hci_family;
+        uint16_t    hci_dev;
+        uint16_t    hci_channel;
+    } addr;
+    int fd = socket(31 /* AF_BLUETOOTH */, SOCK_RAW | SOCK_CLOEXEC, 1 /* BTPROTO_HCI */);
+    if (fd < 0) return;
+    memset(&addr, 0, sizeof(addr));
+    addr.hci_family  = 31; /* AF_BLUETOOTH */
+    addr.hci_dev     = 0;  /* hci0 */
+    addr.hci_channel = 0;  /* HCI_CHANNEL_RAW */
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        uint8_t cmd[5] = { 0x01, 0x1A, 0x0C, 0x01, scan_enable };
+        ssize_t wr = write(fd, cmd, sizeof(cmd));
+        (void)wr;
+    }
+    close(fd);
+}
+
+static bool set_adapter_flag(DBusConnection *conn, const char *prop, dbus_bool_t value)
+{
+    DBusMessage *msg = dbus_message_new_method_call("org.bluez", "/org/bluez/hci0",
+        DBUS_INTERFACE_PROPERTIES, "Set");
+    if (!msg) return false;
+    const char *iface = "org.bluez.Adapter1";
+    DBusMessageIter it, var;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &prop);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "b", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &value);
+    dbus_message_iter_close_container(&it, &var);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 1000, NULL);
+    dbus_message_unref(msg);
+    if (!reply) return false;
+    dbus_message_unref(reply);
+    return true;
 }
 
 static void set_adapter_alias(DBusConnection *conn, const char *alias)
@@ -500,6 +555,20 @@ static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *m
     (void)user_data;
     const char *path = dbus_message_get_path(msg);
     if (!path) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+
+    if (!rpi_aa_manual_window() &&
+        (dbus_message_is_method_call(msg, "org.bluez.Profile1", "NewConnection") ||
+         dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestConfirmation") ||
+         dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestAuthorization") ||
+         dbus_message_is_method_call(msg, "org.bluez.Agent1", "AuthorizeService"))) {
+        DBusMessage *reply = dbus_message_new_error(msg, "org.bluez.Error.Rejected",
+                                                    "Press Connect on the display first");
+        if (reply) {
+            dbus_connection_send(conn, reply, NULL);
+            dbus_message_unref(reply);
+        }
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
 
     /* 1. org.bluez.Profile1 callbacks */
     if (strcmp(path, AA_BT_PROFILE_PATH) == 0) {
@@ -726,6 +795,24 @@ static bool aa_dbus_call_device(DBusConnection *conn, const char *path,
     return false;
 }
 
+static bool unregister_profile(DBusConnection *conn, const char *path)
+{
+    DBusMessage *msg = dbus_message_new_method_call("org.bluez", "/org/bluez",
+        "org.bluez.ProfileManager1", "UnregisterProfile");
+    if (!msg) return false;
+    DBusError err = DBUS_ERROR_INIT;
+    DBusMessage *reply = NULL;
+    if (dbus_message_append_args(msg, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID))
+        reply = dbus_connection_send_with_reply_and_block(conn, msg, 1500, &err);
+    dbus_message_unref(msg);
+    bool ok = reply || dbus_error_has_name(&err, "org.bluez.Error.DoesNotExist");
+    if (reply) dbus_message_unref(reply);
+    if (!ok) fprintf(stderr, "rpi_aa_bt: unregister %s failed: %s\n", path,
+                     err.message ? err.message : "no reply");
+    dbus_error_free(&err);
+    return ok;
+}
+
 static void *bt_thread(void *arg)
 {
     (void)arg;
@@ -749,33 +836,73 @@ static void *bt_thread(void *arg)
     /* Wait for BlueZ and register AA Wireless SDP + HFP-HF (0x111E) + Just-Works pairing agent */
     bool prof_ok = false;
     bool hfp_ok = false;
-    while (s_running && !prof_ok) {
-        load_wifi_conf();
-        set_adapter_alias(conn, s_ssid);
-        register_pairing_agent(conn);
-        if (!hfp_ok) {
-            hfp_ok = register_hfp_profile(conn);
-            if (hfp_ok) fprintf(stderr, "rpi_aa_bt: HFP-HF (0x111E) SDP profile registered\n");
-        }
-        prof_ok = register_aa_profile(conn);
-        if (!prof_ok) {
-            usleep(2000000);
-        }
-    }
-
-    if (prof_ok) {
-        char msg[128];
-        snprintf(msg, sizeof(msg), "BT Classic '%s': AA Wireless SDP ch %d ready", s_ssid, AA_BT_RFCOMM_CHANNEL);
-        set_status(msg);
-    }
-
+    bool paused = false;
+    int pairing = -1;
+    int bredr_scan = -1;
+    register_pairing_agent(conn);
     while (s_running) {
+        bool active = rpi_aa_server_is_connected();
+        uint32_t pair_until = s_pair_until_ms;
+        bool want_pair = !active && !rpi_wifi_sta_is_enabled() &&
+                         pair_until != 0 && ((int32_t)(pair_until - rpi_tick_ms()) > 0);
+        if (!want_pair && pair_until != 0) s_pair_until_ms = 0;
+        bool manual = rpi_aa_manual_window() || want_pair;
+        if (pairing != (int)want_pair) {
+            if (want_pair) {
+                load_wifi_conf();
+                set_adapter_alias(conn, s_ssid);
+            } else {
+                set_adapter_alias(conn, "SuperVESCDisplay");
+            }
+            bool ok1 = set_adapter_flag(conn, "Pairable", want_pair ? TRUE : FALSE);
+            bool ok2 = set_adapter_flag(conn, "Discoverable", want_pair ? TRUE : FALSE);
+            if (ok1 && ok2) {
+                pairing = (int)want_pair;
+                bredr_scan = -1; /* re-apply HCI scan mask after BlueZ property change */
+                fprintf(stderr, "rpi_aa_bt: BT Classic advertising/pairing %s (alias=%s)\n",
+                        want_pair ? "ON (60s)" : "OFF",
+                        want_pair ? s_ssid : "SuperVESCDisplay");
+            } else {
+                usleep(200000);
+            }
+        }
+        int want_scan = want_pair ? 0x03 : ((manual || active) ? 0x02 : 0x00);
+        if (bredr_scan != want_scan) {
+            hci_set_bredr_scan((uint8_t)want_scan);
+            bredr_scan = want_scan;
+        }
+        if (!manual && !active) {
+            if (prof_ok && unregister_profile(conn, AA_BT_PROFILE_PATH)) prof_ok = false;
+            if (hfp_ok && unregister_profile(conn, HFP_HF_PROFILE_PATH)) hfp_ok = false;
+            if (!paused) set_status("Wireless AA idle: waiting for display button");
+            paused = true;
+            s_connecting = false;
+            dbus_connection_read_write_dispatch(conn, 250);
+            if (prof_ok || hfp_ok) usleep(1000000);
+            continue;
+        }
+        paused = false;
+        if (!prof_ok) {
+            load_wifi_conf();
+            if (!hfp_ok) {
+                hfp_ok = register_hfp_profile(conn);
+                if (hfp_ok) fprintf(stderr, "rpi_aa_bt: HFP-HF (0x111E) SDP profile registered\n");
+            }
+            prof_ok = register_aa_profile(conn);
+            if (!prof_ok) {
+                usleep(2000000);
+                continue;
+            }
+            char msg[128];
+            snprintf(msg, sizeof(msg), "BT Classic '%s': AA Wireless SDP ch %d ready", s_ssid, AA_BT_RFCOMM_CHANNEL);
+            set_status(msg);
+        }
         dbus_connection_read_write_dispatch(conn, 100);
         if (s_connecting && s_manual_until_ms != 0 &&
             (int32_t)(s_manual_until_ms - rpi_tick_ms()) <= 0) {
             s_connecting = false;
         }
-        if (s_reconnect_req) {
+        if (s_reconnect_req && rpi_aa_manual_window()) {
             s_reconnect_req = false;
             bool was_conn = false;
             char phone_path[128] = "";
@@ -796,17 +923,10 @@ static void *bt_thread(void *arg)
                 set_status("Connecting to phone...");
                 fprintf(stderr, "rpi_aa_bt: manual reconnect -> %s (was_conn=%d)\n",
                         phone_path, (int)was_conn);
-                if (was_conn) {
-                    /* Drop stale BT link so Android re-triggers AA Wireless on fresh HFP connect */
-                    aa_dbus_call_device(conn, phone_path, "Disconnect", 2000);
-                    usleep(500000);
-                }
-                /* Explicitly dial phone's HFP-AG (0000111f) so BlueZ connects HFP-HF and
-                 * Android immediately initiates AA Wireless RFCOMM ch 8. */
+                /* Device1.Disconnect also tears down the companion BLE link. */
                 if (!aa_dbus_call_device_profile(conn, phone_path,
-                        "0000111f-0000-1000-8000-00805f9b34fb", 6000)) {
-                    aa_dbus_call_device(conn, phone_path, "Connect", 5000);
-                }
+                        "0000111f-0000-1000-8000-00805f9b34fb", 6000))
+                    set_status("Waiting for phone to connect");
             } else {
                 s_connecting = false;
                 set_status("No paired phone — pair AAHU in Bluetooth");
@@ -1029,9 +1149,28 @@ bool rpi_aa_bt_is_connecting(void)
     return s_connecting;
 }
 
+bool rpi_aa_bt_is_pairing(void)
+{
+    uint32_t u = s_pair_until_ms;
+    return u != 0 && ((int32_t)(u - rpi_tick_ms()) > 0);
+}
+
+/* Wired to main/idle_screen.c "Pair" button — toggles AA BT Classic discoverable/pairable for 60s */
+void aa_pair_toggle(void)
+{
+    if (rpi_wifi_sta_is_enabled()) return;
+    if (rpi_aa_bt_is_pairing()) {
+        s_pair_until_ms = 0;
+    } else {
+        s_pair_until_ms = rpi_tick_ms() + 60000U;
+        s_manual_until_ms = rpi_tick_ms() + 60000U;
+    }
+}
+
 /* Wired to main/idle_screen.c "Connect" button */
 void aa_reconnect_manual(void)
 {
+    if (rpi_wifi_sta_is_enabled()) return;
     s_manual_until_ms = rpi_tick_ms() + 60000U;
     s_reconnect_req = true;
 }

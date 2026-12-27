@@ -35,6 +35,10 @@ void idle_screen_hide(void);
  * backoff). Tap routes through bt_link_request_connect_now(). */
 void idle_screen_set_connect_visible(bool visible);
 
+/* Highlight or reset the "Pair" (BT Classic discoverable/advertising) button
+ * sitting next to "Connect". */
+void idle_screen_set_pair_active(bool active);
+
 /* Link state, shown as the title in its own colour (red / amber / green)
  * with `detail` as the subtitle. Cached like show()'s strings, so a later
  * refresh re-applies it. Does not change visibility. ASCII only. */

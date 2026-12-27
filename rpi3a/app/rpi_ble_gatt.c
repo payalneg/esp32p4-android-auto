@@ -20,6 +20,7 @@
 
 #ifdef RPI_HAVE_DBUS
 #include <dbus/dbus.h>
+#include "rpi_ble_ready.h"
 #endif
 
 static pthread_mutex_t s_ui_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -550,7 +551,7 @@ static const gatt_chr_def_t s_chars[] = {
     { APP_ROOT "/svc1/chr0",  APP_ROOT "/svc1", "7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0002", { "write", "write-without-response", NULL } },
     { APP_ROOT "/svc1/chr1",  APP_ROOT "/svc1", "7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0003", { "notify", NULL } },
     { APP_ROOT "/svc1/chr2",  APP_ROOT "/svc1", "7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0004", { "read", "notify", NULL } },
-    { APP_ROOT "/svc1/chr3",  APP_ROOT "/svc1", "7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0005", { "write", NULL } },
+    { APP_ROOT "/svc1/chr3",  APP_ROOT "/svc1", "7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0005", { "write", "write-without-response", NULL } },
     { APP_ROOT "/svc1/chr4",  APP_ROOT "/svc1", "7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0006", { "read", "write", "notify", NULL } },
     { APP_ROOT "/svc1/chr5",  APP_ROOT "/svc1", "7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0007", { "write", "notify", NULL } },
     { APP_ROOT "/svc1/chr6",  APP_ROOT "/svc1", "7b4e4f00-3f8e-4d2a-9d5c-2c9f1a6e0008", { "write-without-response", NULL } },
@@ -684,35 +685,7 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
 {
     (void)user_data;
 
-    /* 1. Track BlueZ Device1 Connected property changes */
-    if (dbus_message_is_signal(msg, "org.freedesktop.DBus.Properties", "PropertiesChanged")) {
-        DBusMessageIter it;
-        if (dbus_message_iter_init(msg, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
-            const char *iface = NULL;
-            dbus_message_iter_get_basic(&it, &iface);
-            if (iface && strcmp(iface, "org.bluez.Device1") == 0 && dbus_message_iter_next(&it)) {
-                DBusMessageIter dict;
-                dbus_message_iter_recurse(&it, &dict);
-                while (dbus_message_iter_get_arg_type(&dict) == DBUS_TYPE_DICT_ENTRY) {
-                    DBusMessageIter entry, var;
-                    dbus_message_iter_recurse(&dict, &entry);
-                    const char *k = NULL;
-                    dbus_message_iter_get_basic(&entry, &k);
-                    if (k && strcmp(k, "Connected") == 0 && dbus_message_iter_next(&entry)) {
-                        dbus_message_iter_recurse(&entry, &var);
-                        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_BOOLEAN) {
-                            dbus_bool_t val = FALSE;
-                            dbus_message_iter_get_basic(&var, &val);
-                            set_connected(val != FALSE);
-                        }
-                    }
-                    dbus_message_iter_next(&dict);
-                }
-            }
-        }
-        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
-    }
-
+    /* Device1.Connected also changes for PAS and BMS. Track app subscriptions instead. */
     const char *path = dbus_message_get_path(msg);
     if (!path) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 
@@ -986,6 +959,10 @@ static DBusHandlerResult on_dbus_message(DBusConnection *conn, DBusMessage *msg,
                 s_nav_ctrl_notify = false;
                 pthread_mutex_unlock(&s_ui_mtx);
             }
+            pthread_mutex_lock(&s_ui_mtx);
+            bool subscribed = s_nus_tx_notify || s_nb_out_notify || s_ota_ctrl_notify || s_nav_ctrl_notify;
+            pthread_mutex_unlock(&s_ui_mtx);
+            set_connected(subscribed);
             DBusMessage *reply = dbus_message_new_method_return(msg);
             dbus_connection_send(conn, reply, NULL);
             dbus_message_unref(reply);
@@ -1260,15 +1237,11 @@ static void *dbus_ble_thread(void *arg)
     if (!conn) return NULL;
 
     dbus_connection_add_filter(conn, on_dbus_message, NULL, NULL);
-    dbus_bus_add_match(conn,
-        "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Device1'",
-        &err);
-    if (dbus_error_is_set(&err)) dbus_error_free(&err);
-
     /* Wait until /org/bluez/hci0 is configured & ready, then register GATT + Advertisement.
      * Back off on failure (2s -> 5s -> 10s -> 15s) so repeated RegisterAdvertisement calls
      * never flood CYW43455 with HCI 0x200a (EBUSY) while BLE Central is scanning/connecting. */
     bool gatt_ok = false, adv_ok = false;
+    while (s_running && !rpi_ble_powered(conn)) usleep(100000);
     int reg_fails = 0;
     while (s_running && (!gatt_ok || !adv_ok)) {
         if (!gatt_ok) {
