@@ -24,7 +24,9 @@
 #include "vesc_ble_link.h"
 
 #include <ctype.h>
+#ifndef RPI_UNIT_TEST
 #include <dbus/dbus.h>
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -506,6 +508,7 @@ static void vesc_ble_feed_bytes(const uint8_t *data, size_t len)
     }
 }
 
+#ifndef RPI_UNIT_TEST
 /* ---------------- D-Bus helpers ---------------- */
 
 static bool dbus_call_simple(DBusConnection *conn, const char *path,
@@ -700,9 +703,9 @@ static void inspect_device_props(const char *obj_path, DBusMessageIter *props_di
  *  - find GATT characteristics for bound BMS / VESC devices
  */
 static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
-                                 bool *bms_conn, bool *bms_res,
-                                 bool *vesc_conn, bool *vesc_res,
-                                 bool *pas_conn, bool *pas_res)
+                                 bool *bms_seen, bool *bms_conn, bool *bms_res,
+                                 bool *vesc_seen, bool *vesc_conn, bool *vesc_res,
+                                 bool *pas_seen, bool *pas_conn, bool *pas_res)
 {
     DBusMessage *msg = dbus_message_new_method_call(
         "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
@@ -751,14 +754,17 @@ static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
                         inspect_device_props(opath, &props, &c, &r);
                     }
                     if (bms_dev[0] && strcmp(opath, bms_dev) == 0) {
+                        if (bms_seen) *bms_seen = true;
                         if (bms_conn) *bms_conn = c;
                         if (bms_res)  *bms_res = r;
                     }
                     if (vesc_dev[0] && strcmp(opath, vesc_dev) == 0) {
+                        if (vesc_seen) *vesc_seen = true;
                         if (vesc_conn) *vesc_conn = c;
                         if (vesc_res)  *vesc_res = r;
                     }
                     if (pas_dev[0] && strcmp(opath, pas_dev) == 0) {
+                        if (pas_seen) *pas_seen = true;
                         if (pas_conn) *pas_conn = c;
                         if (pas_res)  *pas_res = r;
                     }
@@ -929,7 +935,7 @@ static void vesc_ble_poll_values(DBusConnection *conn, const char *chr_path)
 }
 
 static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
-                         bool is_connected, bool is_resolved, uint32_t now, bool is_bms)
+                         bool is_seen, bool is_connected, bool is_resolved, uint32_t now, bool is_bms)
 {
     char dev[96], rx[128], tx[128];
     bool bound, need_disc, sub;
@@ -951,6 +957,8 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
         p->rx_chr_path[0] = '\0';
         p->tx_chr_path[0] = '\0';
         p->devinfo_sent = false;
+        p->last_try_ms = 0; /* retry promptly after an unexpected drop */
+        p->fail_streak = 0;
         p->reconnects++;
     } else {
         p->connected = is_connected;
@@ -964,22 +972,26 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
     if (!bound || !dev[0]) return;
 
     if (!is_connected) {
+        /* If BlueZ does not have the Device1 object in cache yet (e.g. after reboot
+         * or cache expiry), wait for the background auto-scan to rediscover it. */
+        if (!is_seen) return;
+
         uint8_t streak;
         pthread_mutex_lock(&s_lock);
         streak = p->fail_streak;
         pthread_mutex_unlock(&s_lock);
-        uint32_t backoff = 15000U;
-        if (streak == 1) backoff = 30000U;
-        else if (streak == 2) backoff = 60000U;
-        else if (streak >= 3) backoff = 120000U;
-        if (now - last_try >= backoff) {
+        uint32_t backoff = 3000U;
+        if (streak == 1) backoff = 5000U;
+        else if (streak == 2) backoff = 10000U;
+        else if (streak >= 3) backoff = 15000U;
+        if (last_try == 0 || (now - last_try >= backoff)) {
             pthread_mutex_lock(&s_lock);
-            p->last_try_ms = now;
+            p->last_try_ms = now ? now : 1;
             if (p->fail_streak < 10) p->fail_streak++;
             pthread_mutex_unlock(&s_lock);
             fprintf(stderr, "rpi_ble_central: connecting %s (%s) [next retry %us]...\n",
                     tag, dev, (unsigned)(backoff / 1000U));
-            if (dbus_call_simple(conn, dev, "org.bluez.Device1", "Connect", 4000)) {
+            if (dbus_call_simple(conn, dev, "org.bluez.Device1", "Connect", 5000)) {
                 pthread_mutex_lock(&s_lock);
                 p->fail_streak = 0;
                 pthread_mutex_unlock(&s_lock);
@@ -1044,6 +1056,8 @@ static void *central_thread(void *arg)
     fprintf(stderr, "rpi_ble_central: BlueZ BLE Central worker started\n");
 
     uint32_t last_obj_poll_ms = 0;
+    uint32_t auto_scan_until_ms = 0;
+    uint32_t last_auto_scan_ms = 0;
 
     while (s_running) {
         while (dbus_connection_read_write_dispatch(conn, 40)) {
@@ -1059,14 +1073,21 @@ static void *central_thread(void *arg)
         if (s_scan_mask != 0 && now >= s_scan_deadline_ms) {
             s_scan_mask = 0;
         }
-        bool want_disc = (s_scan_mask != 0);
+        bool user_disc = (s_scan_mask != 0);
         pthread_mutex_unlock(&s_lock);
+
+        bool auto_disc = (!user_disc && auto_scan_until_ms != 0 && now < auto_scan_until_ms);
+        if (auto_scan_until_ms != 0 && now >= auto_scan_until_ms) {
+            auto_scan_until_ms = 0;
+        }
+        bool want_disc = user_disc || auto_disc;
 
         if (want_disc && !s_discovery_active) {
             set_le_discovery_filter(conn);
             if (dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StartDiscovery", 2000)) {
                 s_discovery_active = true;
-                fprintf(stderr, "rpi_ble_central: LE discovery started\n");
+                fprintf(stderr, "rpi_ble_central: LE discovery started (%s)\n",
+                        user_disc ? "user" : "auto-reconnect");
             }
         } else if (!want_disc && s_discovery_active) {
             dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1500);
@@ -1077,17 +1098,47 @@ static void *central_thread(void *arg)
         uint32_t poll_interval = want_disc ? 600U : 1000U;
         if (now - last_obj_poll_ms >= poll_interval) {
             last_obj_poll_ms = now;
-            bool bms_c = false, bms_r = false, vesc_c = false, vesc_r = false, pas_c = false, pas_r = false;
-            scan_managed_objects(conn, want_disc, &bms_c, &bms_r, &vesc_c, &vesc_r, &pas_c, &pas_r);
+            bool bms_s = false, bms_c = false, bms_r = false;
+            bool vesc_s = false, vesc_c = false, vesc_r = false;
+            bool pas_s = false, pas_c = false, pas_r = false;
+            scan_managed_objects(conn, user_disc,
+                                 &bms_s, &bms_c, &bms_r,
+                                 &vesc_s, &vesc_c, &vesc_r,
+                                 &pas_s, &pas_c, &pas_r);
+
+            pthread_mutex_lock(&s_lock);
+            bool need_bms_scan  = s_bms.bound  && !bms_c  && !bms_s;
+            bool need_vesc_scan = s_vesc.bound && !vesc_c && !vesc_s;
+            bool need_pas_scan  = s_pas.bound  && !pas_c  && !pas_s;
+            pthread_mutex_unlock(&s_lock);
+
+            bool need_any_scan = need_bms_scan || need_vesc_scan || need_pas_scan;
+            if (auto_disc && !need_any_scan) {
+                /* All bound devices are now in BlueZ cache — stop auto-scan immediately so Connect runs */
+                auto_scan_until_ms = 0;
+                if (s_discovery_active) {
+                    dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1500);
+                    s_discovery_active = false;
+                    fprintf(stderr, "rpi_ble_central: bound device rediscovered, stopping auto-scan\n");
+                }
+                want_disc = false;
+            } else if (!want_disc && need_any_scan &&
+                       (last_auto_scan_ms == 0 || (now - last_auto_scan_ms) >= 10000U)) {
+                /* Bound peer missing from BlueZ ObjectManager (reboot / cache expiry):
+                 * run a short 5s LE scan so BlueZ recreates the Device1 object. */
+                last_auto_scan_ms = now ? now : 1;
+                auto_scan_until_ms = now + 5000U;
+            }
+
             if (!want_disc) {
-                service_peer(conn, &s_bms,  "JK-BMS", bms_c,  bms_r,  now, true);
-                service_peer(conn, &s_vesc, "VESC",   vesc_c, vesc_r, now, false);
-                service_peer(conn, &s_pas,  "PAS",    pas_c,  pas_r,  now, false);
+                service_peer(conn, &s_bms,  "JK-BMS", bms_s,  bms_c,  bms_r,  now, true);
+                service_peer(conn, &s_vesc, "VESC",   vesc_s, vesc_c, vesc_r, now, false);
+                service_peer(conn, &s_pas,  "PAS",    pas_s,  pas_c,  pas_r,  now, false);
             }
         } else if (!want_disc) {
             /* Fast 150ms VESC BLE polling when already connected & subscribed */
             if (s_vesc.connected && s_vesc.subscribed) {
-                service_peer(conn, &s_vesc, "VESC", true, true, now, false);
+                service_peer(conn, &s_vesc, "VESC", true, true, true, now, false);
             }
         }
     }
@@ -1099,6 +1150,7 @@ static void *central_thread(void *arg)
     dbus_connection_unref(conn);
     return NULL;
 }
+#endif /* !RPI_UNIT_TEST */
 
 void rpi_ble_central_start(void)
 {
@@ -1118,9 +1170,11 @@ void rpi_ble_central_start(void)
     pthread_mutex_unlock(&s_lock);
 
     s_running = true;
+#ifndef RPI_UNIT_TEST
     if (pthread_create(&s_tid, NULL, central_thread, NULL) == 0) {
         s_started = true;
     }
+#endif
 }
 
 void rpi_ble_central_stop(void)
@@ -1393,3 +1447,46 @@ void ble_speed_get(ble_speed_state_t *out)
     pthread_mutex_unlock(&s_lock);
     out->battery = 0xFF;
 }
+
+#ifdef RPI_UNIT_TEST
+void rpi_ble_test_reset(void)
+{
+    pthread_mutex_lock(&s_lock);
+    memset(&s_bms, 0, sizeof s_bms);
+    memset(&s_vesc, 0, sizeof s_vesc);
+    memset(&s_pas, 0, sizeof s_pas);
+    memset(&s_bms_telem, 0, sizeof s_bms_telem);
+    s_bms_telem.soc = NAN;
+    s_bms_telem.remaining_ah = NAN;
+    s_bms_telem.full_ah = NAN;
+    s_bms_telem.temp1 = s_bms_telem.temp2 = s_bms_telem.temp_mos = NAN;
+    s_bms_telem.soh = NAN;
+    s_jk_len = 0;
+    s_vesc_rx_len = 0;
+    s_pas_centi_rpm = 0;
+    s_scan_mask = 0;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void rpi_ble_test_jk_feed(const uint8_t *data, size_t len)
+{
+    jk_feed_bytes(data, len);
+}
+
+void rpi_ble_test_vesc_feed(const uint8_t *data, size_t len)
+{
+    vesc_ble_feed_bytes(data, len);
+}
+
+void rpi_ble_test_set_pas_sample(bool bound, bool connected, bool subscribed,
+                                 int16_t centi_rpm, uint32_t rx_ms)
+{
+    pthread_mutex_lock(&s_lock);
+    s_pas.bound      = bound;
+    s_pas.connected  = connected;
+    s_pas.subscribed = subscribed;
+    s_pas.last_rx_ms = rx_ms;
+    s_pas_centi_rpm  = centi_rpm;
+    pthread_mutex_unlock(&s_lock);
+}
+#endif

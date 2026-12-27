@@ -107,7 +107,15 @@ void vesc_ui_init(void) { }
 /* -------------------------------------------------------------- PAS + speed */
 
 #include "rpi_vesc.h"
+#include "rpi_tick.h"
+#include "settings_wrapper.h"
+#include "vesc_can/buffer.h"
+#include <pthread.h>
 #include <unistd.h>
+
+#ifndef COMM_CUSTOM_APP_DATA
+#define COMM_CUSTOM_APP_DATA 36
+#endif
 
 static pas_settings_t s_pas = {
     .enabled = false, .reverse = false, .level = 1, .level_count = 5,
@@ -180,19 +188,7 @@ static vesc_setup_values_t s_rt;
 
 const vesc_setup_values_t *vesc_rt_data_get_latest(void)
 {
-    memset(&s_rt, 0, sizeof s_rt);
-    float spd = 0.0f, volts = 0.0f, rem_ah = 0.0f;
-    int soc = -1;
-    bool ok = false;
-    rpi_vesc_get_hud(&spd, NULL, NULL, NULL);
-    rpi_vesc_get_battery_pack(&soc, &volts, &rem_ah, &ok);
-    if (ok) {
-        s_rt.speed         = spd / 3.6f;
-        s_rt.v_in          = volts;
-        s_rt.battery_level = (soc >= 0) ? ((float)soc / 100.0f) : 0.0f;
-        s_rt.uptime_ms     = lv_tick_get();
-        s_rt.rx_time       = lv_tick_get();
-    }
+    rpi_vesc_fill_setup_values(&s_rt);
     return &s_rt;
 }
 
@@ -202,23 +198,143 @@ void     vesc_rt_data_start(void) { }
 void     vesc_rt_data_stop(void) { }
 void     vesc_rt_data_request(void) { }
 float    vesc_rt_data_get_speed_kmh(void) { float spd = 0.0f; rpi_vesc_get_hud(&spd, NULL, NULL, NULL); return spd; }
-float    vesc_rt_data_get_trip_km(void) { return s_trip_km; }
-float    vesc_rt_data_get_odometer_km(void) { return s_odo_km; }
-float    vesc_rt_data_get_efficiency_whkm(void) { return 0.0f; }
-float    vesc_rt_data_get_amp_hours(void) { return 0.0f; }
-uint32_t vesc_rt_data_get_uptime_ms(void) { return lv_tick_get(); }
+float    vesc_rt_data_get_trip_km(void) { rpi_vesc_fill_setup_values(&s_rt); return s_rt.tachometer_abs / 1000.0f; }
+float    vesc_rt_data_get_odometer_km(void) { return odo_persist_get_km(); }
+float    vesc_rt_data_get_efficiency_whkm(void)
+{
+    rpi_vesc_fill_setup_values(&s_rt);
+    float km = s_rt.tachometer_abs / 1000.0f;
+    float wh = s_rt.watt_hours - s_rt.watt_hours_charged;
+    return (km > 0.05f && wh > 0.0f) ? (wh / km) : 0.0f;
+}
+float    vesc_rt_data_get_amp_hours(void) { rpi_vesc_fill_setup_values(&s_rt); return s_rt.amp_hours; }
+uint32_t vesc_rt_data_get_uptime_ms(void) { rpi_vesc_fill_setup_values(&s_rt); return s_rt.uptime_ms; }
 
-/* components/dev_settings/vesc_odo_persist.c is not compiled into the host
- * build; the odometer dialog and the speed screen stand in on s_odo_km. */
-void     odo_persist_init(void) { }
-void     odo_persist_seed_m(uint32_t odo_m) { (void)odo_m; }
-void     odo_persist_update(uint32_t vesc_odometer_m) { (void)vesc_odometer_m; }
-uint32_t odo_persist_get_m(void) { return (uint32_t)(s_odo_km * 1000.0f); }
-float    odo_persist_get_km(void) { return s_odo_km; }
-bool     odo_persist_has_base(void) { return true; }
-void     odo_persist_set_km(float km) { if (km >= 0.0f) s_odo_km = km; }
-bool     odo_persist_checkpoint_due(void) { return false; }
-void     odo_persist_checkpoint_taken(void) { }
+/* ------------------------------------------------ Odometer persistence (/vescfs/odometer.conf) */
+
+#define ODO_CONF_PATH     "/vescfs/odometer.conf"
+#define ODO_CONF_TMP_PATH "/vescfs/odometer.conf.tmp"
+
+static pthread_mutex_t s_odo_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool            s_odo_loaded = false;
+static bool            s_odo_has_base = false;
+static uint32_t        s_odo_m = 0;
+static uint32_t        s_saved_odo_m = 0;
+static bool            s_have_last_vesc_odo = false;
+static uint32_t        s_last_vesc_odo_m = 0;
+
+static void odo_save_locked(void)
+{
+    FILE *f = fopen(ODO_CONF_TMP_PATH, "w");
+    if (!f) return;
+    fprintf(f, "odo_m=%u\n", (unsigned)s_odo_m);
+    fclose(f);
+    rename(ODO_CONF_TMP_PATH, ODO_CONF_PATH);
+    s_saved_odo_m = s_odo_m;
+}
+
+static void odo_load_locked(void)
+{
+    if (s_odo_loaded) return;
+    s_odo_loaded = true;
+    FILE *f = fopen(ODO_CONF_PATH, "r");
+    if (!f) return;
+    char line[64];
+    while (fgets(line, sizeof(line), f)) {
+        unsigned val = 0;
+        if (sscanf(line, "odo_m=%u", &val) == 1) {
+            s_odo_m = (uint32_t)val;
+            s_saved_odo_m = s_odo_m;
+            s_odo_km = (float)s_odo_m / 1000.0f;
+            s_odo_has_base = true;
+        }
+    }
+    fclose(f);
+}
+
+void odo_persist_init(void)
+{
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    pthread_mutex_unlock(&s_odo_lock);
+}
+
+void odo_persist_seed_m(uint32_t odo_m)
+{
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    if (!s_odo_has_base && odo_m > 0U) {
+        s_odo_m = odo_m;
+        s_odo_km = (float)s_odo_m / 1000.0f;
+        s_odo_has_base = true;
+        odo_save_locked();
+    }
+    pthread_mutex_unlock(&s_odo_lock);
+}
+
+void odo_persist_update(uint32_t vesc_odometer_m)
+{
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    if (!s_odo_has_base && vesc_odometer_m > 0U) {
+        s_odo_m = vesc_odometer_m;
+        s_odo_km = (float)s_odo_m / 1000.0f;
+        s_odo_has_base = true;
+        odo_save_locked();
+    } else if (s_have_last_vesc_odo && vesc_odometer_m > s_last_vesc_odo_m) {
+        uint32_t delta = vesc_odometer_m - s_last_vesc_odo_m;
+        if (delta < 50000U) {
+            s_odo_m += delta;
+            s_odo_km = (float)s_odo_m / 1000.0f;
+            if (s_odo_m - s_saved_odo_m >= 100U) {
+                odo_save_locked();
+            }
+        }
+    }
+    if (vesc_odometer_m > 0U || s_have_last_vesc_odo) {
+        s_last_vesc_odo_m = vesc_odometer_m;
+        s_have_last_vesc_odo = true;
+    }
+    pthread_mutex_unlock(&s_odo_lock);
+}
+
+uint32_t odo_persist_get_m(void)
+{
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    uint32_t m = s_odo_m;
+    pthread_mutex_unlock(&s_odo_lock);
+    return m;
+}
+
+float odo_persist_get_km(void)
+{
+    return (float)odo_persist_get_m() / 1000.0f;
+}
+
+bool odo_persist_has_base(void)
+{
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    bool b = s_odo_has_base;
+    pthread_mutex_unlock(&s_odo_lock);
+    return b;
+}
+
+void odo_persist_set_km(float km)
+{
+    if (km < 0.0f || !isfinite(km)) return;
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    s_odo_m = (uint32_t)(km * 1000.0f + 0.5f);
+    s_odo_km = (float)s_odo_m / 1000.0f;
+    s_odo_has_base = true;
+    odo_save_locked();
+    pthread_mutex_unlock(&s_odo_lock);
+}
+
+bool odo_persist_checkpoint_due(void) { return false; }
+void odo_persist_checkpoint_taken(void) { }
 
 static vesc_io_data_t s_io;
 static bool s_io_active;
@@ -234,27 +350,243 @@ const vesc_io_data_t *vesc_io_data_get_latest(void)
     return &s_io;
 }
 
-/* ------------------------------------------------------------- LISP panel (no fake controls) */
+/* ----------------------------------------------------- LISP panel + dash (COMM_CUSTOM_APP_DATA) */
+
+static pthread_mutex_t s_vlp_lock = PTHREAD_MUTEX_INITIALIZER;
+static vlp_model_t     s_vlp_model;
+static bool            s_vlp_have_ui = false;
+static vlp_dash_t      s_vlp_dash;
+static uint32_t        s_vlp_dash_rx_ms = 0;
+static volatile bool   s_vlp_enabled = false;
+static volatile bool   s_vlp_paused = false;
+
+typedef struct { uint8_t id; float value; } rpi_vlp_action_t;
+#define RPI_VLP_Q_CAP 8
+static rpi_vlp_action_t s_vlp_q[RPI_VLP_Q_CAP];
+static int              s_vlp_q_head = 0, s_vlp_q_tail = 0;
+
+static void vlp_send_req(uint8_t msg, uint8_t ctrl_id, float value, bool has_action)
+{
+    uint8_t buf[16];
+    int32_t ind = 0;
+    buf[ind++] = COMM_CUSTOM_APP_DATA;
+    buf[ind++] = VLP_MAGIC0;
+    buf[ind++] = VLP_MAGIC1;
+    buf[ind++] = msg;
+    buf[ind++] = settings_wrapper_get_controller_id();
+    if (has_action) {
+        buf[ind++] = ctrl_id;
+        buffer_append_float32(buf, value, VLP_SCALE, &ind);
+    }
+    rpi_vesc_send_payload(buf, (size_t)ind, false);
+}
+
+static void vlp_parse_ui_desc(const uint8_t *data, unsigned int len, int32_t ind)
+{
+    static vlp_model_t m;
+    memset(&m, 0, sizeof(m));
+    if (ind + 2 > (int)len) return;
+    m.version = data[ind++];
+    uint8_t count = data[ind++];
+
+    for (uint8_t i = 0; i < count && m.count < VLP_MAX_CTRLS; i++) {
+        if (ind + 2 > (int)len) break;
+        vlp_ctrl_t *c = &m.ctrl[m.count];
+        c->id   = data[ind++];
+        c->type = data[ind++];
+        buffer_get_string(data, (int)len, c->label, sizeof(c->label), &ind);
+
+        switch (c->type) {
+        case VLP_CTRL_TOGGLE:
+            if (ind + 1 > (int)len) return;
+            c->value = data[ind++] ? 1.0f : 0.0f;
+            break;
+        case VLP_CTRL_BUTTON:
+            break;
+        case VLP_CTRL_NUMBER:
+            if (ind + 16 > (int)len) return;
+            c->vmin  = buffer_get_float32(data, VLP_SCALE, &ind);
+            c->vmax  = buffer_get_float32(data, VLP_SCALE, &ind);
+            c->vstep = buffer_get_float32(data, VLP_SCALE, &ind);
+            c->value = buffer_get_float32(data, VLP_SCALE, &ind);
+            buffer_get_string(data, (int)len, c->suffix, sizeof(c->suffix), &ind);
+            break;
+        case VLP_CTRL_LABEL:
+            if (ind + 4 > (int)len) return;
+            c->value = buffer_get_float32(data, VLP_SCALE, &ind);
+            buffer_get_string(data, (int)len, c->suffix, sizeof(c->suffix), &ind);
+            break;
+        default:
+            goto commit;
+        }
+        m.count++;
+    }
+
+commit:
+    pthread_mutex_lock(&s_vlp_lock);
+    uint32_t ui = s_vlp_model.ui_epoch, st = s_vlp_model.state_epoch;
+    s_vlp_model = m;
+    s_vlp_model.ui_epoch    = ui + 1;
+    s_vlp_model.state_epoch = st + 1;
+    s_vlp_have_ui = true;
+    pthread_mutex_unlock(&s_vlp_lock);
+}
+
+static void vlp_parse_state(const uint8_t *data, unsigned int len, int32_t ind)
+{
+    if (ind + 1 > (int)len) return;
+    uint8_t count = data[ind++];
+
+    pthread_mutex_lock(&s_vlp_lock);
+    bool changed = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (ind + 5 > (int)len) break;
+        uint8_t id = data[ind++];
+        float v = buffer_get_float32(data, VLP_SCALE, &ind);
+        for (uint8_t k = 0; k < s_vlp_model.count; k++) {
+            if (s_vlp_model.ctrl[k].id == id) {
+                s_vlp_model.ctrl[k].value = v;
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (changed) s_vlp_model.state_epoch++;
+    pthread_mutex_unlock(&s_vlp_lock);
+}
+
+static void vlp_parse_dash(const uint8_t *data, unsigned int len, int32_t ind)
+{
+    if (ind + 16 > (int)len) return;
+    int32_t ca  = buffer_get_int32(data, &ind);
+    float   cr  = buffer_get_float32(data, VLP_SCALE, &ind);
+    int32_t cp  = buffer_get_int32(data, &ind);
+    float   rpm = buffer_get_float32(data, VLP_SCALE, &ind);
+
+    pthread_mutex_lock(&s_vlp_lock);
+    s_vlp_dash.valid           = true;
+    s_vlp_dash.cruise_active   = (ca != 0);
+    s_vlp_dash.cruise_rpm      = cr;
+    s_vlp_dash.current_profile = cp / 1000;
+    s_vlp_dash.rpm_per_ms      = rpm;
+    s_vlp_dash_rx_ms           = rpi_tick_ms();
+    pthread_mutex_unlock(&s_vlp_lock);
+}
+
+void vesc_lisp_panel_process_response(const uint8_t *data, unsigned int len)
+{
+    if (!data || len < 4) return;
+    if (data[0] != COMM_CUSTOM_APP_DATA) return;
+    if (data[1] != VLP_MAGIC0 || data[2] != VLP_MAGIC1) return;
+
+    uint8_t msg = data[3];
+    int32_t ind = 4;
+    if (msg == VLP_MSG_UI_DESC) {
+        vlp_parse_ui_desc(data, len, ind);
+    } else if (msg == VLP_MSG_STATE) {
+        vlp_parse_state(data, len, ind);
+    } else if (msg == VLP_MSG_DASH) {
+        vlp_parse_dash(data, len, ind);
+    }
+}
+
 bool vesc_lisp_panel_get_model(vlp_model_t *out)
 {
-    if (out) memset(out, 0, sizeof *out);
-    return false;
+    if (!out) return false;
+    pthread_mutex_lock(&s_vlp_lock);
+    bool ok = s_vlp_have_ui;
+    if (ok) *out = s_vlp_model;
+    else memset(out, 0, sizeof(*out));
+    pthread_mutex_unlock(&s_vlp_lock);
+    return ok;
 }
 
 void vesc_lisp_panel_send_action(uint8_t ctrl_id, float value)
 {
-    (void)ctrl_id; (void)value;
+    pthread_mutex_lock(&s_vlp_lock);
+    int next = (s_vlp_q_head + 1) % RPI_VLP_Q_CAP;
+    if (next != s_vlp_q_tail) {
+        s_vlp_q[s_vlp_q_head].id    = ctrl_id;
+        s_vlp_q[s_vlp_q_head].value = value;
+        s_vlp_q_head = next;
+    }
+    pthread_mutex_unlock(&s_vlp_lock);
 }
 
-void vesc_lisp_panel_init(uint8_t id) { (void)id; }
+void vesc_lisp_panel_init(uint8_t id)
+{
+    (void)id;
+    pthread_mutex_lock(&s_vlp_lock);
+    memset(&s_vlp_model, 0, sizeof(s_vlp_model));
+    memset(&s_vlp_dash, 0, sizeof(s_vlp_dash));
+    s_vlp_have_ui = false;
+    s_vlp_dash_rx_ms = 0;
+    s_vlp_q_head = s_vlp_q_tail = 0;
+    pthread_mutex_unlock(&s_vlp_lock);
+}
+
 void vesc_lisp_panel_set_target(uint8_t id) { (void)id; }
-void vesc_lisp_panel_set_enabled(bool en) { (void)en; }
-void vesc_lisp_panel_polls_pause(bool p) { (void)p; }
-void vesc_lisp_panel_request_ui(void) { }
-void vesc_lisp_panel_request_state(void) { }
-void vesc_lisp_panel_request_dash(void) { }
-void vesc_lisp_panel_set_pas(float a) { (void)a; }
-bool vesc_lisp_panel_get_dash(vlp_dash_t *out) { if (out) memset(out, 0, sizeof *out); return false; }
+void vesc_lisp_panel_set_enabled(bool en) { s_vlp_enabled = en; }
+void vesc_lisp_panel_polls_pause(bool p) { s_vlp_paused = p; }
+void vesc_lisp_panel_request_ui(void) { vlp_send_req(VLP_MSG_REQ_UI, 0, 0.0f, false); }
+void vesc_lisp_panel_request_state(void) { vlp_send_req(VLP_MSG_REQ_STATE, 0, 0.0f, false); }
+void vesc_lisp_panel_request_dash(void) { vlp_send_req(VLP_MSG_REQ_DASH, 0, 0.0f, false); }
+
+void vesc_lisp_panel_poll_loop(void)
+{
+    if (!s_vlp_enabled || s_vlp_paused) return;
+
+    for (;;) {
+        rpi_vlp_action_t a;
+        bool has = false;
+        pthread_mutex_lock(&s_vlp_lock);
+        if (s_vlp_q_tail != s_vlp_q_head) {
+            a = s_vlp_q[s_vlp_q_tail];
+            s_vlp_q_tail = (s_vlp_q_tail + 1) % RPI_VLP_Q_CAP;
+            has = true;
+        }
+        pthread_mutex_unlock(&s_vlp_lock);
+        if (!has) break;
+        vlp_send_req(VLP_MSG_ACTION, a.id, a.value, true);
+    }
+
+    pthread_mutex_lock(&s_vlp_lock);
+    bool have_ui = s_vlp_have_ui;
+    pthread_mutex_unlock(&s_vlp_lock);
+
+    if (!have_ui) vesc_lisp_panel_request_ui();
+    else          vesc_lisp_panel_request_state();
+}
+
+void vesc_lisp_panel_dash_loop(void)
+{
+    if (s_vlp_paused) return;
+    vesc_lisp_panel_request_dash();
+}
+
+void vesc_lisp_panel_set_pas(float a)
+{
+    uint8_t buf[12];
+    int32_t ind = 0;
+    buf[ind++] = COMM_CUSTOM_APP_DATA;
+    buf[ind++] = VLP_MAGIC0;
+    buf[ind++] = VLP_MAGIC1;
+    buf[ind++] = VLP_MSG_PAS_SET;
+    buf[ind++] = settings_wrapper_get_controller_id();
+    buffer_append_float32(buf, a, VLP_SCALE, &ind);
+    rpi_vesc_send_payload(buf, (size_t)ind, true);
+}
+
+bool vesc_lisp_panel_get_dash(vlp_dash_t *out)
+{
+    if (!out) return false;
+    pthread_mutex_lock(&s_vlp_lock);
+    bool ok = s_vlp_dash.valid && ((rpi_tick_ms() - s_vlp_dash_rx_ms) < 3000U);
+    if (ok) *out = s_vlp_dash;
+    else memset(out, 0, sizeof(*out));
+    pthread_mutex_unlock(&s_vlp_lock);
+    return ok;
+}
 
 /* --------------------------------------------------------- LISP code store */
 

@@ -8,6 +8,7 @@
 #include "vesc_can/buffer.h"
 #include "vesc_can/can_scan.h"
 #include "vesc_can/crc.h"
+#include "vesc_can/vesc_lisp_panel.h"
 #include "vesc_odo_persist.h"
 #include "lvgl/lvgl.h"
 
@@ -28,7 +29,39 @@
 #include <termios.h>
 #include <unistd.h>
 
-#define COMM_GET_VALUES 4
+#define COMM_GET_VALUES                 4
+#define COMM_CUSTOM_APP_DATA            36
+#define COMM_GET_VALUES_SETUP           47
+#define COMM_GET_VALUES_SELECTIVE       50
+#define COMM_GET_VALUES_SETUP_SELECTIVE 51
+
+/* Matches components/vesc_can/vesc_rt_data.c */
+#define MASK_TEMP_MOS           (1U << 0)
+#define MASK_TEMP_MOTOR         (1U << 1)
+#define MASK_CURRENT_MOTOR      (1U << 2)
+#define MASK_CURRENT_IN         (1U << 3)
+#define MASK_DUTY_NOW           (1U << 4)
+#define MASK_RPM                (1U << 5)
+#define MASK_SPEED              (1U << 6)
+#define MASK_V_IN               (1U << 7)
+#define MASK_BATTERY_LEVEL      (1U << 8)
+#define MASK_AMP_HOURS          (1U << 9)
+#define MASK_AMP_HOURS_CHARGED  (1U << 10)
+#define MASK_WATT_HOURS         (1U << 11)
+#define MASK_WATT_HOURS_CHARGED (1U << 12)
+#define MASK_TACHOMETER         (1U << 13)
+#define MASK_TACHOMETER_ABS     (1U << 14)
+#define MASK_POSITION           (1U << 15)
+#define MASK_FAULT_CODE         (1U << 16)
+#define MASK_VESC_ID            (1U << 17)
+#define MASK_NUM_VESCS          (1U << 18)
+#define MASK_BATTERY_WH         (1U << 19)
+#define MASK_ODOMETER           (1U << 20)
+#define MASK_UPTIME_MS          (1U << 21)
+
+#define RANGE_FIELDS (MASK_WATT_HOURS | MASK_WATT_HOURS_CHARGED | MASK_TACHOMETER_ABS | MASK_BATTERY_WH)
+#define RPI_VESC_FRESH_MS 5000U
+#define RPI_RANGE_MAX_KM  999.9f
 
 /* VESC CAN extended IDs */
 #define CAN_PACKET_FILL_RX_BUFFER        5
@@ -61,10 +94,22 @@ typedef struct {
     float    current_in;
     float    duty;
     float    erpm;
+    float    speed_ms;
+    bool     has_speed;
     float    v_in;
+    float    battery_level;
+    bool     has_battery_level;
     float    amp_hours;
+    float    amp_hours_charged;
     float    watt_hours;
+    float    watt_hours_charged;
+    float    battery_wh;
+    float    tach_abs_m;
     int32_t  tach_abs;
+    uint32_t odometer_m;
+    uint32_t uptime_ms;
+    bool     has_uptime;
+    float    direct_range_km;
     uint8_t  fault;
     uint32_t last_rx_ms;
     bool     valid;
@@ -143,13 +188,31 @@ static void send_vesc_packet(int fd, const uint8_t *payload, uint16_t len)
     (void)wr;
 }
 
+static float calc_direct_range_km(float left_wh, float used_wh, float regen_wh, float distance_m)
+{
+    if (!isfinite(left_wh) || left_wh < 0.0f ||
+        !isfinite(used_wh) || used_wh < 0.0f ||
+        !isfinite(regen_wh) || regen_wh < 0.0f ||
+        !isfinite(distance_m) || distance_m < 100.0f || used_wh <= regen_wh) {
+        return NAN;
+    }
+    return fminf(left_wh * (distance_m / 1000.0f) / (used_wh - regen_wh), RPI_RANGE_MAX_KM);
+}
+
 static void parse_comm_get_values(const uint8_t *data, int len);
+static void parse_comm_get_values_setup(const uint8_t *data, int len);
 
 void rpi_vesc_feed_packet(const uint8_t *payload, int len)
 {
     if (!payload || len <= 0) return;
     if (payload[0] == COMM_GET_VALUES) {
         parse_comm_get_values(payload, len);
+    } else if (payload[0] == COMM_GET_VALUES_SETUP ||
+               payload[0] == COMM_GET_VALUES_SELECTIVE ||
+               payload[0] == COMM_GET_VALUES_SETUP_SELECTIVE) {
+        parse_comm_get_values_setup(payload, len);
+    } else if (payload[0] == COMM_CUSTOM_APP_DATA) {
+        vesc_lisp_panel_process_response(payload, (unsigned int)len);
     }
 }
 
@@ -167,27 +230,113 @@ static void parse_comm_get_values(const uint8_t *data, int len)
     float erpm       = buffer_get_float32(data, 1.0f, &ind);
     float v_in       = buffer_get_float16(data, 10.0f, &ind);
     float ah         = buffer_get_float32(data, 10000.0f, &ind);
-    ind += 4; /* ah_charged */
+    float ah_chg     = buffer_get_float32(data, 10000.0f, &ind);
     float wh         = buffer_get_float32(data, 10000.0f, &ind);
-    ind += 4; /* wh_charged */
+    float wh_chg     = buffer_get_float32(data, 10000.0f, &ind);
     ind += 4; /* tach */
     int32_t tach_abs = buffer_get_int32(data, &ind);
     uint8_t fault    = data[ind++];
 
     pthread_mutex_lock(&s_lock);
-    s_state.temp_fet      = temp_fet;
-    s_state.temp_motor    = temp_motor;
-    s_state.current_motor = curr_motor;
-    s_state.current_in    = curr_in;
-    s_state.duty          = duty;
-    s_state.erpm          = erpm;
-    s_state.v_in          = v_in;
-    s_state.amp_hours     = ah;
-    s_state.watt_hours    = wh;
-    s_state.tach_abs      = tach_abs;
-    s_state.fault         = fault;
-    s_state.last_rx_ms    = rpi_tick_ms();
-    s_state.valid         = true;
+    s_state.temp_fet           = temp_fet;
+    s_state.temp_motor         = temp_motor;
+    s_state.current_motor      = curr_motor;
+    s_state.current_in         = curr_in;
+    s_state.duty               = duty;
+    s_state.erpm               = erpm;
+    s_state.v_in               = v_in;
+    s_state.amp_hours          = ah;
+    s_state.amp_hours_charged  = ah_chg;
+    s_state.watt_hours         = wh;
+    s_state.watt_hours_charged = wh_chg;
+    s_state.tach_abs           = tach_abs;
+    s_state.fault              = fault;
+    s_state.last_rx_ms         = rpi_tick_ms();
+    s_state.valid              = true;
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void parse_comm_get_values_setup(const uint8_t *data, int len)
+{
+    if (len < 1) return;
+    uint8_t cmd = data[0];
+    int32_t ind = 1;
+    uint32_t mask = 0xFFFFFFFFu;
+    if (cmd != COMM_GET_VALUES_SETUP) {
+        if (len < 5) return;
+        mask = buffer_get_uint32(data, &ind);
+    }
+
+    pthread_mutex_lock(&s_lock);
+    uint32_t range_fields = 0;
+    if ((mask & MASK_TEMP_MOS) && ind + 2 <= len)
+        s_state.temp_fet = buffer_get_float16(data, 1e1f, &ind);
+    if ((mask & MASK_TEMP_MOTOR) && ind + 2 <= len)
+        s_state.temp_motor = buffer_get_float16(data, 1e1f, &ind);
+    if ((mask & MASK_CURRENT_MOTOR) && ind + 4 <= len)
+        s_state.current_motor = buffer_get_float32(data, 1e2f, &ind);
+    if ((mask & MASK_CURRENT_IN) && ind + 4 <= len)
+        s_state.current_in = buffer_get_float32(data, 1e2f, &ind);
+    if ((mask & MASK_DUTY_NOW) && ind + 2 <= len)
+        s_state.duty = buffer_get_float16(data, 1e3f, &ind);
+    if ((mask & MASK_RPM) && ind + 4 <= len)
+        s_state.erpm = buffer_get_float32(data, 1e0f, &ind);
+    if ((mask & MASK_SPEED) && ind + 4 <= len) {
+        s_state.speed_ms  = buffer_get_float32(data, 1e3f, &ind);
+        s_state.has_speed = true;
+    }
+    if ((mask & MASK_V_IN) && ind + 2 <= len)
+        s_state.v_in = buffer_get_float16(data, 1e1f, &ind);
+    if ((mask & MASK_BATTERY_LEVEL) && ind + 2 <= len) {
+        s_state.battery_level     = buffer_get_float16(data, 1e3f, &ind);
+        s_state.has_battery_level = true;
+    }
+    if ((mask & MASK_AMP_HOURS) && ind + 4 <= len)
+        s_state.amp_hours = buffer_get_float32(data, 1e4f, &ind);
+    if ((mask & MASK_AMP_HOURS_CHARGED) && ind + 4 <= len)
+        s_state.amp_hours_charged = buffer_get_float32(data, 1e4f, &ind);
+    if ((mask & MASK_WATT_HOURS) && ind + 4 <= len) {
+        s_state.watt_hours = buffer_get_float32(data, 1e4f, &ind);
+        range_fields |= MASK_WATT_HOURS;
+    }
+    if ((mask & MASK_WATT_HOURS_CHARGED) && ind + 4 <= len) {
+        s_state.watt_hours_charged = buffer_get_float32(data, 1e4f, &ind);
+        range_fields |= MASK_WATT_HOURS_CHARGED;
+    }
+    if ((mask & MASK_TACHOMETER) && ind + 4 <= len)
+        ind += 4;
+    if ((mask & MASK_TACHOMETER_ABS) && ind + 4 <= len) {
+        s_state.tach_abs_m = buffer_get_float32(data, 1e3f, &ind);
+        s_state.tach_abs   = (int32_t)s_state.tach_abs_m;
+        range_fields |= MASK_TACHOMETER_ABS;
+    }
+    if ((mask & MASK_POSITION) && ind + 4 <= len)
+        ind += 4;
+    if ((mask & MASK_FAULT_CODE) && ind + 1 <= len)
+        s_state.fault = data[ind++];
+    if ((mask & MASK_VESC_ID) && ind + 1 <= len)
+        ind += 1;
+    if ((mask & MASK_NUM_VESCS) && ind + 1 <= len)
+        ind += 1;
+    if ((mask & MASK_BATTERY_WH) && ind + 4 <= len) {
+        s_state.battery_wh = buffer_get_float32(data, 1e3f, &ind);
+        range_fields |= MASK_BATTERY_WH;
+    }
+    if ((mask & MASK_ODOMETER) && ind + 4 <= len)
+        s_state.odometer_m = buffer_get_uint32(data, &ind);
+    if ((mask & MASK_UPTIME_MS) && ind + 4 <= len) {
+        s_state.uptime_ms  = buffer_get_uint32(data, &ind);
+        s_state.has_uptime = true;
+    }
+
+    if (cmd != COMM_GET_VALUES_SELECTIVE && range_fields == RANGE_FIELDS) {
+        s_state.direct_range_km = calc_direct_range_km(
+            s_state.battery_wh, s_state.watt_hours,
+            s_state.watt_hours_charged, s_state.tach_abs_m);
+    }
+
+    s_state.last_rx_ms = rpi_tick_ms();
+    s_state.valid      = true;
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -208,8 +357,28 @@ static void *usb_thread(void *arg)
             rx_len = 0;
         }
 
-        uint8_t req = COMM_GET_VALUES;
-        send_vesc_packet(fd, &req, 1);
+        uint32_t mask =
+            MASK_AMP_HOURS | MASK_AMP_HOURS_CHARGED |
+            MASK_TEMP_MOS | MASK_TEMP_MOTOR |
+            MASK_CURRENT_MOTOR | MASK_CURRENT_IN |
+            MASK_DUTY_NOW | MASK_RPM |
+            MASK_BATTERY_LEVEL | MASK_SPEED | MASK_V_IN |
+            MASK_WATT_HOURS | MASK_WATT_HOURS_CHARGED |
+            MASK_TACHOMETER_ABS | MASK_FAULT_CODE |
+            MASK_BATTERY_WH | MASK_ODOMETER | MASK_UPTIME_MS;
+        uint8_t req[5];
+        int32_t rind = 0;
+        req[rind++] = COMM_GET_VALUES_SETUP_SELECTIVE;
+        buffer_append_uint32(req, mask, &rind);
+        send_vesc_packet(fd, req, (uint16_t)rind);
+
+        static uint32_t s_usb_vlp_ms = 0;
+        uint32_t now_usb = rpi_tick_ms();
+        if (now_usb - s_usb_vlp_ms >= 250U) {
+            s_usb_vlp_ms = now_usb;
+            vesc_lisp_panel_dash_loop();
+            vesc_lisp_panel_poll_loop();
+        }
 
         struct timeval tv = { .tv_sec = 0, .tv_usec = 50000 };
         fd_set rfds;
@@ -245,7 +414,7 @@ static void *usb_thread(void *arg)
                     if (rx[total - 1] == 3) {
                         uint16_t got_crc = ((uint16_t)rx[hdr + plen] << 8) | rx[hdr + plen + 1];
                         if (crc16(rx + hdr, (unsigned int)plen) == got_crc) {
-                            parse_comm_get_values(rx + hdr, (int)plen);
+                            rpi_vesc_feed_packet(rx + hdr, (int)plen);
                         }
                     }
                     memmove(rx, rx + total, rx_len - total);
@@ -259,6 +428,117 @@ static void *usb_thread(void *arg)
     return NULL;
 }
 
+static void process_can_frame(const struct can_frame *cf)
+{
+    if (!cf || !(cf->can_id & CAN_EFF_FLAG)) return;
+
+    uint32_t eid = cf->can_id & CAN_EFF_MASK;
+    uint8_t  node_id = (uint8_t)(eid & 0xFF);
+    uint8_t  pkt_id  = (uint8_t)((eid >> 8) & 0xFF);
+    uint8_t  my_id   = settings_wrapper_get_controller_id();
+
+    /* Reassemble VESC CAN responses addressed to our display controller_id -> BLE NUS TX */
+    if (node_id == my_id &&
+        (pkt_id == CAN_PACKET_FILL_RX_BUFFER || pkt_id == CAN_PACKET_FILL_RX_BUFFER_LONG ||
+         pkt_id == CAN_PACKET_PROCESS_RX_BUFFER || pkt_id == CAN_PACKET_PROCESS_SHORT_BUFFER)) {
+        if (pkt_id == CAN_PACKET_FILL_RX_BUFFER && cf->can_dlc >= 2) {
+            size_t ofs = cf->data[0];
+            size_t cnt = (size_t)cf->can_dlc - 1U;
+            if (ofs + cnt <= sizeof(s_can_rx_reasm)) {
+                memcpy(s_can_rx_reasm + ofs, cf->data + 1, cnt);
+            }
+        } else if (pkt_id == CAN_PACKET_FILL_RX_BUFFER_LONG && cf->can_dlc >= 3) {
+            size_t ofs = ((size_t)cf->data[0] << 8) | cf->data[1];
+            size_t cnt = (size_t)cf->can_dlc - 2U;
+            if (ofs + cnt <= sizeof(s_can_rx_reasm)) {
+                memcpy(s_can_rx_reasm + ofs, cf->data + 2, cnt);
+            }
+        } else if (pkt_id == CAN_PACKET_PROCESS_RX_BUFFER && cf->can_dlc >= 6) {
+            uint16_t plen = ((uint16_t)cf->data[2] << 8) | cf->data[3];
+            uint16_t rcrc = ((uint16_t)cf->data[4] << 8) | cf->data[5];
+            if (plen > 0 && plen <= sizeof(s_can_rx_reasm) && crc16(s_can_rx_reasm, plen) == rcrc) {
+                /* Feed local dashboard telemetry (COMM_GET_VALUES over CAN) */
+                rpi_vesc_feed_packet(s_can_rx_reasm, (int)plen);
+
+                uint8_t pkt[2056];
+                size_t pos = 0;
+                if (plen <= 255) { pkt[pos++] = 2; pkt[pos++] = (uint8_t)plen; }
+                else { pkt[pos++] = 3; pkt[pos++] = (uint8_t)(plen >> 8); pkt[pos++] = (uint8_t)(plen & 0xFF); }
+                memcpy(pkt + pos, s_can_rx_reasm, plen);
+                pos += plen;
+                pkt[pos++] = (uint8_t)(rcrc >> 8);
+                pkt[pos++] = (uint8_t)(rcrc & 0xFF);
+                pkt[pos++] = 3;
+                rpi_ble_gatt_notify_nus_tx(pkt, pos);
+            }
+        } else if (pkt_id == CAN_PACKET_PROCESS_SHORT_BUFFER && cf->can_dlc >= 3) {
+            size_t plen = (size_t)cf->can_dlc - 2U;
+            uint16_t c = crc16(cf->data + 2, (uint32_t)plen);
+            uint8_t pkt[16];
+            pkt[0] = 2; pkt[1] = (uint8_t)plen;
+            memcpy(pkt + 2, cf->data + 2, plen);
+            pkt[2 + plen] = (uint8_t)(c >> 8);
+            pkt[3 + plen] = (uint8_t)(c & 0xFF);
+            pkt[4 + plen] = 3;
+            rpi_ble_gatt_notify_nus_tx(pkt, plen + 5U);
+        }
+        return;
+    }
+
+    uint8_t  target  = settings_wrapper_get_target_vesc_id();
+    if (target != 255 && node_id != target) return;
+
+    int32_t ind = 0;
+    pthread_mutex_lock(&s_lock);
+    switch (pkt_id) {
+    case CAN_PACKET_STATUS:
+        if (cf->can_dlc >= 8) {
+            s_state.erpm          = (float)buffer_get_int32(cf->data, &ind);
+            s_state.current_motor = buffer_get_float16(cf->data, 10.0f, &ind);
+            s_state.duty          = buffer_get_float16(cf->data, 1000.0f, &ind);
+            s_state.last_rx_ms    = rpi_tick_ms();
+            s_state.valid         = true;
+        }
+        break;
+    case CAN_PACKET_STATUS_2:
+        if (cf->can_dlc >= 4) {
+            s_state.amp_hours = buffer_get_float32(cf->data, 10000.0f, &ind);
+            if (cf->can_dlc >= 8) {
+                s_state.amp_hours_charged = buffer_get_float32(cf->data, 10000.0f, &ind);
+            }
+            s_state.last_rx_ms = rpi_tick_ms();
+        }
+        break;
+    case CAN_PACKET_STATUS_3:
+        if (cf->can_dlc >= 4) {
+            s_state.watt_hours = buffer_get_float32(cf->data, 10000.0f, &ind);
+            if (cf->can_dlc >= 8) {
+                s_state.watt_hours_charged = buffer_get_float32(cf->data, 10000.0f, &ind);
+            }
+            s_state.last_rx_ms = rpi_tick_ms();
+        }
+        break;
+    case CAN_PACKET_STATUS_4:
+        if (cf->can_dlc >= 6) {
+            s_state.temp_fet   = buffer_get_float16(cf->data, 10.0f, &ind);
+            s_state.temp_motor = buffer_get_float16(cf->data, 10.0f, &ind);
+            s_state.current_in = buffer_get_float16(cf->data, 10.0f, &ind);
+            s_state.last_rx_ms = rpi_tick_ms();
+        }
+        break;
+    case CAN_PACKET_STATUS_5:
+        if (cf->can_dlc >= 6) {
+            s_state.tach_abs = buffer_get_int32(cf->data, &ind);
+            s_state.v_in     = buffer_get_float16(cf->data, 10.0f, &ind);
+            s_state.last_rx_ms = rpi_tick_ms();
+        }
+        break;
+    default:
+        break;
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
 static void *can_thread(void *arg)
 {
     (void)arg;
@@ -267,6 +547,7 @@ static void *can_thread(void *arg)
 
     int sock = -1;
     uint32_t last_poll_ms = 0;
+    uint32_t last_vlp_ms  = 0;
     while (s_running) {
         if (s_can_scan_active) {
             if (sock >= 0) {
@@ -305,7 +586,8 @@ static void *can_thread(void *arg)
             fprintf(stderr, "rpi_vesc: bound SocketCAN %s\n", ifname);
         }
 
-        /* Actively poll COMM_GET_VALUES over CAN every 250 ms when in CAN mode */
+        /* Actively poll COMM_GET_VALUES_SETUP_SELECTIVE over CAN every 250 ms when in CAN mode
+         * (matches ESP32-P4 vesc_rt_data_request() so battery_level, regen Ah, Wh, speed & odo arrive). */
         uint32_t now_ms = rpi_tick_ms();
         if (!settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
             (now_ms - last_poll_ms) >= 250U) {
@@ -313,10 +595,31 @@ static void *can_thread(void *arg)
             uint8_t target = settings_wrapper_get_target_vesc_id();
             uint8_t my_id  = settings_wrapper_get_controller_id();
             if (target != 255) {
-                uint8_t req[3] = { my_id, 0, COMM_GET_VALUES };
+                uint32_t mask =
+                    MASK_AMP_HOURS | MASK_AMP_HOURS_CHARGED |
+                    MASK_TEMP_MOS | MASK_TEMP_MOTOR |
+                    MASK_CURRENT_MOTOR | MASK_CURRENT_IN |
+                    MASK_DUTY_NOW | MASK_RPM |
+                    MASK_BATTERY_LEVEL | MASK_SPEED | MASK_V_IN |
+                    MASK_WATT_HOURS | MASK_WATT_HOURS_CHARGED |
+                    MASK_TACHOMETER_ABS | MASK_FAULT_CODE |
+                    MASK_BATTERY_WH | MASK_ODOMETER | MASK_UPTIME_MS;
+                uint8_t req[7];
+                int32_t ind = 0;
+                req[ind++] = my_id;
+                req[ind++] = 0;
+                req[ind++] = COMM_GET_VALUES_SETUP_SELECTIVE;
+                buffer_append_uint32(req, mask, &ind);
                 send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_SHORT_BUFFER << 8) | target,
-                                   req, sizeof(req));
+                                   req, (uint8_t)ind);
             }
+        } else if (!settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
+                   (now_ms - last_poll_ms) >= 120U &&
+                   (now_ms - last_vlp_ms) >= 250U) {
+            /* Interleave LISP dash/panel polls between RT polls so reassembly buffers never collide */
+            last_vlp_ms = now_ms;
+            vesc_lisp_panel_dash_loop();
+            vesc_lisp_panel_poll_loop();
         }
 
         struct timeval tv = { .tv_sec = 0, .tv_usec = 100000 };
@@ -334,107 +637,7 @@ static void *can_thread(void *arg)
             sock = -1;
             continue;
         }
-        if (!(cf.can_id & CAN_EFF_FLAG)) continue;
-
-        uint32_t eid = cf.can_id & CAN_EFF_MASK;
-        uint8_t  node_id = (uint8_t)(eid & 0xFF);
-        uint8_t  pkt_id  = (uint8_t)((eid >> 8) & 0xFF);
-        uint8_t  my_id   = settings_wrapper_get_controller_id();
-
-        /* Reassemble VESC CAN responses addressed to our display controller_id -> BLE NUS TX */
-        if (node_id == my_id &&
-            (pkt_id == CAN_PACKET_FILL_RX_BUFFER || pkt_id == CAN_PACKET_FILL_RX_BUFFER_LONG ||
-             pkt_id == CAN_PACKET_PROCESS_RX_BUFFER || pkt_id == CAN_PACKET_PROCESS_SHORT_BUFFER)) {
-            if (pkt_id == CAN_PACKET_FILL_RX_BUFFER && cf.can_dlc >= 2) {
-                size_t ofs = cf.data[0];
-                size_t cnt = (size_t)cf.can_dlc - 1U;
-                if (ofs + cnt <= sizeof(s_can_rx_reasm)) {
-                    memcpy(s_can_rx_reasm + ofs, cf.data + 1, cnt);
-                }
-            } else if (pkt_id == CAN_PACKET_FILL_RX_BUFFER_LONG && cf.can_dlc >= 3) {
-                size_t ofs = ((size_t)cf.data[0] << 8) | cf.data[1];
-                size_t cnt = (size_t)cf.can_dlc - 2U;
-                if (ofs + cnt <= sizeof(s_can_rx_reasm)) {
-                    memcpy(s_can_rx_reasm + ofs, cf.data + 2, cnt);
-                }
-            } else if (pkt_id == CAN_PACKET_PROCESS_RX_BUFFER && cf.can_dlc >= 6) {
-                uint16_t plen = ((uint16_t)cf.data[2] << 8) | cf.data[3];
-                uint16_t rcrc = ((uint16_t)cf.data[4] << 8) | cf.data[5];
-                if (plen > 0 && plen <= sizeof(s_can_rx_reasm) && crc16(s_can_rx_reasm, plen) == rcrc) {
-                    /* Feed local dashboard telemetry (COMM_GET_VALUES over CAN) */
-                    rpi_vesc_feed_packet(s_can_rx_reasm, (int)plen);
-
-                    uint8_t pkt[2056];
-                    size_t pos = 0;
-                    if (plen <= 255) { pkt[pos++] = 2; pkt[pos++] = (uint8_t)plen; }
-                    else { pkt[pos++] = 3; pkt[pos++] = (uint8_t)(plen >> 8); pkt[pos++] = (uint8_t)(plen & 0xFF); }
-                    memcpy(pkt + pos, s_can_rx_reasm, plen);
-                    pos += plen;
-                    pkt[pos++] = (uint8_t)(rcrc >> 8);
-                    pkt[pos++] = (uint8_t)(rcrc & 0xFF);
-                    pkt[pos++] = 3;
-                    rpi_ble_gatt_notify_nus_tx(pkt, pos);
-                }
-            } else if (pkt_id == CAN_PACKET_PROCESS_SHORT_BUFFER && cf.can_dlc >= 3) {
-                size_t plen = (size_t)cf.can_dlc - 2U;
-                uint16_t c = crc16(cf.data + 2, (uint32_t)plen);
-                uint8_t pkt[16];
-                pkt[0] = 2; pkt[1] = (uint8_t)plen;
-                memcpy(pkt + 2, cf.data + 2, plen);
-                pkt[2 + plen] = (uint8_t)(c >> 8);
-                pkt[3 + plen] = (uint8_t)(c & 0xFF);
-                pkt[4 + plen] = 3;
-                rpi_ble_gatt_notify_nus_tx(pkt, plen + 5U);
-            }
-            continue;
-        }
-
-        uint8_t  target  = settings_wrapper_get_target_vesc_id();
-        if (target != 255 && node_id != target) continue;
-
-        int32_t ind = 0;
-        pthread_mutex_lock(&s_lock);
-        switch (pkt_id) {
-        case CAN_PACKET_STATUS:
-            if (cf.can_dlc >= 8) {
-                s_state.erpm          = (float)buffer_get_int32(cf.data, &ind);
-                s_state.current_motor = buffer_get_float16(cf.data, 10.0f, &ind);
-                s_state.duty          = buffer_get_float16(cf.data, 1000.0f, &ind);
-                s_state.last_rx_ms    = rpi_tick_ms();
-                s_state.valid         = true;
-            }
-            break;
-        case CAN_PACKET_STATUS_2:
-            if (cf.can_dlc >= 4) {
-                s_state.amp_hours = buffer_get_float32(cf.data, 10000.0f, &ind);
-                s_state.last_rx_ms = rpi_tick_ms();
-            }
-            break;
-        case CAN_PACKET_STATUS_3:
-            if (cf.can_dlc >= 4) {
-                s_state.watt_hours = buffer_get_float32(cf.data, 10000.0f, &ind);
-                s_state.last_rx_ms = rpi_tick_ms();
-            }
-            break;
-        case CAN_PACKET_STATUS_4:
-            if (cf.can_dlc >= 6) {
-                s_state.temp_fet   = buffer_get_float16(cf.data, 10.0f, &ind);
-                s_state.temp_motor = buffer_get_float16(cf.data, 10.0f, &ind);
-                s_state.current_in = buffer_get_float16(cf.data, 10.0f, &ind);
-                s_state.last_rx_ms = rpi_tick_ms();
-            }
-            break;
-        case CAN_PACKET_STATUS_5:
-            if (cf.can_dlc >= 6) {
-                s_state.tach_abs = buffer_get_int32(cf.data, &ind);
-                s_state.v_in     = buffer_get_float16(cf.data, 10.0f, &ind);
-                s_state.last_rx_ms = rpi_tick_ms();
-            }
-            break;
-        default:
-            break;
-        }
-        pthread_mutex_unlock(&s_lock);
+        process_can_frame(&cf);
     }
 
     if (sock >= 0) {
@@ -456,7 +659,7 @@ static void send_can_frame_raw(int sock, uint32_t eid, const uint8_t *data, uint
     (void)wr;
 }
 
-static void forward_vesc_payload_to_can(const uint8_t *payload, size_t plen)
+static void forward_vesc_payload_to_can_ex(const uint8_t *payload, size_t plen, uint8_t send_mode)
 {
     int sock = s_can_sock_shared;
     if (sock < 0 || plen == 0) return;
@@ -468,7 +671,7 @@ static void forward_vesc_payload_to_can(const uint8_t *payload, size_t plen)
     if (plen <= 6) {
         uint8_t buf[8];
         buf[0] = my_id;
-        buf[1] = 0; /* commands_send: send response back */
+        buf[1] = send_mode;
         memcpy(buf + 2, payload, plen);
         send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_SHORT_BUFFER << 8) | target,
                            buf, (uint8_t)(plen + 2U));
@@ -500,11 +703,28 @@ static void forward_vesc_payload_to_can(const uint8_t *payload, size_t plen)
 
     uint16_t c = crc16(payload, (uint32_t)plen);
     uint8_t proc[6] = {
-        my_id, 0,
+        my_id, send_mode,
         (uint8_t)(plen >> 8), (uint8_t)(plen & 0xFF),
         (uint8_t)(c >> 8), (uint8_t)(c & 0xFF)
     };
     send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_RX_BUFFER << 8) | target, proc, 6);
+}
+
+static void forward_vesc_payload_to_can(const uint8_t *payload, size_t plen)
+{
+    forward_vesc_payload_to_can_ex(payload, plen, 0);
+}
+
+void rpi_vesc_send_payload(const uint8_t *payload, size_t len, bool no_reply)
+{
+    if (!payload || len == 0) return;
+    if (s_usb_fd_shared >= 0) {
+        send_vesc_packet(s_usb_fd_shared, payload, (uint16_t)len);
+        return;
+    }
+    if (s_can_sock_shared >= 0) {
+        forward_vesc_payload_to_can_ex(payload, len, no_reply ? 3 : 0);
+    }
 }
 
 void rpi_vesc_nus_rx(const uint8_t *data, size_t len)
@@ -582,17 +802,91 @@ void rpi_vesc_apply_can_bitrate(uint8_t speed_index)
 
 static bool s_zeros_pushed = false;
 
+/* Unified battery calculation matching ESP32-P4 (vesc_battery_calc.c):
+ *  - Mode 2 (BMS):    live JK-BMS SOC & remaining_ah (clamped); NAN when offline/stale.
+ *  - Mode 1 (Smart):  net Ah (amp_hours - amp_hours_charged) against configured capacity.
+ *  - Mode 0 (Direct): controller battery_level (0..1) * 100 and * capacity. */
+static void rpi_display_battery(const rpi_vesc_state_t *st, bool connected,
+                                float *out_soc, float *out_rem_ah)
+{
+    int bmode = (int)settings_wrapper_get_battery_calc_mode();
+    float soc = NAN;
+    float rem = NAN;
+
+    if (bmode == 2 /* BATTERY_CALC_MODE_BMS */) {
+        bms_telem_t bms;
+        bms_battery_get(&bms);
+        if (bms.connected && bms.fresh && isfinite(bms.soc) &&
+            isfinite(bms.full_ah) && bms.full_ah > 0.0f) {
+            soc = bms.soc;
+            if (soc < 0.0f)   soc = 0.0f;
+            if (soc > 100.0f) soc = 100.0f;
+            rem = bms.remaining_ah;
+            if (rem < 0.0f) rem = 0.0f;
+            if (rem > bms.full_ah) rem = bms.full_ah;
+        }
+    } else if (connected && st) {
+        float cap = settings_wrapper_get_battery_capacity();
+        if (bmode == 0 /* BATTERY_CALC_MODE_DIRECT */ && st->has_battery_level) {
+            soc = st->battery_level * 100.0f;
+            if (soc < 0.0f)   soc = 0.0f;
+            if (soc > 100.0f) soc = 100.0f;
+            rem = (isfinite(cap) && cap > 0.0f && isfinite(st->battery_level))
+                      ? (st->battery_level * cap) : NAN;
+        } else {
+            /* Smart mode (or Direct fallback when only COMM_GET_VALUES/CAN STATUS arrived):
+             * integrate net Ah = discharged - regenerated. */
+            float net_ah = st->amp_hours - st->amp_hours_charged;
+            if (isfinite(cap) && cap > 0.0f) {
+                rem = cap - net_ah;
+                if (rem < 0.0f) rem = 0.0f;
+                if (rem > cap)  rem = cap;
+                soc = (rem / cap) * 100.0f;
+                if (soc < 0.0f)   soc = 0.0f;
+                if (soc > 100.0f) soc = 100.0f;
+            } else if (st->has_battery_level) {
+                soc = st->battery_level * 100.0f;
+            }
+        }
+    } else {
+        /* Disconnected in Direct/Smart: match battery_calc_display_amp_hours(0, 0, 0) */
+        soc = 0.0f;
+        float cap = settings_wrapper_get_battery_capacity();
+        rem = (isfinite(cap) && cap > 0.0f) ? 0.0f : NAN;
+    }
+
+    if (out_soc)    *out_soc    = soc;
+    if (out_rem_ah) *out_rem_ah = rem;
+}
+
+static float rpi_compute_smart_range_km(const rpi_vesc_state_t *st, float remaining_ah)
+{
+    if (!st || !isfinite(remaining_ah)) return NAN;
+    float dist_km = st->tach_abs_m / 1000.0f;
+    if (!isfinite(dist_km) || dist_km < 0.1f) return 0.0f;
+    float consumed_ah = st->amp_hours - st->amp_hours_charged;
+    if (!isfinite(consumed_ah)) return NAN;
+    float ah_per_km = consumed_ah / dist_km;
+    float est = (ah_per_km < 0.01f) ? RPI_RANGE_MAX_KM : (remaining_ah / ah_per_km);
+    if (est > RPI_RANGE_MAX_KM) est = RPI_RANGE_MAX_KM;
+    if (est < 0.0f)             est = 0.0f;
+    return est;
+}
+
 static void push_zeros_locked(void)
 {
     int bmode = (int)settings_wrapper_get_battery_calc_mode();
+    float z_soc = 0.0f, z_ah = 0.0f;
+    rpi_display_battery(NULL, false, &z_soc, &z_ah);
+
     update_speed(0.0f);
     update_current(0.0f);
     update_battery_proc(bmode == 2 /* BMS */ ? NAN : 0.0f);
     update_trip(0.0f);
-    update_range(bmode == BATTERY_CALC_MODE_DIRECT ? NAN : 0.0f);
+    update_range(bmode == 0 /* DIRECT */ ? NAN : 0.0f);
     update_temp_fet(0.0f);
     update_temp_motor(0.0f);
-    update_amp_hours(0.0f);
+    update_amp_hours(z_ah);
     update_battery_temp(0.0f);
     update_battery_voltage(0.0f);
     update_odometer(odo_persist_get_km());
@@ -633,60 +927,71 @@ static void ui_update_timer_cb(lv_timer_t *t)
     st = s_state;
     pthread_mutex_unlock(&s_lock);
 
-    bool connected = st.valid && ((now - st.last_rx_ms) < 2000U);
+    bool connected = st.valid && ((now - st.last_rx_ms) < RPI_VESC_FRESH_MS);
     update_esc_connection_status(connected);
+
+    if (connected) {
+        odo_persist_update(st.odometer_m);
+        vlp_dash_t dash;
+        if (vesc_lisp_panel_get_dash(&dash)) {
+            update_mode_text((uint8_t)dash.current_profile);
+            update_cruise_control_status(dash.cruise_active);
+            if (dash.cruise_active && dash.rpm_per_ms > 0.1f) {
+                update_cruise_speed(dash.cruise_rpm / dash.rpm_per_ms * 3.6f);
+            }
+        } else {
+            hide_mode_text();
+            update_cruise_control_status(false);
+        }
+    } else {
+        hide_mode_text();
+        update_cruise_control_status(false);
+    }
     update_odometer(odo_persist_get_km());
-    hide_mode_text();
-    update_cruise_control_status(false);
 
     int bmode = (int)settings_wrapper_get_battery_calc_mode();
 
     if (!connected) {
-        /* Only use JK-BMS when "Battery Calculation" is set to JK-BMS (BLE) (2) */
-        if (bmode == 2) {
-            bms_telem_t bms;
-            bms_battery_get(&bms);
-            if (bms.fresh) {
-                update_battery_proc(bms.soc);
-                update_amp_hours(bms.remaining_ah);
+        if (bmode == 0 /* DIRECT */) {
+            update_range(st.valid ? st.direct_range_km : NAN);
+        } else if (bmode == 2 /* JK-BMS (BLE) */) {
+            float soc = NAN, rem_ah = NAN;
+            rpi_display_battery(&st, false, &soc, &rem_ah);
+            update_battery_proc(soc);
+            update_amp_hours(rem_ah);
+            if (isfinite(soc)) {
+                bms_telem_t bms;
+                bms_battery_get(&bms);
                 if (bms.voltage > 1.0f) update_battery_voltage(bms.voltage);
+                update_range(rpi_compute_smart_range_km(&st, rem_ah));
             } else {
-                update_battery_proc(NAN);
                 update_range(NAN);
             }
         }
         return;
     }
 
-    float speed_kmh = fabsf(settings_wrapper_calculate_speed_kmh(st.erpm));
+    float speed_kmh = st.has_speed ? fabsf(st.speed_ms * 3.6f)
+                                   : fabsf(settings_wrapper_calculate_speed_kmh(st.erpm));
+    float disp_soc = NAN, disp_ah = NAN;
+    rpi_display_battery(&st, true, &disp_soc, &disp_ah);
+
     update_speed(speed_kmh);
     update_current(st.current_in);
     update_motor_current(st.current_motor);
     update_battery_voltage(st.v_in);
     update_temp_fet(st.temp_fet);
     update_temp_motor(st.temp_motor);
-    update_amp_hours(st.amp_hours);
-    update_uptime(now);
-
-    if (bmode == 2 /* JK-BMS (BLE) */) {
-        bms_telem_t bms;
-        bms_battery_get(&bms);
-        if (bms.fresh) {
-            update_battery_proc(bms.soc);
-            update_amp_hours(bms.remaining_ah);
-        } else {
-            update_battery_proc(NAN);
-            update_range(NAN);
-        }
+    update_battery_temp(st.temp_fet);
+    update_battery_proc(disp_soc);
+    update_amp_hours(disp_ah);
+    update_trip(st.tach_abs_m / 1000.0f);
+    if (bmode == 0 /* DIRECT */) {
+        update_range(st.direct_range_km);
     } else {
-        float cap = settings_wrapper_get_battery_capacity();
-        if (cap > 0.1f) {
-            float soc = ((cap - st.amp_hours) / cap) * 100.0f;
-            if (soc < 0.0f) soc = 0.0f;
-            if (soc > 100.0f) soc = 100.0f;
-            update_battery_proc(soc);
-        }
+        update_range(rpi_compute_smart_range_km(&st, disp_ah));
     }
+    update_uptime(st.has_uptime ? st.uptime_ms : now);
 }
 
 void rpi_vesc_start(void)
@@ -722,7 +1027,7 @@ void rpi_vesc_stop(void)
 bool rpi_vesc_is_connected(void)
 {
     pthread_mutex_lock(&s_lock);
-    bool ok = s_state.valid && ((rpi_tick_ms() - s_state.last_rx_ms) < 2000U);
+    bool ok = s_state.valid && ((rpi_tick_ms() - s_state.last_rx_ms) < RPI_VESC_FRESH_MS);
     pthread_mutex_unlock(&s_lock);
     return ok;
 }
@@ -734,22 +1039,70 @@ void rpi_vesc_get_hud(float *speed_kmh, int *batt_pct, bool *batt_valid, bool *c
     st = s_state;
     pthread_mutex_unlock(&s_lock);
 
-    bool ok = st.valid && ((rpi_tick_ms() - st.last_rx_ms) < 2000U);
-    if (speed_kmh) *speed_kmh = ok ? fabsf(settings_wrapper_calculate_speed_kmh(st.erpm)) : 0.0f;
-    if (cc_active) *cc_active = false;
+    bool ok = st.valid && ((rpi_tick_ms() - st.last_rx_ms) < RPI_VESC_FRESH_MS);
+    if (speed_kmh) {
+        *speed_kmh = ok ? (st.has_speed ? fabsf(st.speed_ms * 3.6f)
+                                        : fabsf(settings_wrapper_calculate_speed_kmh(st.erpm)))
+                        : 0.0f;
+    }
+    if (cc_active) {
+        vlp_dash_t dash;
+        *cc_active = (ok && vesc_lisp_panel_get_dash(&dash) && dash.cruise_active);
+    }
     if (batt_valid) *batt_valid = false;
     if (batt_pct) *batt_pct = 0;
 
-    if (ok) {
-        float cap = settings_wrapper_get_battery_capacity();
-        if (cap > 0.1f) {
-            float soc = ((cap - st.amp_hours) / cap) * 100.0f;
-            if (soc < 0.0f) soc = 0.0f;
-            if (soc > 100.0f) soc = 100.0f;
+    int bmode = (int)settings_wrapper_get_battery_calc_mode();
+    if (ok || bmode == 2) {
+        float soc = NAN, rem = NAN;
+        rpi_display_battery(&st, ok, &soc, &rem);
+        if (isfinite(soc)) {
             if (batt_pct) *batt_pct = (int)(soc + 0.5f);
             if (batt_valid) *batt_valid = true;
         }
     }
+}
+
+void rpi_vesc_fill_setup_values(vesc_setup_values_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+
+    rpi_vesc_state_t st;
+    pthread_mutex_lock(&s_lock);
+    st = s_state;
+    pthread_mutex_unlock(&s_lock);
+
+    if (!st.valid) return;
+
+    float speed_kmh = st.has_speed ? fabsf(st.speed_ms * 3.6f)
+                                   : fabsf(settings_wrapper_calculate_speed_kmh(st.erpm));
+    float disp_soc = NAN, disp_ah = NAN;
+    rpi_display_battery(&st, true, &disp_soc, &disp_ah);
+
+    out->temp_mos           = st.temp_fet;
+    out->temp_motor         = st.temp_motor;
+    out->current_motor      = st.current_motor;
+    out->current_in         = st.current_in;
+    out->duty_now           = st.duty;
+    out->rpm                = st.erpm;
+    out->speed              = speed_kmh / 3.6f;
+    out->v_in               = st.v_in;
+    out->battery_level      = isfinite(disp_soc) ? (disp_soc / 100.0f)
+                                                 : (st.has_battery_level ? st.battery_level : 0.0f);
+    out->amp_hours          = st.amp_hours;
+    out->amp_hours_charged  = st.amp_hours_charged;
+    out->watt_hours         = st.watt_hours;
+    out->watt_hours_charged = st.watt_hours_charged;
+    out->tachometer         = (float)st.tach_abs;
+    out->tachometer_abs     = st.tach_abs_m;
+    out->fault_code         = st.fault;
+    out->vesc_id            = settings_wrapper_get_target_vesc_id();
+    out->num_vescs          = 1;
+    out->battery_wh         = st.battery_wh;
+    out->odometer           = odo_persist_get_m();
+    out->uptime_ms          = st.has_uptime ? st.uptime_ms : rpi_tick_ms();
+    out->rx_time            = st.last_rx_ms;
 }
 
 void rpi_vesc_get_battery_pack(int *soc_pct, float *volts, float *rem_ah, bool *valid)
@@ -759,21 +1112,29 @@ void rpi_vesc_get_battery_pack(int *soc_pct, float *volts, float *rem_ah, bool *
     st = s_state;
     pthread_mutex_unlock(&s_lock);
 
-    bool ok = st.valid && ((rpi_tick_ms() - st.last_rx_ms) < 2000U);
-    if (valid) *valid = ok;
-    if (volts) *volts = ok ? st.v_in : 0.0f;
-    float cap = settings_wrapper_get_battery_capacity();
-    float rem = (ok && cap > 0.1f) ? (cap - st.amp_hours) : 0.0f;
-    if (rem < 0.0f) rem = 0.0f;
-    if (rem_ah) *rem_ah = rem;
-    if (soc_pct) {
-        if (ok && cap > 0.1f) {
-            float soc = (rem / cap) * 100.0f;
-            if (soc > 100.0f) soc = 100.0f;
-            *soc_pct = (int)(soc + 0.5f);
+    bool ok = st.valid && ((rpi_tick_ms() - st.last_rx_ms) < RPI_VESC_FRESH_MS);
+    int bmode = (int)settings_wrapper_get_battery_calc_mode();
+    float soc = NAN, rem = NAN;
+    if (ok || bmode == 2) {
+        rpi_display_battery(&st, ok, &soc, &rem);
+    }
+
+    bool have_pack = ok || (bmode == 2 && isfinite(soc));
+    if (valid) *valid = have_pack;
+    if (volts) {
+        if (ok) {
+            *volts = st.v_in;
+        } else if (bmode == 2 && isfinite(soc)) {
+            bms_telem_t bms;
+            bms_battery_get(&bms);
+            *volts = bms.voltage;
         } else {
-            *soc_pct = -1;
+            *volts = 0.0f;
         }
+    }
+    if (rem_ah) *rem_ah = isfinite(rem) ? rem : 0.0f;
+    if (soc_pct) {
+        *soc_pct = isfinite(soc) ? (int)(soc + 0.5f) : -1;
     }
 }
 
@@ -1037,3 +1398,30 @@ void can_scan_get_status(can_scan_status_t *out)
     *out = s_scan_st;
     pthread_mutex_unlock(&s_scan_mtx);
 }
+
+#ifdef RPI_UNIT_TEST
+void rpi_vesc_test_reset(void)
+{
+    pthread_mutex_lock(&s_lock);
+    memset(&s_state, 0, sizeof(s_state));
+    s_state.direct_range_km = NAN;
+    pthread_mutex_unlock(&s_lock);
+    memset(s_can_rx_reasm, 0, sizeof(s_can_rx_reasm));
+    memset(s_nus_rx_buf, 0, sizeof(s_nus_rx_buf));
+    s_nus_rx_len = 0;
+    s_zeros_pushed = false;
+    s_fps_frames = 0;
+    s_fps_last_ms = rpi_tick_ms();
+    s_last_fps = 0;
+}
+
+void rpi_vesc_test_ui_tick(void)
+{
+    ui_update_timer_cb(NULL);
+}
+
+void rpi_vesc_test_feed_can_frame(const struct can_frame *cf)
+{
+    process_can_frame(cf);
+}
+#endif
