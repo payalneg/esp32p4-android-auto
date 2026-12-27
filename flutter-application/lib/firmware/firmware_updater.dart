@@ -89,7 +89,7 @@ class FirmwareUpdater {
       case 'jc4880-rev3':
         return 'Guition JC4880P443C (P4 v3.x)';
       case 'rpi3a':
-        return 'Raspberry Pi 3A+ (Linux)';
+        return 'Raspberry Pi (Linux)';
       case 's3touch4':
         return 'Waveshare ESP32-S3 4" (480x480)';
       default:
