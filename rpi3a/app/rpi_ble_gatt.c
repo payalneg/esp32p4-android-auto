@@ -1029,10 +1029,10 @@ static bool call_register_with_path(DBusConnection *conn, const char *iface,
                 const char *emsg = NULL;
                 dbus_message_get_args(reply, NULL, DBUS_TYPE_STRING, &emsg, DBUS_TYPE_INVALID);
                 if (emsg && strstr(emsg, "Already Exists")) {
-                    /* Previous process's D-Bus registration may still be tearing down in BlueZ:
-                     * retry instead of treating it as registered (otherwise BlueZ drops it
-                     * moments later and BLE advertising stops permanently). */
-                    fprintf(stderr, "rpi_ble: %s.%s returned Already Exists — will retry\n", iface, method);
+                    /* Already registered on this adapter — treat as active so the GATT loop
+                     * proceeds immediately instead of spinning forever. */
+                    fprintf(stderr, "rpi_ble: %s.%s already registered — active\n", iface, method);
+                    ok = true;
                 } else {
                     fprintf(stderr, "rpi_ble: %s.%s failed: %s\n", iface, method, emsg ? emsg : "error");
                 }

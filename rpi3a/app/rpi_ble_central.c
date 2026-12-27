@@ -1212,6 +1212,7 @@ static void *central_thread(void *arg)
     uint32_t last_obj_poll_ms = 0;
     uint32_t auto_scan_until_ms = 0;
     uint32_t last_auto_scan_ms = 0;
+    uint8_t  auto_scan_misses  = 0;
 
     while (s_running) {
         while (dbus_connection_read_write_dispatch(conn, 40)) {
@@ -1278,18 +1279,24 @@ static void *central_thread(void *arg)
                 /* Stop auto-scan the instant ANY bound device appears (e.g. JK-BMS) so a
                  * sleeping PAS/speed sensor never delays connecting to the battery! */
                 auto_scan_until_ms = 0;
+                auto_scan_misses = 0;
                 if (s_discovery_active) {
                     dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1500);
                     s_discovery_active = false;
                     fprintf(stderr, "rpi_ble_central: bound device ready, stopping auto-scan\n");
                 }
                 want_disc = false;
-            } else if (!want_disc && !any_ready && need_any_scan &&
-                       (last_auto_scan_ms == 0 || (now - last_auto_scan_ms) >= 8000U)) {
-                /* Bound peer missing from BlueZ ObjectManager (reboot / cache expiry):
-                 * run a short 4s LE scan so BlueZ recreates the Device1 object. */
-                last_auto_scan_ms = now ? now : 1;
-                auto_scan_until_ms = now + 4000U;
+            } else if (!want_disc && !any_ready && need_any_scan) {
+                /* Back off auto-scan (10s -> 30s -> 60s) when a bound sensor is sleeping
+                 * so continuous LE scanning never starves BLE advertising on CYW43455. */
+                uint32_t gap = 10000U;
+                if (auto_scan_misses == 1) gap = 30000U;
+                else if (auto_scan_misses >= 2) gap = 60000U;
+                if (last_auto_scan_ms == 0 || (now - last_auto_scan_ms) >= gap) {
+                    last_auto_scan_ms = now ? now : 1;
+                    auto_scan_until_ms = now + 3500U;
+                    if (auto_scan_misses < 5) auto_scan_misses++;
+                }
             }
 
             if (!want_disc) {
