@@ -791,6 +791,36 @@ static void send_can_frame_raw(int sock, uint32_t eid, const uint8_t *data, uint
     }
 }
 
+static bool send_can_frame_paced(int sock, uint32_t eid, const uint8_t *data, uint8_t dlc)
+{
+    if (sock < 0 || dlc > 8) return false;
+    struct can_frame cf;
+    memset(&cf, 0, sizeof(cf));
+    cf.can_id  = CAN_EFF_FLAG | (eid & CAN_EFF_MASK);
+    cf.can_dlc = dlc;
+    memcpy(cf.data, data, dlc);
+
+    /* Multi-frame VESC packets (LISP upload, MCCONF/APPCONF write) exceed can0's
+     * txqueuelen (10 frames on mcp251x). Pace frames and retry ENOBUFS/EAGAIN so
+     * no FILL_RX_BUFFER frames are silently dropped. */
+    for (int attempt = 0; attempt < 60; attempt++) {
+        ssize_t wr = send(sock, &cf, sizeof(cf), MSG_DONTWAIT);
+        if (wr == (ssize_t)sizeof(cf)) {
+            s_can_tx_err_streak = 0;
+            can_log_push(eid & CAN_EFF_MASK, data, dlc, true);
+            usleep(400);
+            return true;
+        }
+        if (wr < 0 && (errno == ENOBUFS || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            usleep(1000);
+            continue;
+        }
+        break;
+    }
+    if (s_can_tx_err_streak < 100U) s_can_tx_err_streak++;
+    return false;
+}
+
 static void forward_vesc_payload_to_can_ex(uint8_t target, const uint8_t *payload, size_t plen, uint8_t send_mode)
 {
     int sock = s_can_sock_shared;
@@ -817,8 +847,10 @@ static void forward_vesc_payload_to_can_ex(uint8_t target, const uint8_t *payloa
             if (chunk > 7) chunk = 7;
             buf[0] = (uint8_t)off;
             memcpy(buf + 1, payload + off, chunk);
-            send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_FILL_RX_BUFFER << 8) | target,
-                               buf, (uint8_t)(chunk + 1U));
+            if (!send_can_frame_paced(sock, ((uint32_t)CAN_PACKET_FILL_RX_BUFFER << 8) | target,
+                                      buf, (uint8_t)(chunk + 1U))) {
+                return;
+            }
             off += chunk;
         } else {
             size_t chunk = plen - off;
@@ -826,8 +858,10 @@ static void forward_vesc_payload_to_can_ex(uint8_t target, const uint8_t *payloa
             buf[0] = (uint8_t)(off >> 8);
             buf[1] = (uint8_t)(off & 0xFF);
             memcpy(buf + 2, payload + off, chunk);
-            send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_FILL_RX_BUFFER_LONG << 8) | target,
-                               buf, (uint8_t)(chunk + 2U));
+            if (!send_can_frame_paced(sock, ((uint32_t)CAN_PACKET_FILL_RX_BUFFER_LONG << 8) | target,
+                                      buf, (uint8_t)(chunk + 2U))) {
+                return;
+            }
             off += chunk;
         }
     }
@@ -838,7 +872,7 @@ static void forward_vesc_payload_to_can_ex(uint8_t target, const uint8_t *payloa
         (uint8_t)(plen >> 8), (uint8_t)(plen & 0xFF),
         (uint8_t)(c >> 8), (uint8_t)(c & 0xFF)
     };
-    send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_RX_BUFFER << 8) | target, proc, 6);
+    send_can_frame_paced(sock, ((uint32_t)CAN_PACKET_PROCESS_RX_BUFFER << 8) | target, proc, 6);
 }
 
 static void forward_vesc_payload_to_can(const uint8_t *payload, size_t plen)
@@ -1148,6 +1182,17 @@ static void ui_update_timer_cb(lv_timer_t *t)
         s_last_fps = (int)(frames * 1000U / (now - s_fps_last_ms));
         s_fps_last_ms = now;
         update_fps(s_last_fps);
+    }
+
+    /* Phone-pushed BLE wall clock (mirrors main/vesc_ui_updater.c) */
+    {
+        extern bool notif_bridge_get_phone_time(int *hour, int *minute);
+        int clk_h = 0, clk_m = 0;
+        if (notif_bridge_get_phone_time(&clk_h, &clk_m)) {
+            update_cur_time_hm(clk_h, clk_m);
+        } else {
+            hide_cur_time();
+        }
     }
 
     if (dashboard_demo_is_active()) {
