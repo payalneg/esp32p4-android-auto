@@ -28,7 +28,7 @@ case "$1" in
         done
         if [ -d /sys/class/net/can0 ]; then
             ip link set can0 down 2>/dev/null || true
-            ip link set can0 type can bitrate "${CAN_BITRATE:-500000}" 2>/dev/null || true
+            ip link set can0 type can bitrate "${CAN_BITRATE:-500000}" restart-ms 100 2>/dev/null || true
             ip link set can0 up 2>/dev/null || true
         fi
 

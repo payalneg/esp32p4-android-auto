@@ -1145,6 +1145,12 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
                 pthread_mutex_unlock(&s_lock);
             } else if (cerr[0]) {
                 fprintf(stderr, "rpi_ble_central: %s Connect failed: %s\n", tag, cerr);
+                if (ci_contains(cerr, "InProgress") || ci_contains(cerr, "NoReply")) {
+                    /* Connection is still in progress in BlueZ — don't escalate to 20-30s backoff */
+                    pthread_mutex_lock(&s_lock);
+                    if (p->fail_streak > 0) p->fail_streak--;
+                    pthread_mutex_unlock(&s_lock);
+                }
             }
             return true; /* performed a Connect attempt: do not overlap a second LE Connect on BCM43455 */
         }

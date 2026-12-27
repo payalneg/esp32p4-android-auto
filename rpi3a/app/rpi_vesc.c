@@ -654,7 +654,7 @@ static void *can_thread(void *arg)
         static uint8_t s_aux_slot = 0;
         if (!s_can_req_in_flight && !vct_busy() && !vesc_lisp_code_busy() &&
             !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0) {
-            if ((now_ms - last_poll_ms) >= 40U) {
+            if ((now_ms - last_poll_ms) >= 65U) {
                 last_poll_ms = now_ms;
                 uint8_t target = settings_wrapper_get_target_vesc_id();
                 uint8_t my_id  = settings_wrapper_get_controller_id();
@@ -745,7 +745,7 @@ static void send_can_frame_raw(int sock, uint32_t eid, const uint8_t *data, uint
     cf.can_id  = CAN_EFF_FLAG | (eid & CAN_EFF_MASK);
     cf.can_dlc = dlc;
     memcpy(cf.data, data, dlc);
-    ssize_t wr = write(sock, &cf, sizeof(cf));
+    ssize_t wr = send(sock, &cf, sizeof(cf), MSG_DONTWAIT);
     if (wr == (ssize_t)sizeof(cf)) {
         can_log_push(eid & CAN_EFF_MASK, data, dlc, true);
     }
@@ -919,7 +919,7 @@ static bool set_can0_bitrate_bps(unsigned long bps)
     if (access("/sys/class/net/can0", F_OK) != 0) return false;
     char cmd[192];
     snprintf(cmd, sizeof(cmd),
-             "ip link set can0 down 2>/dev/null; ip link set can0 type can bitrate %lu 2>/dev/null && ip link set can0 up 2>/dev/null",
+             "ip link set can0 down 2>/dev/null; ip link set can0 type can bitrate %lu restart-ms 100 2>/dev/null && ip link set can0 up 2>/dev/null",
              bps);
     int rc = system(cmd);
     return (rc == 0);
