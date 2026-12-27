@@ -94,6 +94,8 @@ extern void rpi_ble_gatt_notify_nus_tx(const uint8_t *data, size_t len);
 static int s_can_sock_shared = -1;
 static int s_usb_fd_shared   = -1;
 static uint8_t s_can_rx_reasm[2048];
+static volatile bool     s_can_req_in_flight = false;
+static volatile uint32_t s_can_req_sent_ms   = 0;
 static uint8_t s_nus_rx_buf[2048];
 static size_t  s_nus_rx_len = 0;
 
@@ -508,7 +510,8 @@ static void process_can_frame(const struct can_frame *cf)
             uint16_t plen = ((uint16_t)cf->data[2] << 8) | cf->data[3];
             uint16_t rcrc = ((uint16_t)cf->data[4] << 8) | cf->data[5];
             if (plen > 0 && plen <= sizeof(s_can_rx_reasm) && crc16(s_can_rx_reasm, plen) == rcrc) {
-                /* Feed local dashboard telemetry (COMM_GET_VALUES over CAN) */
+                s_can_req_in_flight = false;
+                /* Feed local dashboard telemetry / config / LISP / IO */
                 rpi_vesc_feed_packet(s_can_rx_reasm, (int)plen);
 
                 uint8_t pkt[2056];
@@ -524,6 +527,10 @@ static void process_can_frame(const struct can_frame *cf)
             }
         } else if (pkt_id == CAN_PACKET_PROCESS_SHORT_BUFFER && cf->can_dlc >= 3) {
             size_t plen = (size_t)cf->can_dlc - 2U;
+            s_can_req_in_flight = false;
+            /* Short replies (SET_MCCONF/APPCONF ACK, LISP_WRITE/ERASE/SET_RUNNING ACK, etc.) */
+            rpi_vesc_feed_packet(cf->data + 2, (int)plen);
+
             uint16_t c = crc16(cf->data + 2, (uint32_t)plen);
             uint8_t pkt[16];
             pkt[0] = 2; pkt[1] = (uint8_t)plen;
@@ -637,70 +644,90 @@ static void *can_thread(void *arg)
             fprintf(stderr, "rpi_vesc: bound SocketCAN %s\n", ifname);
         }
 
-        /* Actively poll COMM_GET_VALUES_SETUP_SELECTIVE over CAN every 80 ms (~12.5 Hz)
-         * when in CAN mode (matches ESP32-P4 vesc_rt_data_request()). Pause while a
-         * VESC Config multi-frame transfer is in flight so replies never collide. */
+        /* Strictly serialised CAN polling (one request in flight at a time, matching ESP32-P4
+         * comm_can_send_buffer_sync) so multi-frame replies never collide in s_can_rx_reasm[].
+         * Runs at ~20-25 Hz (40 ms cadence) as soon as each reply lands; 120 ms timeout on drop. */
         uint32_t now_ms = rpi_tick_ms();
+        if (s_can_req_in_flight && (now_ms - s_can_req_sent_ms) >= 120U) {
+            s_can_req_in_flight = false;
+        }
         static uint8_t s_aux_slot = 0;
-        if (!vct_busy() && !vesc_lisp_code_busy() && !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
-            (now_ms - last_poll_ms) >= 80U) {
-            last_poll_ms = now_ms;
-            uint8_t target = settings_wrapper_get_target_vesc_id();
-            uint8_t my_id  = settings_wrapper_get_controller_id();
-            if (target != 255) {
-                uint32_t mask =
-                    MASK_AMP_HOURS | MASK_AMP_HOURS_CHARGED |
-                    MASK_TEMP_MOS | MASK_TEMP_MOTOR |
-                    MASK_CURRENT_MOTOR | MASK_CURRENT_IN |
-                    MASK_DUTY_NOW | MASK_RPM |
-                    MASK_BATTERY_LEVEL | MASK_SPEED | MASK_V_IN |
-                    MASK_WATT_HOURS | MASK_WATT_HOURS_CHARGED |
-                    MASK_TACHOMETER_ABS | MASK_FAULT_CODE |
-                    MASK_BATTERY_WH | MASK_ODOMETER | MASK_UPTIME_MS;
-                uint8_t req[7];
-                int32_t ind = 0;
-                req[ind++] = my_id;
-                req[ind++] = 0;
-                req[ind++] = COMM_GET_VALUES_SETUP_SELECTIVE;
-                buffer_append_uint32(req, mask, &ind);
-                send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_SHORT_BUFFER << 8) | target,
-                                   req, (uint8_t)ind);
-            }
-        } else if (!vct_busy() && !vesc_lisp_code_busy() && !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
-                   (now_ms - last_poll_ms) >= 35U &&
-                   (now_ms - last_vlp_ms) >= 80U) {
-            /* Interleave one auxiliary poll per slot between RT polls so CAN reassembly never collides */
-            last_vlp_ms = now_ms;
-            uint8_t slot = s_aux_slot++ % 4;
-            if (slot == 0) {
-                vesc_lisp_panel_dash_loop();
-            } else if (slot == 1) {
-                vesc_lisp_panel_poll_loop();
-            } else if (slot == 2 && vesc_io_data_is_active()) {
-                uint8_t cmd = COMM_GET_DECODED_ADC;
-                rpi_vesc_send_payload(&cmd, 1, false);
-            } else if (slot == 3 && vesc_io_data_is_active()) {
-                uint8_t cmd = COMM_GET_DECODED_PPM;
-                rpi_vesc_send_payload(&cmd, 1, false);
+        if (!s_can_req_in_flight && !vct_busy() && !vesc_lisp_code_busy() &&
+            !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0) {
+            if ((now_ms - last_poll_ms) >= 40U) {
+                last_poll_ms = now_ms;
+                uint8_t target = settings_wrapper_get_target_vesc_id();
+                uint8_t my_id  = settings_wrapper_get_controller_id();
+                if (target != 255) {
+                    uint32_t mask =
+                        MASK_AMP_HOURS | MASK_AMP_HOURS_CHARGED |
+                        MASK_TEMP_MOS | MASK_TEMP_MOTOR |
+                        MASK_CURRENT_MOTOR | MASK_CURRENT_IN |
+                        MASK_DUTY_NOW | MASK_RPM |
+                        MASK_BATTERY_LEVEL | MASK_SPEED | MASK_V_IN |
+                        MASK_WATT_HOURS | MASK_WATT_HOURS_CHARGED |
+                        MASK_TACHOMETER_ABS | MASK_FAULT_CODE |
+                        MASK_BATTERY_WH | MASK_ODOMETER | MASK_UPTIME_MS;
+                    uint8_t req[7];
+                    int32_t ind = 0;
+                    req[ind++] = my_id;
+                    req[ind++] = 0;
+                    req[ind++] = COMM_GET_VALUES_SETUP_SELECTIVE;
+                    buffer_append_uint32(req, mask, &ind);
+                    s_can_req_in_flight = true;
+                    s_can_req_sent_ms   = now_ms;
+                    send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_SHORT_BUFFER << 8) | target,
+                                       req, (uint8_t)ind);
+                }
+            } else if ((now_ms - last_vlp_ms) >= 120U) {
+                last_vlp_ms = now_ms;
+                uint8_t slot = s_aux_slot++ % 4;
+                if (slot == 0) {
+                    s_can_req_in_flight = true;
+                    s_can_req_sent_ms   = now_ms;
+                    vesc_lisp_panel_dash_loop();
+                } else if (slot == 1) {
+                    vesc_lisp_panel_poll_loop();
+                } else if (slot == 2 && vesc_io_data_is_active()) {
+                    uint8_t cmd = COMM_GET_DECODED_ADC;
+                    s_can_req_in_flight = true;
+                    s_can_req_sent_ms   = now_ms;
+                    rpi_vesc_send_payload(&cmd, 1, false);
+                } else if (slot == 3 && vesc_io_data_is_active()) {
+                    uint8_t cmd = COMM_GET_DECODED_PPM;
+                    s_can_req_in_flight = true;
+                    s_can_req_sent_ms   = now_ms;
+                    rpi_vesc_send_payload(&cmd, 1, false);
+                }
             }
         }
 
-        struct timeval tv = { .tv_sec = 0, .tv_usec = 20000 };
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 10000 };
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(sock, &rfds);
         int r = select(sock + 1, &rfds, NULL, NULL, &tv);
         if (r <= 0) continue;
 
-        struct can_frame cf;
-        ssize_t n = read(sock, &cf, sizeof(cf));
-        if (n < (ssize_t)sizeof(cf)) {
-            s_can_sock_shared = -1;
-            close(sock);
-            sock = -1;
-            continue;
+        /* Drain all queued CAN frames in one burst so reassembly completes immediately */
+        for (int burst = 0; burst < 32; burst++) {
+            struct can_frame cf;
+            ssize_t n = recv(sock, &cf, sizeof(cf), MSG_DONTWAIT);
+            if (n < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                s_can_sock_shared = -1;
+                close(sock);
+                sock = -1;
+                break;
+            }
+            if (n < (ssize_t)sizeof(cf)) {
+                s_can_sock_shared = -1;
+                close(sock);
+                sock = -1;
+                break;
+            }
+            process_can_frame(&cf);
         }
-        process_can_frame(&cf);
     }
 
     if (sock >= 0) {
