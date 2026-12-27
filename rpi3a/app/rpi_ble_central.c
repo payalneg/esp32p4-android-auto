@@ -104,8 +104,19 @@ typedef struct {
 static ble_peer_t s_bms;
 static ble_peer_t s_vesc;
 static ble_peer_t s_pas;
+static ble_peer_t s_spd;
 static bms_telem_t s_bms_telem;
 static int16_t    s_pas_centi_rpm = 0;
+
+/* CSC wheel-speed state (0x1816 / 0x2A5B) */
+#define CSC_CHR_SUB "00002a5b"
+static bool     s_spd_have_prev = false;
+static uint32_t s_spd_prev_revs = 0;
+static uint16_t s_spd_prev_t1024 = 0;
+static uint64_t s_spd_total_revs = 0;
+static uint16_t s_spd_last_d_revs = 0;
+static uint16_t s_spd_last_d_1024 = 0;
+static uint32_t s_spd_rev_rx_ms = 0;
 
 /* JK-BMS 300-byte reassembly */
 static uint8_t s_jk_buf[640];
@@ -159,6 +170,9 @@ static void save_bindings_locked(void)
     if (s_pas.bound) {
         fprintf(f, "pas_mac=%s\npas_type=%u\n", s_pas.mac_str, (unsigned)s_pas.addr_type);
     }
+    if (s_spd.bound) {
+        fprintf(f, "spd_mac=%s\nspd_type=%u\n", s_spd.mac_str, (unsigned)s_spd.addr_type);
+    }
     fclose(f);
     rename(CENTRAL_CONF ".tmp", CENTRAL_CONF);
 }
@@ -195,6 +209,14 @@ static void load_bindings_locked(void)
             }
         } else if (strncmp(line, "pas_type=", 9) == 0) {
             s_pas.addr_type = (uint8_t)atoi(line + 9);
+        } else if (strncmp(line, "spd_mac=", 8) == 0) {
+            if (mac_to_addr(line + 8, s_spd.addr)) {
+                s_spd.bound = true;
+                addr_to_mac(s_spd.addr, s_spd.mac_str);
+                mac_to_dev_path(s_spd.mac_str, s_spd.dev_path);
+            }
+        } else if (strncmp(line, "spd_type=", 9) == 0) {
+            s_spd.addr_type = (uint8_t)atoi(line + 9);
         }
     }
     fclose(f);
@@ -705,7 +727,8 @@ static void inspect_device_props(const char *obj_path, DBusMessageIter *props_di
 static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
                                  bool *bms_seen, bool *bms_conn, bool *bms_res,
                                  bool *vesc_seen, bool *vesc_conn, bool *vesc_res,
-                                 bool *pas_seen, bool *pas_conn, bool *pas_res)
+                                 bool *pas_seen, bool *pas_conn, bool *pas_res,
+                                 bool *spd_seen, bool *spd_conn, bool *spd_res)
 {
     DBusMessage *msg = dbus_message_new_method_call(
         "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
@@ -719,11 +742,12 @@ static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
         return;
     }
 
-    char bms_dev[96] = "", vesc_dev[96] = "", pas_dev[96] = "";
+    char bms_dev[96] = "", vesc_dev[96] = "", pas_dev[96] = "", spd_dev[96] = "";
     pthread_mutex_lock(&s_lock);
     if (s_bms.bound)  snprintf(bms_dev, sizeof bms_dev, "%s", s_bms.dev_path);
     if (s_vesc.bound) snprintf(vesc_dev, sizeof vesc_dev, "%s", s_vesc.dev_path);
     if (s_pas.bound)  snprintf(pas_dev, sizeof pas_dev, "%s", s_pas.dev_path);
+    if (s_spd.bound)  snprintf(spd_dev, sizeof spd_dev, "%s", s_spd.dev_path);
     pthread_mutex_unlock(&s_lock);
 
     DBusMessageIter root, objs;
@@ -750,7 +774,8 @@ static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
                     bool c = false, r = false;
                     if (dispatch_scan || (bms_dev[0] && strcmp(opath, bms_dev) == 0) ||
                         (vesc_dev[0] && strcmp(opath, vesc_dev) == 0) ||
-                        (pas_dev[0] && strcmp(opath, pas_dev) == 0)) {
+                        (pas_dev[0] && strcmp(opath, pas_dev) == 0) ||
+                        (spd_dev[0] && strcmp(opath, spd_dev) == 0)) {
                         inspect_device_props(opath, &props, &c, &r);
                     }
                     if (bms_dev[0] && strcmp(opath, bms_dev) == 0) {
@@ -767,6 +792,11 @@ static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
                         if (pas_seen) *pas_seen = true;
                         if (pas_conn) *pas_conn = c;
                         if (pas_res)  *pas_res = r;
+                    }
+                    if (spd_dev[0] && strcmp(opath, spd_dev) == 0) {
+                        if (spd_seen) *spd_seen = true;
+                        if (spd_conn) *spd_conn = c;
+                        if (spd_res)  *spd_res = r;
                     }
                 } else if (strcmp(iname, "org.bluez.GattCharacteristic1") == 0 && opath) {
                     const char *uuid = NULL;
@@ -824,6 +854,13 @@ static void scan_managed_objects(DBusConnection *conn, bool dispatch_scan,
                             snprintf(s_pas.tx_chr_path, sizeof s_pas.tx_chr_path, "%s", opath);
                         pthread_mutex_unlock(&s_lock);
                     }
+                    if (uuid && spd_dev[0] && strncmp(opath, spd_dev, strlen(spd_dev)) == 0 &&
+                        ci_contains(uuid, CSC_CHR_SUB)) {
+                        pthread_mutex_lock(&s_lock);
+                        if (!s_spd.tx_chr_path[0])
+                            snprintf(s_spd.tx_chr_path, sizeof s_spd.tx_chr_path, "%s", opath);
+                        pthread_mutex_unlock(&s_lock);
+                    }
                 }
                 dbus_message_iter_next(&ifaces);
             }
@@ -849,14 +886,15 @@ static void handle_signal(DBusMessage *msg)
         dbus_message_iter_recurse(&it, &dict);
 
         if (strcmp(iface, "org.bluez.GattCharacteristic1") == 0) {
-            bool is_bms_tx = false, is_vesc_tx = false, is_pas_tx = false;
+            bool is_bms_tx = false, is_vesc_tx = false, is_pas_tx = false, is_spd_tx = false;
             pthread_mutex_lock(&s_lock);
             is_bms_tx  = (s_bms.tx_chr_path[0] && strcmp(path, s_bms.tx_chr_path) == 0);
             is_vesc_tx = (s_vesc.tx_chr_path[0] && strcmp(path, s_vesc.tx_chr_path) == 0);
             is_pas_tx  = (s_pas.tx_chr_path[0] && strcmp(path, s_pas.tx_chr_path) == 0);
+            is_spd_tx  = (s_spd.tx_chr_path[0] && strcmp(path, s_spd.tx_chr_path) == 0);
             pthread_mutex_unlock(&s_lock);
 
-            if (!is_bms_tx && !is_vesc_tx && !is_pas_tx) return;
+            if (!is_bms_tx && !is_vesc_tx && !is_pas_tx && !is_spd_tx) return;
 
             while (dbus_message_iter_get_arg_type(&dict) == DBUS_TYPE_DICT_ENTRY) {
                 DBusMessageIter ent, val;
@@ -880,6 +918,27 @@ static void handle_signal(DBusMessage *msg)
                             pthread_mutex_lock(&s_lock);
                             s_pas_centi_rpm = centi;
                             s_pas.last_rx_ms = rpi_tick_ms();
+                            pthread_mutex_unlock(&s_lock);
+                        }
+                        if (is_spd_tx && n >= 7 && (bytes[0] & 0x01)) {
+                            uint32_t revs = rd_u32(bytes, 1);
+                            uint16_t t1024 = rd_u16(bytes, 5);
+                            uint32_t now_ms = rpi_tick_ms();
+                            pthread_mutex_lock(&s_lock);
+                            if (s_spd_have_prev) {
+                                uint32_t d_revs = revs - s_spd_prev_revs;
+                                uint16_t d_t    = (uint16_t)(t1024 - s_spd_prev_t1024);
+                                if (d_revs > 0 && d_revs < 10000U) {
+                                    s_spd_total_revs  += d_revs;
+                                    s_spd_last_d_revs  = (uint16_t)d_revs;
+                                    s_spd_last_d_1024  = d_t;
+                                    s_spd_rev_rx_ms    = now_ms;
+                                }
+                            }
+                            s_spd_prev_revs  = revs;
+                            s_spd_prev_t1024 = t1024;
+                            s_spd_have_prev  = true;
+                            s_spd.last_rx_ms = now_ms;
                             pthread_mutex_unlock(&s_lock);
                         }
                     }
@@ -1101,18 +1160,21 @@ static void *central_thread(void *arg)
             bool bms_s = false, bms_c = false, bms_r = false;
             bool vesc_s = false, vesc_c = false, vesc_r = false;
             bool pas_s = false, pas_c = false, pas_r = false;
+            bool spd_s = false, spd_c = false, spd_r = false;
             scan_managed_objects(conn, user_disc,
                                  &bms_s, &bms_c, &bms_r,
                                  &vesc_s, &vesc_c, &vesc_r,
-                                 &pas_s, &pas_c, &pas_r);
+                                 &pas_s, &pas_c, &pas_r,
+                                 &spd_s, &spd_c, &spd_r);
 
             pthread_mutex_lock(&s_lock);
             bool need_bms_scan  = s_bms.bound  && !bms_c  && !bms_s;
             bool need_vesc_scan = s_vesc.bound && !vesc_c && !vesc_s;
             bool need_pas_scan  = s_pas.bound  && !pas_c  && !pas_s;
+            bool need_spd_scan  = s_spd.bound  && !spd_c  && !spd_s;
             pthread_mutex_unlock(&s_lock);
 
-            bool need_any_scan = need_bms_scan || need_vesc_scan || need_pas_scan;
+            bool need_any_scan = need_bms_scan || need_vesc_scan || need_pas_scan || need_spd_scan;
             if (auto_disc && !need_any_scan) {
                 /* All bound devices are now in BlueZ cache — stop auto-scan immediately so Connect runs */
                 auto_scan_until_ms = 0;
@@ -1134,6 +1196,7 @@ static void *central_thread(void *arg)
                 service_peer(conn, &s_bms,  "JK-BMS", bms_s,  bms_c,  bms_r,  now, true);
                 service_peer(conn, &s_vesc, "VESC",   vesc_s, vesc_c, vesc_r, now, false);
                 service_peer(conn, &s_pas,  "PAS",    pas_s,  pas_c,  pas_r,  now, false);
+                service_peer(conn, &s_spd,  "SPEED",  spd_s,  spd_c,  spd_r,  now, false);
             }
         } else if (!want_disc) {
             /* Fast 150ms VESC BLE polling when already connected & subscribed */
@@ -1159,7 +1222,13 @@ void rpi_ble_central_start(void)
     memset(&s_bms, 0, sizeof s_bms);
     memset(&s_vesc, 0, sizeof s_vesc);
     memset(&s_pas, 0, sizeof s_pas);
+    memset(&s_spd, 0, sizeof s_spd);
     s_pas_centi_rpm = 0;
+    s_spd_have_prev = false;
+    s_spd_total_revs = 0;
+    s_spd_last_d_revs = 0;
+    s_spd_last_d_1024 = 0;
+    s_spd_rev_rx_ms = 0;
     memset(&s_bms_telem, 0, sizeof s_bms_telem);
     s_bms_telem.soc = NAN;
     s_bms_telem.remaining_ah = NAN;
@@ -1435,15 +1504,57 @@ void ble_speed_scan_stop(void)
     s_scan_mask &= ~SCAN_SPD;
     pthread_mutex_unlock(&s_lock);
 }
-void ble_speed_bind(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
-void ble_speed_forget(void) { }
-bool ble_speed_is_bound(void) { return false; }
+void ble_speed_bind(const uint8_t a[6], uint8_t t)
+{
+    pthread_mutex_lock(&s_lock);
+    memset(&s_spd, 0, sizeof s_spd);
+    memcpy(s_spd.addr, a, 6);
+    s_spd.addr_type = t;
+    s_spd.bound = true;
+    addr_to_mac(a, s_spd.mac_str);
+    mac_to_dev_path(s_spd.mac_str, s_spd.dev_path);
+    s_spd_have_prev = false;
+    s_spd_last_d_revs = 0;
+    s_spd_last_d_1024 = 0;
+    s_scan_mask &= ~SCAN_SPD;
+    save_bindings_locked();
+    fprintf(stderr, "rpi_ble_central: bound SPEED -> %s\n", s_spd.mac_str);
+    pthread_mutex_unlock(&s_lock);
+}
+void ble_speed_forget(void)
+{
+    pthread_mutex_lock(&s_lock);
+    s_spd.bound = false;
+    s_spd.need_disconnect = s_spd.connected;
+    s_spd.connected = false;
+    s_spd.subscribed = false;
+    s_spd.tx_chr_path[0] = '\0';
+    s_spd_have_prev = false;
+    save_bindings_locked();
+    fprintf(stderr, "rpi_ble_central: forgot SPEED\n");
+    pthread_mutex_unlock(&s_lock);
+}
+bool ble_speed_is_bound(void)
+{
+    pthread_mutex_lock(&s_lock);
+    bool b = s_spd.bound;
+    pthread_mutex_unlock(&s_lock);
+    return b;
+}
 void ble_speed_get(ble_speed_state_t *out)
 {
     if (!out) return;
     memset(out, 0, sizeof *out);
+    uint32_t now = rpi_tick_ms();
     pthread_mutex_lock(&s_lock);
-    out->scanning = (s_scan_mask & SCAN_SPD) != 0;
+    out->scanning        = (s_scan_mask & SCAN_SPD) != 0;
+    out->bound           = s_spd.bound;
+    out->connected       = s_spd.connected && s_spd.subscribed;
+    out->total_revs      = s_spd_total_revs;
+    out->last_delta_revs = s_spd_last_d_revs;
+    out->last_delta_1024 = s_spd_last_d_1024;
+    out->age_ms          = s_spd.last_rx_ms ? (now - s_spd.last_rx_ms) : UINT32_MAX;
+    out->rev_age_ms      = s_spd_rev_rx_ms ? (now - s_spd_rev_rx_ms) : UINT32_MAX;
     pthread_mutex_unlock(&s_lock);
     out->battery = 0xFF;
 }

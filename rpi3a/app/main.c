@@ -126,6 +126,12 @@ int main(int argc, char **argv)
     rpi_ble_gatt_start();
     rpi_ble_central_start();
     rpi_http_start();
+    extern void pas_init(void);
+    extern void speed_sensor_init(void);
+    extern void odo_persist_init(void);
+    odo_persist_init();
+    pas_init();
+    speed_sensor_init();
 
     fprintf(stderr, "vesc-display (%s): UI initialized (%d themes, active=%u)\n",
             rpi_get_board_model(), dashboard_theme_count(), saved_theme);

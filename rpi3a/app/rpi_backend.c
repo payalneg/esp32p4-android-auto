@@ -110,12 +110,18 @@ void vesc_ui_init(void) { }
 #include "rpi_tick.h"
 #include "settings_wrapper.h"
 #include "vesc_can/buffer.h"
+#include "vesc_can/crc.h"
+#include <errno.h>
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef COMM_CUSTOM_APP_DATA
 #define COMM_CUSTOM_APP_DATA 36
 #endif
+
+#define PAS_CONF_PATH     "/vescfs/pas.conf"
+#define PAS_CONF_TMP_PATH "/vescfs/pas.conf.tmp"
 
 static pas_settings_t s_pas = {
     .enabled = false, .reverse = false, .level = 1, .level_count = 5,
@@ -123,19 +129,182 @@ static pas_settings_t s_pas = {
     .start_delay_ms = 250, .start_current_pct = 40, .ramp_up_aps = 25.0f,
     .stop_delay_ms = 400, .min_cadence_rpm = 20, .full_cadence_rpm = 75,
 };
-static bool s_pas_bound = false, s_pas_scanning = false;
-static bool s_spd_ble = false, s_spd_bound = false, s_spd_scanning = false;
+static bool        s_pas_inited = false;
+static float       s_pas_assist_a = 0.0f;
+static bool        s_pas_sent_zero = true;
+static uint32_t    s_pas_pedal_start_ms = 0;
+static uint32_t    s_pas_last_pedal_ms  = 0;
+static uint32_t    s_pas_last_tick_ms   = 0;
+static lv_timer_t *s_pas_timer = NULL;
+
+static bool s_spd_ble = false;
 static float s_trip_km = 0.0f, s_odo_km = 0.0f;
 
-void pas_init(void) { }
-void pas_get_settings(pas_settings_t *out) { if (out) *out = s_pas; }
-void pas_set_settings(const pas_settings_t *s) { if (s) s_pas = *s; }
-void pas_set_enabled(bool en) { s_pas.enabled = en; }
-void pas_set_level(uint8_t lvl) { s_pas.level = lvl; }
+static void pas_save_conf(void)
+{
+    FILE *f = fopen(PAS_CONF_TMP_PATH, "w");
+    if (!f) return;
+    fprintf(f, "enabled=%d\n", s_pas.enabled ? 1 : 0);
+    fprintf(f, "reverse=%d\n", s_pas.reverse ? 1 : 0);
+    fprintf(f, "level=%u\n", (unsigned)s_pas.level);
+    fprintf(f, "level_count=%u\n", (unsigned)s_pas.level_count);
+    fprintf(f, "max_current_a=%.2f\n", s_pas.max_current_a);
+    fprintf(f, "mode=%u\n", (unsigned)s_pas.mode);
+    fprintf(f, "start_delay_ms=%u\n", (unsigned)s_pas.start_delay_ms);
+    fprintf(f, "start_current_pct=%u\n", (unsigned)s_pas.start_current_pct);
+    fprintf(f, "ramp_up_aps=%.2f\n", s_pas.ramp_up_aps);
+    fprintf(f, "stop_delay_ms=%u\n", (unsigned)s_pas.stop_delay_ms);
+    fprintf(f, "min_cadence_rpm=%u\n", (unsigned)s_pas.min_cadence_rpm);
+    fprintf(f, "full_cadence_rpm=%u\n", (unsigned)s_pas.full_cadence_rpm);
+    fclose(f);
+    rename(PAS_CONF_TMP_PATH, PAS_CONF_PATH);
+}
+
+static void pas_load_conf(void)
+{
+    FILE *f = fopen(PAS_CONF_PATH, "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *k = line, *v = eq + 1;
+        if (strcmp(k, "enabled") == 0)                s_pas.enabled = (atoi(v) != 0);
+        else if (strcmp(k, "reverse") == 0)           s_pas.reverse = (atoi(v) != 0);
+        else if (strcmp(k, "level") == 0)             s_pas.level = (uint8_t)atoi(v);
+        else if (strcmp(k, "level_count") == 0)       s_pas.level_count = (uint8_t)atoi(v);
+        else if (strcmp(k, "max_current_a") == 0)     s_pas.max_current_a = strtof(v, NULL);
+        else if (strcmp(k, "mode") == 0)              s_pas.mode = (uint8_t)atoi(v);
+        else if (strcmp(k, "start_delay_ms") == 0)    s_pas.start_delay_ms = (uint16_t)atoi(v);
+        else if (strcmp(k, "start_current_pct") == 0) s_pas.start_current_pct = (uint8_t)atoi(v);
+        else if (strcmp(k, "ramp_up_aps") == 0)       s_pas.ramp_up_aps = strtof(v, NULL);
+        else if (strcmp(k, "stop_delay_ms") == 0)     s_pas.stop_delay_ms = (uint16_t)atoi(v);
+        else if (strcmp(k, "min_cadence_rpm") == 0)   s_pas.min_cadence_rpm = (uint16_t)atoi(v);
+        else if (strcmp(k, "full_cadence_rpm") == 0)  s_pas.full_cadence_rpm = (uint16_t)atoi(v);
+    }
+    fclose(f);
+    if (s_pas.level_count < 1) s_pas.level_count = 5;
+    if (s_pas.level > s_pas.level_count) s_pas.level = s_pas.level_count;
+}
+
+static void pas_tick_cb(lv_timer_t *t)
+{
+    (void)t;
+    uint32_t now = rpi_tick_ms();
+    float dt_s = (s_pas_last_tick_ms > 0) ? ((float)(now - s_pas_last_tick_ms) / 1000.0f) : 0.05f;
+    if (dt_s < 0.01f) dt_s = 0.01f;
+    if (dt_s > 0.25f) dt_s = 0.25f;
+    s_pas_last_tick_ms = now;
+
+    ble_cadence_state_t st;
+    ble_cadence_get(&st);
+
+    bool active = s_pas.enabled && s_pas.level > 0 && s_pas.level_count > 0 &&
+                  st.connected && st.age_ms < 2000U;
+    float target_a = 0.0f;
+
+    if (active) {
+        float rpm = (float)st.centi_rpm / 100.0f;
+        if (s_pas.reverse) rpm = -rpm;
+
+        if (rpm >= (float)s_pas.min_cadence_rpm) {
+            if (s_pas_pedal_start_ms == 0) s_pas_pedal_start_ms = now;
+            s_pas_last_pedal_ms = now;
+            if ((now - s_pas_pedal_start_ms) >= s_pas.start_delay_ms) {
+                float lvl_frac = (float)s_pas.level / (float)s_pas.level_count;
+                if (lvl_frac > 1.0f) lvl_frac = 1.0f;
+                float cap_a = s_pas.max_current_a * lvl_frac;
+                if (s_pas.mode == PAS_MODE_SWITCH) {
+                    target_a = cap_a;
+                } else {
+                    float span = (float)s_pas.full_cadence_rpm - (float)s_pas.min_cadence_rpm;
+                    float frac = (span > 1.0f) ? ((rpm - (float)s_pas.min_cadence_rpm) / span) : 1.0f;
+                    if (frac < 0.15f) frac = 0.15f;
+                    if (frac > 1.0f)  frac = 1.0f;
+                    target_a = cap_a * frac;
+                }
+            }
+        } else {
+            s_pas_pedal_start_ms = 0;
+            if (s_pas_assist_a > 0.05f && s_pas_last_pedal_ms > 0 &&
+                (now - s_pas_last_pedal_ms) < s_pas.stop_delay_ms) {
+                target_a = s_pas_assist_a;
+            }
+        }
+    } else {
+        s_pas_pedal_start_ms = 0;
+        s_pas_last_pedal_ms  = 0;
+    }
+
+    if (target_a > 0.05f) {
+        if (s_pas_assist_a < 0.05f) {
+            float kick = target_a * ((float)s_pas.start_current_pct / 100.0f);
+            s_pas_assist_a = (kick > target_a) ? target_a : kick;
+        } else if (s_pas_assist_a < target_a) {
+            float step = (s_pas.ramp_up_aps > 0.5f ? s_pas.ramp_up_aps : 25.0f) * dt_s;
+            s_pas_assist_a += step;
+            if (s_pas_assist_a > target_a) s_pas_assist_a = target_a;
+        } else {
+            s_pas_assist_a = target_a;
+        }
+        vesc_lisp_panel_set_pas(s_pas_assist_a);
+        s_pas_sent_zero = false;
+    } else {
+        s_pas_assist_a = 0.0f;
+        if (!s_pas_sent_zero) {
+            vesc_lisp_panel_set_pas(0.0f);
+            s_pas_sent_zero = true;
+        }
+    }
+}
+
+void pas_init(void)
+{
+    if (s_pas_inited) return;
+    s_pas_inited = true;
+    pas_load_conf();
+    if (!s_pas_timer) {
+        s_pas_timer = lv_timer_create(pas_tick_cb, 50, NULL);
+    }
+}
+
+void pas_get_settings(pas_settings_t *out)
+{
+    if (!s_pas_inited) pas_init();
+    if (out) *out = s_pas;
+}
+
+void pas_set_settings(const pas_settings_t *s)
+{
+    if (!s_pas_inited) pas_init();
+    if (!s) return;
+    s_pas = *s;
+    if (s_pas.level_count < 1) s_pas.level_count = 5;
+    if (s_pas.level > s_pas.level_count) s_pas.level = s_pas.level_count;
+    pas_save_conf();
+}
+
+void pas_set_enabled(bool en)
+{
+    if (!s_pas_inited) pas_init();
+    s_pas.enabled = en;
+    pas_save_conf();
+}
+
+void pas_set_level(uint8_t lvl)
+{
+    if (!s_pas_inited) pas_init();
+    if (lvl > s_pas.level_count) lvl = s_pas.level_count;
+    s_pas.level = lvl;
+    pas_save_conf();
+}
+
 void pas_sensor_select(const uint8_t addr[6], uint8_t t)
 {
     ble_cadence_bind(addr, t);
 }
+
 void pas_sensor_forget(void)
 {
     ble_cadence_forget();
@@ -144,6 +313,7 @@ void pas_sensor_forget(void)
 void pas_get_telem(pas_telem_t *out)
 {
     if (!out) return;
+    if (!s_pas_inited) pas_init();
     memset(out, 0, sizeof *out);
     ble_cadence_state_t st;
     ble_cadence_get(&st);
@@ -152,32 +322,158 @@ void pas_get_telem(pas_telem_t *out)
     out->scanning         = st.scanning;
     out->centi_rpm        = (st.age_ms < 2500U) ? st.centi_rpm : 0;
     out->battery          = st.battery;
+    out->assist_a         = s_pas_assist_a;
 }
 
-void speed_sensor_init(void) { }
-bool speed_source_is_ble(void) { return s_spd_ble; }
-void speed_sensor_set_source(bool ble) { s_spd_ble = ble; }
-float speed_sensor_get_kmh(void) { return 0.0f; }
-bool speed_sensor_is_fresh(void) { return false; }
-float speed_sensor_get_trip_km(void) { return s_trip_km; }
-float speed_sensor_get_odometer_km(void) { return s_odo_km; }
-void speed_sensor_trip_reset(void) { s_trip_km = 0.0f; }
-void speed_sensor_set_odometer_km(float km) { if (km >= 0.0f) s_odo_km = km; }
-void speed_sensor_select(const uint8_t a[6], uint8_t t) { (void)a; (void)t; }
-void speed_sensor_forget(void) { s_spd_bound = false; }
+/* ------------------------------------------- BLE Wheel Speed Sensor (CSC 0x1816 / 0x2A5B) */
+
+#define SPD_CONF_PATH     "/vescfs/speed_sensor.conf"
+#define SPD_CONF_TMP_PATH "/vescfs/speed_sensor.conf.tmp"
+
+static bool        s_spd_inited = false;
+static double      s_spd_trip_m = 0.0;
+static double      s_spd_odo_m  = 0.0;
+static double      s_spd_saved_odo_m = 0.0;
+static uint64_t    s_spd_last_revs = 0;
+static float       s_spd_kmh = 0.0f;
+static lv_timer_t *s_spd_timer = NULL;
+
+static void spd_save_conf(void)
+{
+    FILE *f = fopen(SPD_CONF_TMP_PATH, "w");
+    if (!f) return;
+    fprintf(f, "source_ble=%d\n", s_spd_ble ? 1 : 0);
+    fprintf(f, "trip_m=%.1f\n", s_spd_trip_m);
+    fprintf(f, "odo_m=%.1f\n", s_spd_odo_m);
+    fclose(f);
+    rename(SPD_CONF_TMP_PATH, SPD_CONF_PATH);
+    s_spd_saved_odo_m = s_spd_odo_m;
+}
+
+static void spd_load_conf(void)
+{
+    FILE *f = fopen(SPD_CONF_PATH, "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        if (strcmp(line, "source_ble") == 0)  s_spd_ble    = (atoi(eq + 1) != 0);
+        else if (strcmp(line, "trip_m") == 0) s_spd_trip_m = strtod(eq + 1, NULL);
+        else if (strcmp(line, "odo_m") == 0)  s_spd_odo_m  = strtod(eq + 1, NULL);
+    }
+    fclose(f);
+    s_spd_saved_odo_m = s_spd_odo_m;
+}
+
+static void spd_tick_cb(lv_timer_t *t)
+{
+    (void)t;
+    ble_speed_state_t st;
+    ble_speed_get(&st);
+
+    uint16_t dia_mm = settings_wrapper_get_wheel_diameter_mm();
+    if (dia_mm < 100) dia_mm = 622;
+    double circ_m = ((double)dia_mm / 1000.0) * 3.14159265358979;
+
+    if (st.total_revs > s_spd_last_revs) {
+        uint64_t drevs = st.total_revs - s_spd_last_revs;
+        s_spd_last_revs = st.total_revs;
+        if (drevs < 5000ULL) {
+            double dm = (double)drevs * circ_m;
+            s_spd_trip_m += dm;
+            s_spd_odo_m  += dm;
+            if (s_spd_odo_m - s_spd_saved_odo_m >= 100.0) {
+                spd_save_conf();
+            }
+        }
+    }
+
+    if (st.connected && st.rev_age_ms < 2500U && st.last_delta_revs > 0 && st.last_delta_1024 > 0) {
+        double dt_s = (double)st.last_delta_1024 / 1024.0;
+        double mps  = ((double)st.last_delta_revs * circ_m) / dt_s;
+        float kmh   = (float)(mps * 3.6);
+        s_spd_kmh   = (kmh >= 0.0f && kmh < 200.0f) ? kmh : 0.0f;
+    } else {
+        s_spd_kmh = 0.0f;
+    }
+}
+
+void speed_sensor_init(void)
+{
+    if (s_spd_inited) return;
+    s_spd_inited = true;
+    spd_load_conf();
+    if (!s_spd_timer) {
+        s_spd_timer = lv_timer_create(spd_tick_cb, 100, NULL);
+    }
+}
+
+bool speed_source_is_ble(void)
+{
+    if (!s_spd_inited) speed_sensor_init();
+    return s_spd_ble;
+}
+
+void speed_sensor_set_source(bool ble)
+{
+    if (!s_spd_inited) speed_sensor_init();
+    s_spd_ble = ble;
+    spd_save_conf();
+}
+
+float speed_sensor_get_kmh(void) { return s_spd_kmh; }
+
+bool speed_sensor_is_fresh(void)
+{
+    ble_speed_state_t st;
+    ble_speed_get(&st);
+    return st.connected && st.age_ms < 5000U;
+}
+
+float speed_sensor_get_trip_km(void) { return (float)(s_spd_trip_m / 1000.0); }
+float speed_sensor_get_odometer_km(void) { return (float)(s_spd_odo_m / 1000.0); }
+
+void speed_sensor_trip_reset(void)
+{
+    s_spd_trip_m = 0.0;
+    spd_save_conf();
+}
+
+void speed_sensor_set_odometer_km(float km)
+{
+    if (km < 0.0f || !isfinite(km)) return;
+    s_spd_odo_m = (double)km * 1000.0;
+    spd_save_conf();
+}
+
+void speed_sensor_select(const uint8_t a[6], uint8_t t)
+{
+    ble_speed_bind(a, t);
+}
+
+void speed_sensor_forget(void)
+{
+    ble_speed_forget();
+}
 
 void speed_sensor_get_telem(speed_telem_t *out)
 {
     if (!out) return;
+    if (!s_spd_inited) speed_sensor_init();
     memset(out, 0, sizeof *out);
+    ble_speed_state_t st;
+    ble_speed_get(&st);
     out->source_ble       = s_spd_ble;
-    out->sensor_bound     = s_spd_bound;
-    out->sensor_connected = false;
-    out->scanning         = s_spd_scanning;
-    out->fresh            = false;
-    out->trip_km          = s_trip_km;
-    out->odo_km           = s_odo_km;
-    out->battery          = -1;
+    out->sensor_bound     = st.bound;
+    out->sensor_connected = st.connected;
+    out->scanning         = st.scanning;
+    out->fresh            = st.connected && st.age_ms < 5000U;
+    out->kmh              = s_spd_kmh;
+    out->trip_km          = (float)(s_spd_trip_m / 1000.0);
+    out->odo_km           = (float)(s_spd_odo_m / 1000.0);
+    out->battery          = st.battery;
 }
 
 /* BLE Central clients (JK-BMS, VESC BLE, PAS, Speed) live in rpi_ble_central.c */
@@ -220,6 +516,10 @@ static bool            s_odo_loaded = false;
 static bool            s_odo_has_base = false;
 static uint32_t        s_odo_m = 0;
 static uint32_t        s_saved_odo_m = 0;
+static double          s_vesc_trip_m = 0.0;
+static double          s_saved_trip_m = 0.0;
+static bool            s_have_last_tach = false;
+static float           s_last_tach_m = 0.0f;
 static bool            s_have_last_vesc_odo = false;
 static uint32_t        s_last_vesc_odo_m = 0;
 
@@ -228,9 +528,11 @@ static void odo_save_locked(void)
     FILE *f = fopen(ODO_CONF_TMP_PATH, "w");
     if (!f) return;
     fprintf(f, "odo_m=%u\n", (unsigned)s_odo_m);
+    fprintf(f, "trip_m=%.1f\n", s_vesc_trip_m);
     fclose(f);
     rename(ODO_CONF_TMP_PATH, ODO_CONF_PATH);
     s_saved_odo_m = s_odo_m;
+    s_saved_trip_m = s_vesc_trip_m;
 }
 
 static void odo_load_locked(void)
@@ -242,14 +544,62 @@ static void odo_load_locked(void)
     char line[64];
     while (fgets(line, sizeof(line), f)) {
         unsigned val = 0;
+        double dval = 0.0;
         if (sscanf(line, "odo_m=%u", &val) == 1) {
             s_odo_m = (uint32_t)val;
             s_saved_odo_m = s_odo_m;
             s_odo_km = (float)s_odo_m / 1000.0f;
             s_odo_has_base = true;
+        } else if (sscanf(line, "trip_m=%lf", &dval) == 1 && dval >= 0.0) {
+            s_vesc_trip_m = dval;
+            s_saved_trip_m = dval;
+            s_trip_km = (float)(dval / 1000.0);
         }
     }
     fclose(f);
+}
+
+void rpi_trip_update(float vesc_tach_abs_m)
+{
+    if (!isfinite(vesc_tach_abs_m) || vesc_tach_abs_m < 0.0f) return;
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    if (s_have_last_tach) {
+        if (vesc_tach_abs_m >= s_last_tach_m) {
+            float dm = vesc_tach_abs_m - s_last_tach_m;
+            if (dm < 5000.0f) {
+                s_vesc_trip_m += (double)dm;
+                s_trip_km = (float)(s_vesc_trip_m / 1000.0);
+                if (s_vesc_trip_m - s_saved_trip_m >= 100.0) {
+                    odo_save_locked();
+                }
+            }
+        }
+        /* If VESC rebooted (vesc_tach_abs_m dropped below s_last_tach_m),
+         * simply re-baseline s_last_tach_m so s_vesc_trip_m never jumps backwards. */
+    }
+    s_last_tach_m = vesc_tach_abs_m;
+    s_have_last_tach = true;
+    pthread_mutex_unlock(&s_odo_lock);
+}
+
+float rpi_trip_get_km(void)
+{
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    float km = (float)(s_vesc_trip_m / 1000.0);
+    pthread_mutex_unlock(&s_odo_lock);
+    return km;
+}
+
+void rpi_trip_reset(void)
+{
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    s_vesc_trip_m = 0.0;
+    s_trip_km = 0.0f;
+    odo_save_locked();
+    pthread_mutex_unlock(&s_odo_lock);
 }
 
 void odo_persist_init(void)
@@ -640,74 +990,382 @@ bool vesc_lisp_panel_get_dash(vlp_dash_t *out)
     return ok;
 }
 
-/* --------------------------------------------------------- LISP code store */
+/* --------------------------------------------------------- LISP code store (real CAN/USB) */
 
-static const char *k_fake_lisp =
-    "; Demo script served by the simulator's fake VESC.\n"
-    "; Long enough to need scrolling, and with the kind of line lengths the\n"
-    "; real main.lisp has, which is what the editor's layout has to survive.\n"
-    "(define version 6)\n"
-    "\n"
-    "@const-start\n"
-    "(defun clamp (x lo hi) (if (< x lo) lo (if (> x hi) hi x)))\n"
-    "\n"
-    "(defun throttle-current (adc)\n"
-    "    (let ((scaled (* adc (conf-get 'l-current-max))))\n"
-    "        (clamp scaled 0 (conf-get 'l-current-max))))\n"
-    "\n"
-    "(defun motor-control-loop ()\n"
-    "    (loopwhile t\n"
-    "        (progn\n"
-    "            (set-current (max (throttle-current (get-adc 0)) pas-amps))\n"
-    "            (sleep 0.05))))\n"
-    "@const-end\n"
-    "\n"
-    "(spawn motor-control-loop)\n";
+#define LISP_CHUNK_SZ     256
+#define LISP_MAX_SZ       (120 * 1024)
+#define LISP_BLOB_HDR     6
+#define LISP_STEP_TO_MS   1800
+#define LISP_ERASE_TO_MS  8000
+#define LISP_RETRIES      3
+
+enum { VLC_OP_NONE = 0, VLC_OP_UPLOAD, VLC_OP_READ };
+
+static pthread_mutex_t s_vlc_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  s_vlc_cond = PTHREAD_COND_INITIALIZER;
+static uint8_t         s_vlc_target = 0;
+static volatile bool   s_vlc_busy = false;
+static int             s_vlc_op = VLC_OP_NONE;
+
+static bool            s_vlc_ack_ready = false;
+static uint8_t         s_vlc_ack_cmd = 0;
+static bool            s_vlc_ack_ok = false;
+static uint32_t        s_vlc_ack_off = 0;
+static uint32_t        s_vlc_ack_len = 0;
+static uint32_t        s_vlc_read_total = 0;
+
+static uint8_t        *s_vlc_buf = NULL;
+static uint32_t        s_vlc_buf_cap = 0;
+static uint32_t        s_vlc_total = 0;
+static bool            s_vlc_run_after = false;
+static vlc_progress_cb_t    s_vlc_progress = NULL;
+static vlc_upload_done_cb_t s_vlc_up_done = NULL;
+static vlc_read_done_cb_t   s_vlc_rd_done = NULL;
+static void           *s_vlc_user = NULL;
 
 typedef struct {
-    vlc_progress_cb_t     progress;
-    vlc_read_done_cb_t    read_done;
-    vlc_upload_done_cb_t  up_done;
-    void                 *user;
-    uint32_t              total;
-} lisp_job_t;
+    vlc_progress_cb_t    progress;
+    vlc_read_done_cb_t   rd_done;
+    vlc_upload_done_cb_t up_done;
+    void                *user;
+    vlc_result_t         res;
+    uint32_t             done_b;
+    uint32_t             total_b;
+    char                *code;
+    uint32_t             code_len;
+    bool                 is_progress;
+} vlc_ui_msg_t;
 
-static bool s_lisp_busy;
-
-static void lisp_read_finish(void *p)
+static void vlc_dispatch_lvgl(void *arg)
 {
-    lisp_job_t *j = p;
-    s_lisp_busy = false;
-    if (j->progress) j->progress(j->user, j->total, j->total);
-    if (j->read_done) j->read_done(j->user, VLC_OK, k_fake_lisp, j->total);
-    free(j);
+    vlc_ui_msg_t *m = (vlc_ui_msg_t *)arg;
+    if (!m) return;
+    if (m->is_progress) {
+        if (m->progress) m->progress(m->user, m->done_b, m->total_b);
+    } else if (m->rd_done) {
+        m->rd_done(m->user, m->res, (m->res == VLC_OK) ? m->code : NULL, m->code_len);
+        free(m->code);
+    } else if (m->up_done) {
+        m->up_done(m->user, m->res);
+    }
+    free(m);
 }
 
-static void lisp_upload_finish(void *p)
+static void vlc_post_progress(uint32_t done_b, uint32_t total_b)
 {
-    lisp_job_t *j = p;
-    s_lisp_busy = false;
-    if (j->progress) j->progress(j->user, j->total, j->total);
-    if (j->up_done) j->up_done(j->user, VLC_OK);
-    free(j);
+    if (!s_vlc_progress) return;
+    vlc_ui_msg_t *m = calloc(1, sizeof *m);
+    if (!m) return;
+    m->is_progress = true;
+    m->progress    = s_vlc_progress;
+    m->user        = s_vlc_user;
+    m->done_b      = done_b;
+    m->total_b     = total_b;
+    lv_async_call(vlc_dispatch_lvgl, m);
 }
 
-void vesc_lisp_code_init(uint8_t id) { (void)id; }
-void vesc_lisp_code_set_target(uint8_t id) { (void)id; }
-bool vesc_lisp_code_busy(void) { return s_lisp_busy; }
-void vesc_lisp_code_set_running(bool run) { (void)run; }
-bool vesc_lisp_code_repl(const char *e, uint32_t l) { (void)e; (void)l; return true; }
+static inline uint8_t vlc_target_id(void)
+{
+    return s_vlc_target ? s_vlc_target : settings_wrapper_get_target_vesc_id();
+}
+
+static void vlc_send_set_running(bool run)
+{
+    uint8_t b[2] = { COMM_LISP_SET_RUNNING, run ? 1 : 0 };
+    rpi_vesc_send_payload_to(vlc_target_id(), b, 2, false);
+}
+
+static bool vlc_wait_ack(uint8_t cmd, uint32_t timeout_ms)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec  += timeout_ms / 1000U;
+    ts.tv_nsec += (long)(timeout_ms % 1000U) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&s_vlc_lock);
+    while (!s_vlc_ack_ready) {
+        if (pthread_cond_timedwait(&s_vlc_cond, &s_vlc_lock, &ts) == ETIMEDOUT) {
+            pthread_mutex_unlock(&s_vlc_lock);
+            return false;
+        }
+    }
+    s_vlc_ack_ready = false;
+    bool match = (s_vlc_ack_cmd == cmd);
+    pthread_mutex_unlock(&s_vlc_lock);
+    return match;
+}
+
+static void vlc_clear_ack(void)
+{
+    pthread_mutex_lock(&s_vlc_lock);
+    s_vlc_ack_ready = false;
+    pthread_mutex_unlock(&s_vlc_lock);
+}
+
+static bool vlc_step_erase(uint32_t size)
+{
+    for (int retry = 0; retry < LISP_RETRIES; retry++) {
+        uint8_t b[5];
+        int32_t ind = 0;
+        b[ind++] = COMM_LISP_ERASE_CODE;
+        buffer_append_int32(b, (int32_t)size, &ind);
+        vlc_clear_ack();
+        rpi_vesc_send_payload_to(vlc_target_id(), b, (size_t)ind, false);
+        if (vlc_wait_ack(COMM_LISP_ERASE_CODE, LISP_ERASE_TO_MS) && s_vlc_ack_ok) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool vlc_step_write(uint32_t offset, const uint8_t *data, uint32_t n)
+{
+    for (int retry = 0; retry < LISP_RETRIES; retry++) {
+        uint8_t b[5 + LISP_CHUNK_SZ];
+        int32_t ind = 0;
+        b[ind++] = COMM_LISP_WRITE_CODE;
+        buffer_append_uint32(b, offset, &ind);
+        memcpy(b + ind, data, n);
+        ind += (int32_t)n;
+        vlc_clear_ack();
+        rpi_vesc_send_payload_to(vlc_target_id(), b, (size_t)ind, false);
+        if (vlc_wait_ack(COMM_LISP_WRITE_CODE, LISP_STEP_TO_MS) && s_vlc_ack_ok && s_vlc_ack_off == offset) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool vlc_step_read(uint32_t offset, uint32_t n)
+{
+    for (int retry = 0; retry < LISP_RETRIES; retry++) {
+        uint8_t b[9];
+        int32_t ind = 0;
+        b[ind++] = COMM_LISP_READ_CODE;
+        buffer_append_int32(b, (int32_t)n, &ind);
+        buffer_append_int32(b, (int32_t)offset, &ind);
+        vlc_clear_ack();
+        rpi_vesc_send_payload_to(vlc_target_id(), b, (size_t)ind, false);
+        if (vlc_wait_ack(COMM_LISP_READ_CODE, LISP_STEP_TO_MS) && s_vlc_ack_off == offset) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void *vlc_worker_thread(void *arg)
+{
+    (void)arg;
+    vesc_lisp_panel_polls_pause(true);
+
+    if (s_vlc_op == VLC_OP_UPLOAD) {
+        vlc_result_t res = VLC_OK;
+        vlc_clear_ack();
+        vlc_send_set_running(false);
+        vlc_wait_ack(COMM_LISP_SET_RUNNING, 500);
+
+        if (!vlc_step_erase(s_vlc_total + 100U)) {
+            res = VLC_ERR_TIMEOUT;
+        } else {
+            for (uint32_t off = 0; off < s_vlc_total; ) {
+                uint32_t n = s_vlc_total - off;
+                if (n > LISP_CHUNK_SZ) n = LISP_CHUNK_SZ;
+                if (!vlc_step_write(off, s_vlc_buf + off, n)) {
+                    res = VLC_ERR_TIMEOUT;
+                    break;
+                }
+                off += n;
+                vlc_post_progress(off, s_vlc_total);
+            }
+            if (res == VLC_OK && s_vlc_run_after) {
+                vlc_clear_ack();
+                vlc_send_set_running(true);
+                vlc_wait_ack(COMM_LISP_SET_RUNNING, 500);
+            }
+        }
+
+        free(s_vlc_buf);
+        s_vlc_buf = NULL;
+        vlc_upload_done_cb_t cb = s_vlc_up_done;
+        void *user = s_vlc_user;
+        s_vlc_op = VLC_OP_NONE;
+        s_vlc_busy = false;
+        vesc_lisp_panel_polls_pause(false);
+
+        if (cb) {
+            vlc_ui_msg_t *m = calloc(1, sizeof *m);
+            if (m) {
+                m->up_done = cb;
+                m->user    = user;
+                m->res     = res;
+                lv_async_call(vlc_dispatch_lvgl, m);
+            }
+        }
+    } else if (s_vlc_op == VLC_OP_READ) {
+        vlc_result_t res = VLC_OK;
+        uint32_t code_len = 0;
+        s_vlc_read_total = 0;
+        if (!vlc_step_read(0, LISP_CHUNK_SZ)) {
+            res = VLC_ERR_TIMEOUT;
+        } else if (s_vlc_read_total == 0) {
+            res = VLC_ERR_EMPTY;
+        } else {
+            uint32_t total = s_vlc_read_total;
+            if (total > s_vlc_buf_cap - 1U) total = s_vlc_buf_cap - 1U;
+            uint32_t have = s_vlc_ack_len;
+            vlc_post_progress(have, total);
+            while (have < total) {
+                uint32_t n = total - have;
+                if (n > LISP_CHUNK_SZ) n = LISP_CHUNK_SZ;
+                if (!vlc_step_read(have, n)) {
+                    res = VLC_ERR_TIMEOUT;
+                    break;
+                }
+                if (s_vlc_ack_len == 0) break;
+                have += s_vlc_ack_len;
+                vlc_post_progress(have, total);
+            }
+            if (res == VLC_OK) {
+                s_vlc_buf[have] = '\0';
+                code_len = (uint32_t)strnlen((const char *)s_vlc_buf, have);
+            }
+        }
+
+        char *code_copy = NULL;
+        if (res == VLC_OK && s_vlc_buf) {
+            code_copy = malloc(code_len + 1U);
+            if (code_copy) {
+                memcpy(code_copy, s_vlc_buf, code_len);
+                code_copy[code_len] = '\0';
+            } else {
+                res = VLC_ERR_TIMEOUT;
+            }
+        }
+        free(s_vlc_buf);
+        s_vlc_buf = NULL;
+        vlc_read_done_cb_t cb = s_vlc_rd_done;
+        void *user = s_vlc_user;
+        s_vlc_op = VLC_OP_NONE;
+        s_vlc_busy = false;
+        vesc_lisp_panel_polls_pause(false);
+
+        if (cb) {
+            vlc_ui_msg_t *m = calloc(1, sizeof *m);
+            if (m) {
+                m->rd_done  = cb;
+                m->user     = user;
+                m->res      = res;
+                m->code     = code_copy;
+                m->code_len = code_len;
+                lv_async_call(vlc_dispatch_lvgl, m);
+            } else {
+                free(code_copy);
+            }
+        } else {
+            free(code_copy);
+        }
+    }
+    return NULL;
+}
+
+void vesc_lisp_code_process_response(const uint8_t *data, unsigned int len)
+{
+    if (!s_vlc_busy || !data || len < 1) return;
+    uint8_t cmd = data[0];
+    int32_t ind = 1;
+
+    pthread_mutex_lock(&s_vlc_lock);
+    switch (cmd) {
+    case COMM_LISP_ERASE_CODE:
+    case COMM_LISP_SET_RUNNING:
+        s_vlc_ack_ok    = (ind < (int)len) ? (data[ind] != 0) : true;
+        s_vlc_ack_cmd   = cmd;
+        s_vlc_ack_off   = 0;
+        s_vlc_ack_len   = 0;
+        s_vlc_ack_ready = true;
+        pthread_cond_signal(&s_vlc_cond);
+        break;
+    case COMM_LISP_WRITE_CODE:
+        s_vlc_ack_ok = (ind < (int)len) ? (data[ind++] != 0) : false;
+        if (ind + 4 <= (int)len) s_vlc_ack_off = buffer_get_uint32(data, &ind);
+        s_vlc_ack_cmd   = cmd;
+        s_vlc_ack_len   = 0;
+        s_vlc_ack_ready = true;
+        pthread_cond_signal(&s_vlc_cond);
+        break;
+    case COMM_LISP_READ_CODE:
+        if (ind + 8 <= (int)len) {
+            uint32_t total = buffer_get_uint32(data, &ind);
+            uint32_t off   = buffer_get_uint32(data, &ind);
+            uint32_t dn    = (uint32_t)len - (uint32_t)ind;
+            if (s_vlc_buf && off + dn <= s_vlc_buf_cap) {
+                memcpy(s_vlc_buf + off, data + ind, dn);
+            } else {
+                dn = 0;
+            }
+            s_vlc_read_total = total;
+            s_vlc_ack_cmd    = cmd;
+            s_vlc_ack_off    = off;
+            s_vlc_ack_len    = dn;
+            s_vlc_ack_ready  = true;
+            pthread_cond_signal(&s_vlc_cond);
+        }
+        break;
+    default:
+        break;
+    }
+    pthread_mutex_unlock(&s_vlc_lock);
+}
+
+void vesc_lisp_code_init(uint8_t id) { s_vlc_target = id; }
+void vesc_lisp_code_set_target(uint8_t id) { s_vlc_target = id; }
+bool vesc_lisp_code_busy(void) { return s_vlc_busy; }
+
+void vesc_lisp_code_set_running(bool run)
+{
+    if (s_vlc_busy) return;
+    vlc_send_set_running(run);
+}
+
+bool vesc_lisp_code_repl(const char *e, uint32_t l)
+{
+    if (!e || !l || s_vlc_busy || l > VESC_LISP_REPL_MAX) return false;
+    uint8_t b[1 + VESC_LISP_REPL_MAX + 1];
+    b[0] = COMM_LISP_REPL_CMD;
+    memcpy(b + 1, e, l);
+    b[1 + l] = '\0';
+    rpi_vesc_send_payload_to(vlc_target_id(), b, l + 2U, false);
+    return true;
+}
 
 bool vesc_lisp_code_read(vlc_progress_cb_t progress, vlc_read_done_cb_t done, void *user)
 {
-    if (s_lisp_busy) return false;
-    lisp_job_t *j = calloc(1, sizeof *j);
-    if (!j) return false;
-    s_lisp_busy = true;
-    j->progress = progress; j->read_done = done; j->user = user;
-    j->total = (uint32_t)strlen(k_fake_lisp);
-    if (progress) progress(user, 0, j->total);
-    sim_later(lisp_read_finish, j, 400);
+    if (s_vlc_busy) return false;
+    uint8_t *buf = calloc(1, LISP_MAX_SZ);
+    if (!buf) return false;
+
+    s_vlc_buf      = buf;
+    s_vlc_buf_cap  = LISP_MAX_SZ;
+    s_vlc_total    = 0;
+    s_vlc_progress = progress;
+    s_vlc_up_done  = NULL;
+    s_vlc_rd_done  = done;
+    s_vlc_user     = user;
+    s_vlc_op       = VLC_OP_READ;
+    s_vlc_busy     = true;
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, vlc_worker_thread, NULL) != 0) {
+        free(s_vlc_buf);
+        s_vlc_buf = NULL;
+        s_vlc_busy = false;
+        return false;
+    }
+    pthread_detach(tid);
     return true;
 }
 
@@ -715,15 +1373,45 @@ bool vesc_lisp_code_upload(const char *code, uint32_t len, bool run_after,
                            vlc_progress_cb_t progress, vlc_upload_done_cb_t done,
                            void *user)
 {
-    (void)code; (void)run_after;
-    if (s_lisp_busy) return false;
-    lisp_job_t *j = calloc(1, sizeof *j);
-    if (!j) return false;
-    s_lisp_busy = true;
-    j->progress = progress; j->up_done = done; j->user = user;
-    j->total = len ? len : 1;
-    if (progress) progress(user, 0, j->total);
-    sim_later(lisp_upload_finish, j, 500);
+    if (!code || s_vlc_busy) return false;
+    uint32_t packed_len = 2U + len + 1U + 2U;
+    uint32_t blob_len   = LISP_BLOB_HDR + packed_len;
+    if (blob_len > LISP_MAX_SZ) return false;
+
+    uint8_t *buf = malloc(blob_len);
+    if (!buf) return false;
+
+    uint8_t *packed = buf + LISP_BLOB_HDR;
+    packed[0] = 0;
+    packed[1] = 0;
+    memcpy(packed + 2, code, len);
+    packed[2 + len] = '\0';
+    packed[3 + len] = 0;
+    packed[4 + len] = 0;
+
+    int32_t ind = 0;
+    buffer_append_uint32(buf, packed_len - 2U, &ind);
+    buffer_append_uint16(buf, crc16(packed, packed_len), &ind);
+
+    s_vlc_buf       = buf;
+    s_vlc_buf_cap   = blob_len;
+    s_vlc_total     = blob_len;
+    s_vlc_run_after = run_after;
+    s_vlc_progress  = progress;
+    s_vlc_up_done   = done;
+    s_vlc_rd_done   = NULL;
+    s_vlc_user      = user;
+    s_vlc_op        = VLC_OP_UPLOAD;
+    s_vlc_busy      = true;
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, vlc_worker_thread, NULL) != 0) {
+        free(s_vlc_buf);
+        s_vlc_buf = NULL;
+        s_vlc_busy = false;
+        return false;
+    }
+    pthread_detach(tid);
     return true;
 }
 

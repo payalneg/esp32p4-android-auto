@@ -5,11 +5,13 @@
 #include "bms_battery.h"
 #include "dashboard_theme.h"
 #include "settings_wrapper.h"
+#include "speed_sensor.h"
 #include "vesc_can/buffer.h"
 #include "vesc_can/can_scan.h"
 #include "vesc_can/comm_can.h"
 #include "vesc_can/crc.h"
 #include "vesc_can/vesc_io_data.h"
+#include "vesc_can/vesc_lisp_code.h"
 #include "vesc_can/vesc_lisp_panel.h"
 #include "vesc_odo_persist.h"
 
@@ -215,6 +217,9 @@ void rpi_vesc_feed_packet(const uint8_t *payload, int len)
     if (vesc_config_transport_process_response(payload, (unsigned int)len)) {
         return;
     }
+    if (vesc_lisp_code_busy()) {
+        vesc_lisp_code_process_response(payload, (unsigned int)len);
+    }
     if (payload[0] == COMM_GET_VALUES) {
         parse_comm_get_values(payload, len);
     } else if (payload[0] == COMM_GET_VALUES_SETUP ||
@@ -379,7 +384,7 @@ static void *usb_thread(void *arg)
             MASK_WATT_HOURS | MASK_WATT_HOURS_CHARGED |
             MASK_TACHOMETER_ABS | MASK_FAULT_CODE |
             MASK_BATTERY_WH | MASK_ODOMETER | MASK_UPTIME_MS;
-        if (!vct_busy()) {
+        if (!vct_busy() && !vesc_lisp_code_busy()) {
             uint8_t req[5];
             int32_t rind = 0;
             req[rind++] = COMM_GET_VALUES_SETUP_SELECTIVE;
@@ -636,7 +641,7 @@ static void *can_thread(void *arg)
          * VESC Config multi-frame transfer is in flight so replies never collide. */
         uint32_t now_ms = rpi_tick_ms();
         static uint8_t s_aux_slot = 0;
-        if (!vct_busy() && !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
+        if (!vct_busy() && !vesc_lisp_code_busy() && !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
             (now_ms - last_poll_ms) >= 80U) {
             last_poll_ms = now_ms;
             uint8_t target = settings_wrapper_get_target_vesc_id();
@@ -660,7 +665,7 @@ static void *can_thread(void *arg)
                 send_can_frame_raw(sock, ((uint32_t)CAN_PACKET_PROCESS_SHORT_BUFFER << 8) | target,
                                    req, (uint8_t)ind);
             }
-        } else if (!vct_busy() && !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
+        } else if (!vct_busy() && !vesc_lisp_code_busy() && !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0 &&
                    (now_ms - last_poll_ms) >= 35U &&
                    (now_ms - last_vlp_ms) >= 80U) {
             /* Interleave one auxiliary poll per slot between RT polls so CAN reassembly never collides */
@@ -1031,8 +1036,17 @@ static void ui_update_timer_cb(lv_timer_t *t)
     bool connected = st.valid && ((now - st.last_rx_ms) < RPI_VESC_FRESH_MS);
     update_esc_connection_status(connected);
 
+    bool ble_spd = speed_source_is_ble();
+    if (ble_spd) {
+        update_speed(speed_sensor_get_kmh());
+        update_trip(speed_sensor_get_trip_km());
+        update_odometer(speed_sensor_get_odometer_km());
+    }
+
     if (connected) {
         odo_persist_update(st.odometer_m);
+        extern void rpi_trip_update(float vesc_tach_abs_m);
+        rpi_trip_update(st.tach_abs_m);
         vlp_dash_t dash;
         if (vesc_lisp_panel_get_dash(&dash)) {
             update_mode_text((uint8_t)dash.current_profile);
@@ -1048,7 +1062,9 @@ static void ui_update_timer_cb(lv_timer_t *t)
         hide_mode_text();
         update_cruise_control_status(false);
     }
-    update_odometer(odo_persist_get_km());
+    if (!ble_spd) {
+        update_odometer(odo_persist_get_km());
+    }
 
     int bmode = (int)settings_wrapper_get_battery_calc_mode();
 
@@ -1077,7 +1093,7 @@ static void ui_update_timer_cb(lv_timer_t *t)
     float disp_soc = NAN, disp_ah = NAN;
     rpi_display_battery(&st, true, &disp_soc, &disp_ah);
 
-    update_speed(speed_kmh);
+    if (!ble_spd) update_speed(speed_kmh);
     update_current(st.current_in);
     update_motor_current(st.current_motor);
     update_battery_voltage(st.v_in);
@@ -1086,7 +1102,10 @@ static void ui_update_timer_cb(lv_timer_t *t)
     update_battery_temp(st.temp_fet);
     update_battery_proc(disp_soc);
     update_amp_hours(disp_ah);
-    update_trip(st.tach_abs_m / 1000.0f);
+    if (!ble_spd) {
+        extern float rpi_trip_get_km(void);
+        update_trip(rpi_trip_get_km());
+    }
     if (bmode == 0 /* DIRECT */) {
         update_range(st.direct_range_km);
     } else {
