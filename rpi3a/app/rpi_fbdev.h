@@ -14,5 +14,6 @@ bool rpi_fbdev_is_video_active(void);
 
 void rpi_fbdev_set_flip(bool flip);
 bool rpi_fbdev_get_flip(void);
+uint32_t rpi_fbdev_take_frame_count(void);
 
 #endif /* RPI_FBDEV_H */

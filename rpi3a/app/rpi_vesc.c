@@ -1,5 +1,6 @@
 #define _DEFAULT_SOURCE
 #include "rpi_vesc.h"
+#include "rpi_fbdev.h"
 #include "rpi_tick.h"
 #include "custom.h"
 #include "bms_battery.h"
@@ -1014,11 +1015,10 @@ static void ui_update_timer_cb(lv_timer_t *t)
 
     uint32_t now = rpi_tick_ms();
 
-    /* FPS */
-    s_fps_frames++;
+    /* FPS: count actual flushed display frames from fbdev_flush_cb (not 20 Hz UI timer ticks) */
     if (now - s_fps_last_ms >= 1000U) {
-        s_last_fps = (int)(s_fps_frames * 1000U / (now - s_fps_last_ms));
-        s_fps_frames = 0;
+        uint32_t frames = rpi_fbdev_take_frame_count();
+        s_last_fps = (int)(frames * 1000U / (now - s_fps_last_ms));
         s_fps_last_ms = now;
         update_fps(s_last_fps);
     }

@@ -27,6 +27,24 @@ static lv_disp_draw_buf_t s_draw_buf;
 static lv_disp_drv_t      s_disp_drv;
 static lv_color_t        *s_buf1 = NULL;
 static lv_color_t        *s_buf2 = NULL;
+static uint32_t           s_rgb565_lut[65536];
+static bool               s_lut_ready = false;
+static volatile uint32_t  s_frame_count = 0;
+
+static void init_rgb565_lut(void)
+{
+    if (s_lut_ready) return;
+    for (uint32_t px = 0; px < 65536U; px++) {
+        uint32_t r5 = (px >> 11) & 0x1FU;
+        uint32_t g6 = (px >> 5)  & 0x3FU;
+        uint32_t b5 =  px        & 0x1FU;
+        uint32_t r  = (r5 << 3) | (r5 >> 2);
+        uint32_t g  = (g6 << 2) | (g6 >> 4);
+        uint32_t b  = (b5 << 3) | (b5 >> 2);
+        s_rgb565_lut[px] = 0xFF000000U | (r << 16) | (g << 8) | b;
+    }
+    s_lut_ready = true;
+}
 
 bool rpi_fbdev_init(const char *fb_path)
 {
@@ -88,6 +106,7 @@ bool rpi_fbdev_init(const char *fb_path)
 
     /* Clear framebuffer to black so boot text does not linger at the edges. */
     memset(s_fb_mem, 0, s_fb_size);
+    init_rgb565_lut();
     return true;
 }
 
@@ -141,37 +160,45 @@ static void fbdev_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t
         int32_t copy_w = x2 - x1 + 1;
         const lv_color_t *src = color_p + (y1 - area->y1) * act_w + (x1 - area->x1);
         bool flip = s_flip;
+        uint32_t row_buf[LV_HOR_RES_MAX];
 
         if (!flip) {
             for (int32_t y = y1; y <= y2; y++) {
                 uint32_t *dst = (uint32_t *)(s_fb_mem + (size_t)y * s_line_len) + x1;
-                for (int32_t i = 0; i < copy_w; i++) {
 #if LV_COLOR_DEPTH == 16
-                    dst[i] = rgb565_to_xrgb8888(src[i].full);
-#else
-                    dst[i] = src[i].full;
-#endif
+                for (int32_t i = 0; i < copy_w; i++) {
+                    row_buf[i] = s_rgb565_lut[src[i].full];
                 }
+                memcpy(dst, row_buf, (size_t)copy_w * sizeof(uint32_t));
+#else
+                memcpy(dst, src, (size_t)copy_w * sizeof(uint32_t));
+#endif
                 src += act_w;
             }
         } else {
             int32_t max_x = (int32_t)s_xres - 1;
             int32_t max_y = (int32_t)s_yres - 1;
+            int32_t dst_x0 = max_x - x2;
             for (int32_t y = y1; y <= y2; y++) {
-                uint32_t *dst = (uint32_t *)(s_fb_mem + (size_t)(max_y - y) * s_line_len);
-                for (int32_t i = 0; i < copy_w; i++) {
-                    int32_t dx = max_x - (x1 + i);
+                uint32_t *dst = (uint32_t *)(s_fb_mem + (size_t)(max_y - y) * s_line_len) + dst_x0;
 #if LV_COLOR_DEPTH == 16
-                    dst[dx] = rgb565_to_xrgb8888(src[i].full);
-#else
-                    dst[dx] = src[i].full;
-#endif
+                for (int32_t i = 0; i < copy_w; i++) {
+                    row_buf[copy_w - 1 - i] = s_rgb565_lut[src[i].full];
                 }
+#else
+                for (int32_t i = 0; i < copy_w; i++) {
+                    row_buf[copy_w - 1 - i] = src[i].full;
+                }
+#endif
+                memcpy(dst, row_buf, (size_t)copy_w * sizeof(uint32_t));
                 src += act_w;
             }
         }
     }
 
+    if (lv_disp_flush_is_last(drv)) {
+        s_frame_count++;
+    }
     lv_disp_flush_ready(drv);
     if (nav_screen_active()) {
         nav_screen_refresh_complete();
@@ -232,4 +259,11 @@ void rpi_fbdev_set_flip(bool flip)
 bool rpi_fbdev_get_flip(void)
 {
     return s_flip;
+}
+
+uint32_t rpi_fbdev_take_frame_count(void)
+{
+    uint32_t n = s_frame_count;
+    s_frame_count = 0;
+    return n;
 }
