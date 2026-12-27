@@ -19,6 +19,7 @@ case "$1" in
         modprobe can_raw 2>/dev/null || true
         modprobe mcp251x 2>/dev/null || true
         modprobe cdc_acm 2>/dev/null || true
+        modprobe bcm2835-codec 2>/dev/null || true
 
         # Bring up SocketCAN (can0) if a CAN transceiver (e.g. MCP2515 SPI or USB-CAN) is present
         i=0

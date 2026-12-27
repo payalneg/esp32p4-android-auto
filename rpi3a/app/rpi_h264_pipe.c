@@ -65,13 +65,28 @@ static void present_avframe(const AVFrame *f)
     }
     int cw = w / 2;
     int ch = h / 2;
-    for (int r = 0; r < ch; r++) {
-        memcpy(dst, f->data[1] + r * f->linesize[1], (size_t)cw);
-        dst += cw;
-    }
-    for (int r = 0; r < ch; r++) {
-        memcpy(dst, f->data[2] + r * f->linesize[2], (size_t)cw);
-        dst += cw;
+    if (f->format == AV_PIX_FMT_NV12 || f->format == AV_PIX_FMT_NV21) {
+        uint8_t *dst_u = dst;
+        uint8_t *dst_v = dst + (size_t)cw * (size_t)ch;
+        bool swap_uv = (f->format == AV_PIX_FMT_NV21);
+        for (int r = 0; r < ch; r++) {
+            const uint8_t *uv = f->data[1] + r * f->linesize[1];
+            for (int c = 0; c < cw; c++) {
+                dst_u[c] = uv[c * 2 + (swap_uv ? 1 : 0)];
+                dst_v[c] = uv[c * 2 + (swap_uv ? 0 : 1)];
+            }
+            dst_u += cw;
+            dst_v += cw;
+        }
+    } else {
+        for (int r = 0; r < ch; r++) {
+            memcpy(dst, f->data[1] + r * f->linesize[1], (size_t)cw);
+            dst += cw;
+        }
+        for (int r = 0; r < ch; r++) {
+            memcpy(dst, f->data[2] + r * f->linesize[2], (size_t)cw);
+            dst += cw;
+        }
     }
 
     display_video_show_yuv420(s_i420_buf, (uint16_t)w, (uint16_t)h);
@@ -119,25 +134,44 @@ esp_err_t h264_pipe_init(void)
     if (s_inited) return ESP_OK;
 
 #ifdef RPI_HAVE_FFMPEG
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
-    if (!codec) {
-        fprintf(stderr, "rpi_h264: H.264 decoder not found in libavcodec\n");
-        return ESP_FAIL;
+    bool hw_ok = false;
+    const AVCodec *hw_codec = avcodec_find_decoder_by_name("h264_v4l2m2m");
+    if (hw_codec) {
+        AVCodecContext *hw_ctx = avcodec_alloc_context3(hw_codec);
+        if (hw_ctx) {
+            hw_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+            if (avcodec_open2(hw_ctx, hw_codec, NULL) == 0) {
+                s_ctx = hw_ctx;
+                hw_ok = true;
+                fprintf(stderr, "rpi_h264: HW VideoCore IV decoder (h264_v4l2m2m) initialized\n");
+            } else {
+                fprintf(stderr, "rpi_h264: h264_v4l2m2m open failed — falling back to SW H.264\n");
+                avcodec_free_context(&hw_ctx);
+            }
+        }
     }
-    s_ctx = avcodec_alloc_context3(codec);
-    if (!s_ctx) return ESP_ERR_NO_MEM;
-    /* Cap to 3 decoder threads so 1 Cortex-A53 core stays free for SPI/MCP2515 CAN & BT/UI */
-    s_ctx->thread_count = 3;
-    s_ctx->thread_type  = FF_THREAD_SLICE;
-    s_ctx->flags       |= AV_CODEC_FLAG_LOW_DELAY;
-    if (avcodec_open2(s_ctx, codec, NULL) < 0) {
-        fprintf(stderr, "rpi_h264: avcodec_open2 failed\n");
-        avcodec_free_context(&s_ctx);
-        return ESP_FAIL;
+
+    if (!hw_ok) {
+        const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        if (!codec) {
+            fprintf(stderr, "rpi_h264: H.264 decoder not found in libavcodec\n");
+            return ESP_FAIL;
+        }
+        s_ctx = avcodec_alloc_context3(codec);
+        if (!s_ctx) return ESP_ERR_NO_MEM;
+        /* Cap to 3 decoder threads so 1 Cortex-A53 core stays free for SPI/MCP2515 CAN & BT/UI */
+        s_ctx->thread_count = 3;
+        s_ctx->thread_type  = FF_THREAD_SLICE;
+        s_ctx->flags       |= AV_CODEC_FLAG_LOW_DELAY;
+        if (avcodec_open2(s_ctx, codec, NULL) < 0) {
+            fprintf(stderr, "rpi_h264: avcodec_open2 failed\n");
+            avcodec_free_context(&s_ctx);
+            return ESP_FAIL;
+        }
+        fprintf(stderr, "rpi_h264: SW FFmpeg H.264 decoder initialized (3-thread slice low-delay)\n");
     }
     s_frame = av_frame_alloc();
     s_pkt   = av_packet_alloc();
-    fprintf(stderr, "rpi_h264: FFmpeg H.264 decoder initialized (4-thread slice low-delay)\n");
 #else
     fprintf(stderr, "rpi_h264: built without FFmpeg (stub mode)\n");
 #endif
