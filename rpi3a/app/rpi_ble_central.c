@@ -1080,8 +1080,9 @@ static void vesc_ble_poll_values(DBusConnection *conn, const char *chr_path)
     }
 }
 
-static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
-                         bool is_seen, bool is_connected, bool is_resolved, uint32_t now, bool is_bms)
+static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
+                         bool is_seen, bool is_connected, bool is_resolved, uint32_t now,
+                         bool is_bms, bool allow_connect)
 {
     char dev[96], rx[128], tx[128];
     bool bound, need_disc, sub;
@@ -1113,23 +1114,23 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
 
     if (need_disc && dev[0]) {
         dbus_call_simple(conn, dev, "org.bluez.Device1", "Disconnect", 1500);
-        return;
+        return false;
     }
-    if (!bound || !dev[0]) return;
+    if (!bound || !dev[0]) return false;
 
     if (!is_connected) {
         /* If BlueZ does not have the Device1 object in cache yet (e.g. after reboot
          * or cache expiry), wait for the background auto-scan to rediscover it. */
-        if (!is_seen) return;
+        if (!is_seen || !allow_connect) return false;
 
         uint8_t streak;
         pthread_mutex_lock(&s_lock);
         streak = p->fail_streak;
         pthread_mutex_unlock(&s_lock);
-        uint32_t backoff = 3000U;
-        if (streak == 1) backoff = 5000U;
-        else if (streak == 2) backoff = 10000U;
-        else if (streak >= 3) backoff = 15000U;
+        uint32_t backoff = 5000U;
+        if (streak == 1) backoff = 10000U;
+        else if (streak == 2) backoff = 20000U;
+        else if (streak >= 3) backoff = 30000U;
         if (last_try == 0 || (now - last_try >= backoff)) {
             pthread_mutex_lock(&s_lock);
             p->last_try_ms = now ? now : 1;
@@ -1145,8 +1146,9 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
             } else if (cerr[0]) {
                 fprintf(stderr, "rpi_ble_central: %s Connect failed: %s\n", tag, cerr);
             }
+            return true; /* performed a Connect attempt: do not overlap a second LE Connect on BCM43455 */
         }
-        return;
+        return false;
     } else {
         pthread_mutex_lock(&s_lock);
         p->fail_streak = 0;
@@ -1208,6 +1210,7 @@ static void service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
             }
         }
     }
+    return false;
 }
 
 static void *central_thread(void *arg)
@@ -1322,15 +1325,18 @@ static void *central_thread(void *arg)
             }
 
             if (!want_disc) {
-                service_peer(conn, &s_bms,  "JK-BMS", bms_s,  bms_c,  bms_r,  now, true);
-                service_peer(conn, &s_vesc, "VESC",   vesc_s, vesc_c, vesc_r, now, false);
-                service_peer(conn, &s_pas,  "PAS",    pas_s,  pas_c,  pas_r,  now, false);
-                service_peer(conn, &s_spd,  "SPEED",  spd_s,  spd_c,  spd_r,  now, false);
+                /* Strictly serialize LE Connect attempts (at most 1 per loop) so BCM43455
+                 * never gets overlapping HCI 0x200d LE Create Connection commands. */
+                bool can_conn = true;
+                if (service_peer(conn, &s_bms,  "JK-BMS", bms_s,  bms_c,  bms_r,  now, true,  can_conn)) can_conn = false;
+                if (service_peer(conn, &s_vesc, "VESC",   vesc_s, vesc_c, vesc_r, now, false, can_conn)) can_conn = false;
+                if (service_peer(conn, &s_pas,  "PAS",    pas_s,  pas_c,  pas_r,  now, false, can_conn)) can_conn = false;
+                if (service_peer(conn, &s_spd,  "SPEED",  spd_s,  spd_c,  spd_r,  now, false, can_conn)) can_conn = false;
             }
         } else if (!want_disc) {
             /* Fast 150ms VESC BLE polling when already connected & subscribed */
             if (s_vesc.connected && s_vesc.subscribed) {
-                service_peer(conn, &s_vesc, "VESC", true, true, true, now, false);
+                service_peer(conn, &s_vesc, "VESC", true, true, true, now, false, false);
             }
         }
     }
