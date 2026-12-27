@@ -124,17 +124,26 @@ void pas_get_settings(pas_settings_t *out) { if (out) *out = s_pas; }
 void pas_set_settings(const pas_settings_t *s) { if (s) s_pas = *s; }
 void pas_set_enabled(bool en) { s_pas.enabled = en; }
 void pas_set_level(uint8_t lvl) { s_pas.level = lvl; }
-void pas_sensor_select(const uint8_t addr[6], uint8_t t) { (void)addr; (void)t; }
-void pas_sensor_forget(void) { s_pas_bound = false; }
+void pas_sensor_select(const uint8_t addr[6], uint8_t t)
+{
+    ble_cadence_bind(addr, t);
+}
+void pas_sensor_forget(void)
+{
+    ble_cadence_forget();
+}
 
 void pas_get_telem(pas_telem_t *out)
 {
     if (!out) return;
     memset(out, 0, sizeof *out);
-    out->sensor_bound     = s_pas_bound;
-    out->sensor_connected = false;
-    out->scanning         = s_pas_scanning;
-    out->battery          = -1;
+    ble_cadence_state_t st;
+    ble_cadence_get(&st);
+    out->sensor_bound     = st.bound;
+    out->sensor_connected = st.connected;
+    out->scanning         = st.scanning;
+    out->centi_rpm        = (st.age_ms < 2500U) ? st.centi_rpm : 0;
+    out->battery          = st.battery;
 }
 
 void speed_sensor_init(void) { }
