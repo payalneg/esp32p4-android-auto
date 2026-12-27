@@ -6,6 +6,7 @@
 #include "rpi_aa_bt.h"
 #include "rpi_aa_server.h"
 #include "rpi_fbdev.h"
+#include "rpi_wifi_sta.h"
 #include "settings_wrapper.h"
 #include "touch_input.h"
 #include "lvgl/lvgl.h"
@@ -24,24 +25,30 @@ static char      s_last_detail[160] = "";
 static void sync_idle_screen_cb(lv_timer_t *t)
 {
     (void)t;
-    bool aa_live = rpi_aa_server_is_connected();
-    bool bt_conn = rpi_aa_bt_is_connecting();
+    bool aa_live   = rpi_aa_server_is_connected();
+    bool bt_conn   = rpi_aa_bt_is_connecting();
+    bool wifi_dbg  = rpi_wifi_sta_is_enabled();
 
     idle_screen_state_t st = aa_live ? IDLE_STATE_CONNECTED
-                           : bt_conn ? IDLE_STATE_CONNECTING
-                                     : IDLE_STATE_DISCONNECTED;
-    const char *detail = aa_live ? "Android Auto projection active"
-                       : bt_conn ? rpi_aa_bt_status()
-                                 : "Waiting for phone";
+                           : (bt_conn && !wifi_dbg) ? IDLE_STATE_CONNECTING
+                                                    : IDLE_STATE_DISCONNECTED;
+    const char *detail = aa_live  ? "Android Auto projection active"
+                       : wifi_dbg ? "Disabled in Wi-Fi Debug mode — turn OFF in Settings"
+                       : bt_conn  ? rpi_aa_bt_status()
+                                  : "Waiting for phone";
 
     if ((int)st != s_last_state || strcmp(detail, s_last_detail) != 0) {
         s_last_state = (int)st;
         snprintf(s_last_detail, sizeof(s_last_detail), "%s", detail);
         idle_screen_set_state(st, detail);
-        idle_screen_set_connect_visible(!aa_live);
+        idle_screen_set_connect_visible(!aa_live && !wifi_dbg);
 
         char info[96];
-        snprintf(info, sizeof(info), "%s  •  192.168.4.1:5288", rpi_aa_bt_ssid());
+        if (wifi_dbg) {
+            snprintf(info, sizeof(info), "Wi-Fi Client (Debug) ON  •  AA Wireless unavailable");
+        } else {
+            snprintf(info, sizeof(info), "%s  •  192.168.4.1:5288", rpi_aa_bt_ssid());
+        }
         idle_screen_set_info(info);
     }
 

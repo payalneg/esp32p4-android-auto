@@ -24,6 +24,9 @@ void rpi_wifi_sta_apply(bool enabled, const char *ssid, const char *pass);
 /* Format live network status & IPv4 addresses (wlan0 + eth0 + usb0 if up). */
 void rpi_wifi_sta_get_status(char *out, size_t cap);
 
+/* Returns true when Wi-Fi Client (Debug) mode is enabled (AA SoftAP is inactive). */
+bool rpi_wifi_sta_is_enabled(void);
+
 /* Asynchronous Wi-Fi AP scan via wpa_supplicant / wpa_cli. */
 void rpi_wifi_sta_start_scan(void);
 bool rpi_wifi_sta_is_scanning(void);

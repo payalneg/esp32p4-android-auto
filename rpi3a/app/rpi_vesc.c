@@ -460,6 +460,7 @@ static size_t          s_can_log_head = 0;
 static size_t          s_can_log_count = 0;
 static uint32_t        s_can_rx_frames = 0;
 static uint32_t        s_can_tx_frames = 0;
+static uint32_t        s_can_tx_err_streak = 0;
 
 static void can_log_push(uint32_t eid, const uint8_t *data, uint8_t dlc, bool tx)
 {
@@ -606,6 +607,10 @@ static void *can_thread(void *arg)
     int sock = -1;
     uint32_t last_poll_ms = 0;
     uint32_t last_vlp_ms  = 0;
+    uint32_t last_rx_seen = 0;
+    uint32_t last_rx_change_ms = rpi_tick_ms();
+    uint32_t last_reset_ms = 0;
+    bool     had_rx = false;
     while (s_running) {
         if (s_can_scan_active) {
             if (sock >= 0) {
@@ -644,10 +649,41 @@ static void *can_thread(void *arg)
             fprintf(stderr, "rpi_vesc: bound SocketCAN %s\n", ifname);
         }
 
+        /* Watchdog for mcp251x bus-off / stuck IRQ: if TX returns ENOBUFS/ENETDOWN
+         * repeatedly or RX stalls for 3.5s after VESC was previously alive, reset can0. */
+        uint32_t now_ms = rpi_tick_ms();
+        uint32_t cur_rx;
+        pthread_mutex_lock(&s_can_log_lock);
+        cur_rx = s_can_rx_frames;
+        pthread_mutex_unlock(&s_can_log_lock);
+        if (cur_rx != last_rx_seen) {
+            last_rx_seen = cur_rx;
+            last_rx_change_ms = now_ms;
+            had_rx = true;
+            s_can_tx_err_streak = 0;
+        }
+        bool can_polling_active = !vct_busy() && !vesc_lisp_code_busy() &&
+                                  !settings_wrapper_get_vesc_link_ble() && s_usb_fd_shared < 0;
+        bool tx_broken = (s_can_tx_err_streak >= 4U);
+        bool rx_stalled = (had_rx && can_polling_active && (now_ms - last_rx_change_ms) >= 3500U);
+        if ((tx_broken || rx_stalled) && (last_reset_ms == 0 || (now_ms - last_reset_ms) >= 6000U)) {
+            fprintf(stderr, "rpi_vesc: CAN %s (tx_err=%u) — resetting %s\n",
+                    tx_broken ? "TX error/bus-off" : "RX stall",
+                    (unsigned)s_can_tx_err_streak, ifname);
+            s_can_sock_shared = -1;
+            close(sock);
+            sock = -1;
+            s_can_tx_err_streak = 0;
+            s_can_req_in_flight = false;
+            last_reset_ms = now_ms ? now_ms : 1;
+            last_rx_change_ms = now_ms;
+            rpi_vesc_apply_can_bitrate(settings_wrapper_get_can_speed_index());
+            continue;
+        }
+
         /* Strictly serialised CAN polling (one request in flight at a time, matching ESP32-P4
          * comm_can_send_buffer_sync) so multi-frame replies never collide in s_can_rx_reasm[].
-         * Runs at ~20-25 Hz (40 ms cadence) as soon as each reply lands; 120 ms timeout on drop. */
-        uint32_t now_ms = rpi_tick_ms();
+         * Runs at ~15-17 Hz (65 ms cadence) as soon as each reply lands; 120 ms timeout on drop. */
         if (s_can_req_in_flight && (now_ms - s_can_req_sent_ms) >= 120U) {
             s_can_req_in_flight = false;
         }
@@ -748,7 +784,10 @@ static void send_can_frame_raw(int sock, uint32_t eid, const uint8_t *data, uint
     memcpy(cf.data, data, dlc);
     ssize_t wr = send(sock, &cf, sizeof(cf), MSG_DONTWAIT);
     if (wr == (ssize_t)sizeof(cf)) {
+        s_can_tx_err_streak = 0;
         can_log_push(eid & CAN_EFF_MASK, data, dlc, true);
+    } else if (wr < 0 && (errno == ENOBUFS || errno == ENETDOWN || errno == ENXIO || errno == ENODEV)) {
+        if (s_can_tx_err_streak < 100U) s_can_tx_err_streak++;
     }
 }
 

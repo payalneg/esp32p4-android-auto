@@ -48,8 +48,11 @@ static bool get_iface_ipv4(const char *ifname, char *out, size_t cap)
     return ok;
 }
 
+static bool s_loaded = false;
+
 static void load_locked(void)
 {
+    s_loaded = true;
     FILE *f = fopen(WIFI_STA_CONF_PATH, "r");
     if (!f) return;
     char line[160];
@@ -188,9 +191,18 @@ static void *apply_worker(void *arg)
         pthread_mutex_lock(&s_mtx);
         s_wpa_state[0] = '\0';
         pthread_mutex_unlock(&s_mtx);
-        /* Restore Android Auto SoftAP on 192.168.4.1/24 */
+        /* Restore Android Auto SoftAP on 192.168.4.1/24.
+         * Start hostapd BEFORE assigning 192.168.4.1/24 because switching wlan0 from
+         * station -> AP mode flushes IPv4 addresses on brcmfmac. Fall back to 2.4 GHz
+         * if 5 GHz AP fails to start. */
+        if (system("hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null") != 0) {
+            (void)system("sed -i -e 's/^hw_mode=.*/hw_mode=g/' -e 's/^channel=.*/channel=6/' /etc/hostapd-aa.conf 2>/dev/null || true");
+            (void)system("hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true");
+        }
+        usleep(400000);
+        (void)system("ip link set wlan0 up 2>/dev/null || true");
+        (void)system("ip addr flush dev wlan0 2>/dev/null || true");
         (void)system("ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true");
-        (void)system("hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true");
         (void)system("dnsmasq -C /etc/dnsmasq-aa.conf 2>/dev/null || true");
     }
 
@@ -373,6 +385,15 @@ int rpi_wifi_sta_get_scan_results(rpi_wifi_ap_t *out, int max_out)
     memcpy(out, s_scan_aps, (size_t)n * sizeof(out[0]));
     pthread_mutex_unlock(&s_mtx);
     return n;
+}
+
+bool rpi_wifi_sta_is_enabled(void)
+{
+    pthread_mutex_lock(&s_mtx);
+    if (!s_loaded) load_locked();
+    bool en = s_enabled;
+    pthread_mutex_unlock(&s_mtx);
+    return en;
 }
 
 void rpi_wifi_sta_get_status(char *out, size_t cap)

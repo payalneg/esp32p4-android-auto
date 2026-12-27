@@ -1127,10 +1127,10 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
         pthread_mutex_lock(&s_lock);
         streak = p->fail_streak;
         pthread_mutex_unlock(&s_lock);
-        uint32_t backoff = 5000U;
-        if (streak == 1) backoff = 10000U;
-        else if (streak == 2) backoff = 20000U;
-        else if (streak >= 3) backoff = 30000U;
+        uint32_t backoff = 2000U;
+        if (streak == 1) backoff = 4000U;
+        else if (streak == 2) backoff = 10000U;
+        else if (streak >= 3) backoff = 20000U;
         if (last_try == 0 || (now - last_try >= backoff)) {
             pthread_mutex_lock(&s_lock);
             p->last_try_ms = now ? now : 1;
@@ -1149,6 +1149,23 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
                     /* Connection is still in progress in BlueZ — don't escalate to 20-30s backoff */
                     pthread_mutex_lock(&s_lock);
                     if (p->fail_streak > 0) p->fail_streak--;
+                    pthread_mutex_unlock(&s_lock);
+                } else if (ci_contains(cerr, "Input/output") || ci_contains(cerr, "abort") ||
+                           ci_contains(cerr, "Page Timeout") || ci_contains(cerr, "br-connection")) {
+                    /* BlueZ cached entry is stale (wrong address type or missed adv): remove it
+                     * immediately so a short 2.5s auto-scan rediscovers the fresh advertisement. */
+                    DBusMessage *rm = dbus_message_new_method_call("org.bluez", ADAPTER_PATH,
+                                                                   "org.bluez.Adapter1", "RemoveDevice");
+                    if (rm) {
+                        const char *dp = dev;
+                        dbus_message_append_args(rm, DBUS_TYPE_OBJECT_PATH, &dp, DBUS_TYPE_INVALID);
+                        DBusMessage *rrep = dbus_connection_send_with_reply_and_block(conn, rm, 1500, NULL);
+                        if (rrep) dbus_message_unref(rrep);
+                        dbus_message_unref(rm);
+                        fprintf(stderr, "rpi_ble_central: cleared stale BlueZ cache for %s\n", tag);
+                    }
+                    pthread_mutex_lock(&s_lock);
+                    p->fail_streak = 2;
                     pthread_mutex_unlock(&s_lock);
                 }
             }
@@ -1263,10 +1280,26 @@ static void *central_thread(void *arg)
         pthread_mutex_unlock(&s_lock);
 
         bool auto_disc = (!user_disc && auto_scan_until_ms != 0 && now < auto_scan_until_ms);
-        if (auto_scan_until_ms != 0 && now >= auto_scan_until_ms) {
-            auto_scan_until_ms = 0;
-        }
-        bool want_disc = user_disc || auto_disc;
+            bool auto_scan_just_ended = false;
+            if (auto_scan_until_ms != 0 && now >= auto_scan_until_ms) {
+                auto_scan_until_ms = 0;
+                auto_scan_just_ended = true;
+            }
+            bool want_disc = user_disc || auto_disc;
+
+            if (auto_scan_just_ended) {
+                /* Reset fail_streak/backoff on any bound peer that was seen during the scan
+                 * so we immediately attempt a fresh Connect now that discovery has stopped. */
+                pthread_mutex_lock(&s_lock);
+                ble_peer_t *peers[4] = { &s_bms, &s_vesc, &s_pas, &s_spd };
+                for (int pi = 0; pi < 4; pi++) {
+                    if (peers[pi]->bound && !peers[pi]->connected && peers[pi]->fail_streak >= 2) {
+                        peers[pi]->fail_streak = 0;
+                        peers[pi]->last_try_ms = 0;
+                    }
+                }
+                pthread_mutex_unlock(&s_lock);
+            }
 
         if (want_disc && !s_discovery_active) {
             set_le_discovery_filter(conn);
@@ -1299,10 +1332,18 @@ static void *central_thread(void *arg)
             bool need_vesc_scan = s_vesc.bound && !vesc_c && (!vesc_s || s_vesc.fail_streak >= 2);
             bool need_pas_scan  = s_pas.bound  && !pas_c  && (!pas_s  || s_pas.fail_streak  >= 2);
             bool need_spd_scan  = s_spd.bound  && !spd_c  && (!spd_s  || s_spd.fail_streak  >= 2);
-            bool any_ready      = (s_bms.bound  && !bms_c  && bms_s  && s_bms.fail_streak  < 2) ||
-                                  (s_vesc.bound && !vesc_c && vesc_s && s_vesc.fail_streak < 2) ||
-                                  (s_pas.bound  && !pas_c  && pas_s  && s_pas.fail_streak  < 2) ||
-                                  (s_spd.bound  && !spd_c  && spd_s  && s_spd.fail_streak  < 2);
+            /* Only treat a peer as "ready now" if it is seen, healthy, AND its retry backoff has
+             * expired — otherwise a sleeping cached peer (e.g. PAS) would permanently block
+             * auto-scan for another peer (e.g. JK-BMS) that needs rediscovery. */
+            bool bms_ready_now  = s_bms.bound  && !bms_c  && bms_s  && s_bms.fail_streak  < 2 &&
+                                  (s_bms.last_try_ms  == 0 || (now - s_bms.last_try_ms)  >= (s_bms.fail_streak  ? 4000U : 2000U));
+            bool vesc_ready_now = s_vesc.bound && !vesc_c && vesc_s && s_vesc.fail_streak < 2 &&
+                                  (s_vesc.last_try_ms == 0 || (now - s_vesc.last_try_ms) >= (s_vesc.fail_streak ? 4000U : 2000U));
+            bool pas_ready_now  = s_pas.bound  && !pas_c  && pas_s  && s_pas.fail_streak  < 2 &&
+                                  (s_pas.last_try_ms  == 0 || (now - s_pas.last_try_ms)  >= (s_pas.fail_streak  ? 4000U : 2000U));
+            bool spd_ready_now  = s_spd.bound  && !spd_c  && spd_s  && s_spd.fail_streak  < 2 &&
+                                  (s_spd.last_try_ms  == 0 || (now - s_spd.last_try_ms)  >= (s_spd.fail_streak  ? 4000U : 2000U));
+            bool any_ready      = bms_ready_now || vesc_ready_now || pas_ready_now || spd_ready_now;
             pthread_mutex_unlock(&s_lock);
 
             bool need_any_scan = need_bms_scan || need_vesc_scan || need_pas_scan || need_spd_scan;
@@ -1318,14 +1359,14 @@ static void *central_thread(void *arg)
                 }
                 want_disc = false;
             } else if (!want_disc && !any_ready && need_any_scan) {
-                /* Back off auto-scan (10s -> 30s -> 60s) when a bound sensor is sleeping
-                 * so continuous LE scanning never starves BLE advertising on CYW43455. */
-                uint32_t gap = 10000U;
-                if (auto_scan_misses == 1) gap = 30000U;
-                else if (auto_scan_misses >= 2) gap = 60000U;
+                /* Short 2.5s auto-scan with 5s -> 10s -> 15s gap so sleeping PAS/BMS
+                 * reconnect quickly (~5-15s) while leaving ~85% airtime for BLE advertising. */
+                uint32_t gap = 5000U;
+                if (auto_scan_misses == 1) gap = 10000U;
+                else if (auto_scan_misses >= 2) gap = 15000U;
                 if (last_auto_scan_ms == 0 || (now - last_auto_scan_ms) >= gap) {
                     last_auto_scan_ms = now ? now : 1;
-                    auto_scan_until_ms = now + 3500U;
+                    auto_scan_until_ms = now + 2500U;
                     if (auto_scan_misses < 5) auto_scan_misses++;
                 }
             }

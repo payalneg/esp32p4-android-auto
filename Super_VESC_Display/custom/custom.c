@@ -4162,7 +4162,14 @@ void settings_ui_init(lv_ui *ui) {
     s_rpi_wifi_tmr = lv_timer_create(rpi_wifi_ip_refresh_cb, 1500, NULL);
     lv_obj_add_event_cb(parent, rpi_wifi_cleanup_cb, LV_EVENT_DELETE, NULL);
 
-    wy += 42;
+    wy += 34;
+    lv_obj_t *wifi_warn = lv_label_create(parent);
+    lv_label_set_text(wifi_warn, "Note: Android Auto Wireless does not work while Wi-Fi Client (Debug) is ON");
+    lv_obj_set_pos(wifi_warn, 20, wy);
+    lv_obj_set_style_text_color(wifi_warn, lv_color_hex(0xFFB020), 0);
+    lv_obj_set_style_text_font(wifi_warn, &lv_font_Orbitron_SemiBold_14, 0);
+
+    wy += 26;
     s_rpi_wifi_ssid = lv_textarea_create(parent);
     lv_textarea_set_one_line(s_rpi_wifi_ssid, true);
     lv_textarea_set_placeholder_text(s_rpi_wifi_ssid, "Wi-Fi SSID");

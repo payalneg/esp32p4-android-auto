@@ -95,10 +95,16 @@ case "$1" in
                 rm -rf /var/run/wpa_supplicant 2>/dev/null || true
                 wpa_supplicant -B -Dnl80211 -i wlan0 -c /tmp/wpa_supplicant-sta.conf >/var/log/wpa_sta.log 2>&1 || true
             else
-                ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
                 if [ -x /usr/sbin/hostapd ] && [ -f /etc/hostapd-aa.conf ]; then
-                    hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true
+                    if ! hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null; then
+                        sed -i -e "s/^hw_mode=.*/hw_mode=g/" -e "s/^channel=.*/channel=6/" /etc/hostapd-aa.conf 2>/dev/null || true
+                        hostapd -B -f /var/log/hostapd.log /etc/hostapd-aa.conf 2>/dev/null || true
+                    fi
+                    usleep 300000 2>/dev/null || true
                 fi
+                ip link set wlan0 up 2>/dev/null || true
+                ip addr flush dev wlan0 2>/dev/null || true
+                ip addr add 192.168.4.1/24 dev wlan0 2>/dev/null || true
                 if [ -x /usr/sbin/dnsmasq ] && [ -f /etc/dnsmasq-aa.conf ]; then
                     dnsmasq -C /etc/dnsmasq-aa.conf 2>/dev/null || true
                 fi

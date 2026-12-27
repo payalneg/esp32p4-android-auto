@@ -1265,8 +1265,11 @@ static void *dbus_ble_thread(void *arg)
         &err);
     if (dbus_error_is_set(&err)) dbus_error_free(&err);
 
-    /* Wait until /org/bluez/hci0 is configured & ready, then register GATT + Advertisement */
+    /* Wait until /org/bluez/hci0 is configured & ready, then register GATT + Advertisement.
+     * Back off on failure (2s -> 5s -> 10s -> 15s) so repeated RegisterAdvertisement calls
+     * never flood CYW43455 with HCI 0x200a (EBUSY) while BLE Central is scanning/connecting. */
     bool gatt_ok = false, adv_ok = false;
+    int reg_fails = 0;
     while (s_running && (!gatt_ok || !adv_ok)) {
         if (!gatt_ok) {
             gatt_ok = call_register_with_path(conn, "org.bluez.GattManager1", "RegisterApplication", APP_ROOT);
@@ -1277,7 +1280,12 @@ static void *dbus_ble_thread(void *arg)
             if (adv_ok) fprintf(stderr, "rpi_ble: BLE advertisement registered (SuperVESCDisplay + NUS)\n");
         }
         if (!gatt_ok || !adv_ok) {
-            for (int i = 0; i < 20 && s_running; i++) {
+            int wait_ticks = 20; /* 2s */
+            if (reg_fails == 1) wait_ticks = 50;       /* 5s */
+            else if (reg_fails == 2) wait_ticks = 100; /* 10s */
+            else if (reg_fails >= 3) wait_ticks = 150; /* 15s */
+            if (reg_fails < 10) reg_fails++;
+            for (int i = 0; i < wait_ticks && s_running; i++) {
                 dbus_connection_read_write_dispatch(conn, 100);
                 flush_outbound_cmds(conn);
             }
