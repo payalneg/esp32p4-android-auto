@@ -1007,6 +1007,26 @@ static float    s_range_cached_km    = 0.0f;
 static uint32_t s_range_last_ms      = 0;
 static bool     s_range_initialized  = false;
 
+static float    s_direct_range_cached = NAN;
+static uint32_t s_direct_range_ms     = 0;
+static bool     s_direct_range_init   = false;
+
+static float rpi_compute_direct_range_km(const rpi_vesc_state_t *st)
+{
+    if (!st || !st->valid || !isfinite(st->direct_range_km)) {
+        s_direct_range_cached = NAN;
+        s_direct_range_init   = false;
+        return NAN;
+    }
+    uint32_t now = rpi_tick_ms();
+    if (!s_direct_range_init || (now - s_direct_range_ms) >= RPI_RANGE_MIN_INTERVAL_MS) {
+        s_direct_range_cached = st->direct_range_km;
+        s_direct_range_ms     = now;
+        s_direct_range_init   = true;
+    }
+    return s_direct_range_cached;
+}
+
 static float rpi_compute_smart_range_km(const rpi_vesc_state_t *st, float remaining_ah)
 {
     if (!st || !isfinite(remaining_ah)) {
@@ -1015,8 +1035,9 @@ static float rpi_compute_smart_range_km(const rpi_vesc_state_t *st, float remain
         return NAN;
     }
     extern float rpi_trip_get_km(void);
+    extern float rpi_trip_get_ah(void);
     float dist_km = rpi_trip_get_km();
-    float consumed_ah = st->amp_hours - st->amp_hours_charged;
+    float consumed_ah = rpi_trip_get_ah();
     if (!isfinite(dist_km) || !isfinite(consumed_ah)) {
         s_range_cached_km   = NAN;
         s_range_initialized = false;
@@ -1115,8 +1136,8 @@ static void ui_update_timer_cb(lv_timer_t *t)
 
     if (connected) {
         odo_persist_update(st.odometer_m);
-        extern void rpi_trip_update(float vesc_tach_abs_m);
-        rpi_trip_update(st.tach_abs_m);
+        extern void rpi_trip_update(float vesc_tach_abs_m, float vesc_net_ah);
+        rpi_trip_update(st.tach_abs_m, st.amp_hours - st.amp_hours_charged);
         vlp_dash_t dash;
         if (vesc_lisp_panel_get_dash(&dash)) {
             update_mode_text((uint8_t)dash.current_profile);
@@ -1140,7 +1161,7 @@ static void ui_update_timer_cb(lv_timer_t *t)
 
     if (!connected) {
         if (bmode == 0 /* DIRECT */) {
-            update_range(st.valid ? st.direct_range_km : NAN);
+            update_range(rpi_compute_direct_range_km(&st));
         } else if (bmode == 2 /* JK-BMS (BLE) */) {
             float soc = NAN, rem_ah = NAN;
             rpi_display_battery(&st, false, &soc, &rem_ah);
@@ -1177,7 +1198,7 @@ static void ui_update_timer_cb(lv_timer_t *t)
         update_trip(rpi_trip_get_km());
     }
     if (bmode == 0 /* DIRECT */) {
-        update_range(st.direct_range_km);
+        update_range(rpi_compute_direct_range_km(&st));
     } else {
         update_range(rpi_compute_smart_range_km(&st, disp_ah));
     }

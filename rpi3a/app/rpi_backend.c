@@ -518,8 +518,10 @@ static uint32_t        s_odo_m = 0;
 static uint32_t        s_saved_odo_m = 0;
 static double          s_vesc_trip_m = 0.0;
 static double          s_saved_trip_m = 0.0;
+static double          s_vesc_trip_ah = 0.0;
 static bool            s_have_last_tach = false;
 static float           s_last_tach_m = 0.0f;
+static float           s_last_net_ah = 0.0f;
 static bool            s_have_last_vesc_odo = false;
 static uint32_t        s_last_vesc_odo_m = 0;
 
@@ -529,6 +531,7 @@ static void odo_save_locked(void)
     if (!f) return;
     fprintf(f, "odo_m=%u\n", (unsigned)s_odo_m);
     fprintf(f, "trip_m=%.1f\n", s_vesc_trip_m);
+    fprintf(f, "trip_ah=%.4f\n", s_vesc_trip_ah);
     fclose(f);
     rename(ODO_CONF_TMP_PATH, ODO_CONF_PATH);
     s_saved_odo_m = s_odo_m;
@@ -554,12 +557,14 @@ static void odo_load_locked(void)
             s_vesc_trip_m = dval;
             s_saved_trip_m = dval;
             s_trip_km = (float)(dval / 1000.0);
+        } else if (sscanf(line, "trip_ah=%lf", &dval) == 1 && isfinite(dval)) {
+            s_vesc_trip_ah = dval;
         }
     }
     fclose(f);
 }
 
-void rpi_trip_update(float vesc_tach_abs_m)
+void rpi_trip_update(float vesc_tach_abs_m, float vesc_net_ah)
 {
     if (!isfinite(vesc_tach_abs_m) || vesc_tach_abs_m < 0.0f) return;
     pthread_mutex_lock(&s_odo_lock);
@@ -570,15 +575,22 @@ void rpi_trip_update(float vesc_tach_abs_m)
             if (dm < 5000.0f) {
                 s_vesc_trip_m += (double)dm;
                 s_trip_km = (float)(s_vesc_trip_m / 1000.0);
-                if (s_vesc_trip_m - s_saved_trip_m >= 100.0) {
-                    odo_save_locked();
+            }
+            if (isfinite(vesc_net_ah)) {
+                float dah = vesc_net_ah - s_last_net_ah;
+                if (fabsf(dah) < 20.0f) {
+                    s_vesc_trip_ah += (double)dah;
                 }
+            }
+            if (s_vesc_trip_m - s_saved_trip_m >= 100.0) {
+                odo_save_locked();
             }
         }
         /* If VESC rebooted (vesc_tach_abs_m dropped below s_last_tach_m),
-         * simply re-baseline s_last_tach_m so s_vesc_trip_m never jumps backwards. */
+         * re-baseline both tach and net_ah so trip distance & Ah stay in sync. */
     }
     s_last_tach_m = vesc_tach_abs_m;
+    if (isfinite(vesc_net_ah)) s_last_net_ah = vesc_net_ah;
     s_have_last_tach = true;
     pthread_mutex_unlock(&s_odo_lock);
 }
@@ -592,11 +604,21 @@ float rpi_trip_get_km(void)
     return km;
 }
 
+float rpi_trip_get_ah(void)
+{
+    pthread_mutex_lock(&s_odo_lock);
+    odo_load_locked();
+    float ah = (float)s_vesc_trip_ah;
+    pthread_mutex_unlock(&s_odo_lock);
+    return ah;
+}
+
 void rpi_trip_reset(void)
 {
     pthread_mutex_lock(&s_odo_lock);
     odo_load_locked();
     s_vesc_trip_m = 0.0;
+    s_vesc_trip_ah = 0.0;
     s_trip_km = 0.0f;
     odo_save_locked();
     pthread_mutex_unlock(&s_odo_lock);
