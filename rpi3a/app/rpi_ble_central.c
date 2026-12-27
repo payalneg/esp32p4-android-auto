@@ -1249,9 +1249,9 @@ static void *central_thread(void *arg)
             fprintf(stderr, "rpi_ble_central: LE discovery stopped\n");
         }
 
-        uint32_t poll_interval = want_disc ? 600U : 1000U;
-        if (now - last_obj_poll_ms >= poll_interval) {
-            last_obj_poll_ms = now;
+        uint32_t poll_interval = want_disc ? 300U : 1000U;
+        if (last_obj_poll_ms == 0 || (now - last_obj_poll_ms >= poll_interval)) {
+            last_obj_poll_ms = now ? now : 1;
             bool bms_s = false, bms_c = false, bms_r = false;
             bool vesc_s = false, vesc_c = false, vesc_r = false;
             bool pas_s = false, pas_c = false, pas_r = false;
@@ -1267,24 +1267,29 @@ static void *central_thread(void *arg)
             bool need_vesc_scan = s_vesc.bound && !vesc_c && !vesc_s;
             bool need_pas_scan  = s_pas.bound  && !pas_c  && !pas_s;
             bool need_spd_scan  = s_spd.bound  && !spd_c  && !spd_s;
+            bool any_ready      = (s_bms.bound  && !bms_c  && bms_s)  ||
+                                  (s_vesc.bound && !vesc_c && vesc_s) ||
+                                  (s_pas.bound  && !pas_c  && pas_s)  ||
+                                  (s_spd.bound  && !spd_c  && spd_s);
             pthread_mutex_unlock(&s_lock);
 
             bool need_any_scan = need_bms_scan || need_vesc_scan || need_pas_scan || need_spd_scan;
-            if (auto_disc && !need_any_scan) {
-                /* All bound devices are now in BlueZ cache — stop auto-scan immediately so Connect runs */
+            if (auto_disc && (any_ready || !need_any_scan)) {
+                /* Stop auto-scan the instant ANY bound device appears (e.g. JK-BMS) so a
+                 * sleeping PAS/speed sensor never delays connecting to the battery! */
                 auto_scan_until_ms = 0;
                 if (s_discovery_active) {
                     dbus_call_simple(conn, ADAPTER_PATH, "org.bluez.Adapter1", "StopDiscovery", 1500);
                     s_discovery_active = false;
-                    fprintf(stderr, "rpi_ble_central: bound device rediscovered, stopping auto-scan\n");
+                    fprintf(stderr, "rpi_ble_central: bound device ready, stopping auto-scan\n");
                 }
                 want_disc = false;
-            } else if (!want_disc && need_any_scan &&
-                       (last_auto_scan_ms == 0 || (now - last_auto_scan_ms) >= 10000U)) {
+            } else if (!want_disc && !any_ready && need_any_scan &&
+                       (last_auto_scan_ms == 0 || (now - last_auto_scan_ms) >= 8000U)) {
                 /* Bound peer missing from BlueZ ObjectManager (reboot / cache expiry):
-                 * run a short 5s LE scan so BlueZ recreates the Device1 object. */
+                 * run a short 4s LE scan so BlueZ recreates the Device1 object. */
                 last_auto_scan_ms = now ? now : 1;
-                auto_scan_until_ms = now + 5000U;
+                auto_scan_until_ms = now + 4000U;
             }
 
             if (!want_disc) {
