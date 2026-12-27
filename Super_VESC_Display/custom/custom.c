@@ -4105,12 +4105,6 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_set_style_text_font(fw_label, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_line_space(fw_label, 4, 0);
 
-    /* CAN / MCP2515 hardware status next to Firmware versions (mirrors ESP32-P4) */
-    s_rpi_can_lbl = lv_label_create(parent);
-    lv_obj_set_pos(s_rpi_can_lbl, SETTINGS_WIDE_X, y_pos);
-    lv_obj_set_style_text_font(s_rpi_can_lbl, &lv_font_Orbitron_SemiBold_14, 0);
-    lv_obj_set_style_text_line_space(s_rpi_can_lbl, 4, 0);
-
     /* CAN bus health, next to the version block. Refreshed live by
      * settings_can_health_timer_cb while Settings is the active screen —
      * the counter is exactly what you watch when hunting bus trouble. */
