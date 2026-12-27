@@ -714,6 +714,7 @@ static void *can_thread(void *arg)
             struct can_frame cf;
             ssize_t n = recv(sock, &cf, sizeof(cf), MSG_DONTWAIT);
             if (n < 0) {
+                if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) break;
                 s_can_sock_shared = -1;
                 close(sock);
@@ -1252,9 +1253,13 @@ void rpi_vesc_get_hud(float *speed_kmh, int *batt_pct, bool *batt_valid, bool *c
 
     bool ok = st.valid && ((rpi_tick_ms() - st.last_rx_ms) < RPI_VESC_FRESH_MS);
     if (speed_kmh) {
-        *speed_kmh = ok ? (st.has_speed ? fabsf(st.speed_ms * 3.6f)
-                                        : fabsf(settings_wrapper_calculate_speed_kmh(st.erpm)))
-                        : 0.0f;
+        if (speed_source_is_ble()) {
+            *speed_kmh = speed_sensor_get_kmh();
+        } else {
+            *speed_kmh = ok ? (st.has_speed ? fabsf(st.speed_ms * 3.6f)
+                                            : fabsf(settings_wrapper_calculate_speed_kmh(st.erpm)))
+                            : 0.0f;
+        }
     }
     if (cc_active) {
         vlp_dash_t dash;

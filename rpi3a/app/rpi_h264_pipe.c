@@ -126,7 +126,8 @@ esp_err_t h264_pipe_init(void)
     }
     s_ctx = avcodec_alloc_context3(codec);
     if (!s_ctx) return ESP_ERR_NO_MEM;
-    s_ctx->thread_count = 4;
+    /* Cap to 3 decoder threads so 1 Cortex-A53 core stays free for SPI/MCP2515 CAN & BT/UI */
+    s_ctx->thread_count = 3;
     s_ctx->thread_type  = FF_THREAD_SLICE;
     s_ctx->flags       |= AV_CODEC_FLAG_LOW_DELAY;
     if (avcodec_open2(s_ctx, codec, NULL) < 0) {
