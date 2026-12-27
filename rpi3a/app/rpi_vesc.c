@@ -997,18 +997,57 @@ static void rpi_display_battery(const rpi_vesc_state_t *st, bool connected,
     if (out_rem_ah) *out_rem_ah = rem;
 }
 
+#define RPI_RANGE_UPDATE_DIST_M   100.0f
+#define RPI_RANGE_UPDATE_AH       0.05f
+#define RPI_RANGE_MIN_INTERVAL_MS 60000U
+
+static float    s_range_last_dist_km = 0.0f;
+static float    s_range_last_ah      = 0.0f;
+static float    s_range_cached_km    = 0.0f;
+static uint32_t s_range_last_ms      = 0;
+static bool     s_range_initialized  = false;
+
 static float rpi_compute_smart_range_km(const rpi_vesc_state_t *st, float remaining_ah)
 {
-    if (!st || !isfinite(remaining_ah)) return NAN;
-    float dist_km = st->tach_abs_m / 1000.0f;
-    if (!isfinite(dist_km) || dist_km < 0.1f) return 0.0f;
+    if (!st || !isfinite(remaining_ah)) {
+        s_range_cached_km   = NAN;
+        s_range_initialized = false;
+        return NAN;
+    }
+    extern float rpi_trip_get_km(void);
+    float dist_km = rpi_trip_get_km();
     float consumed_ah = st->amp_hours - st->amp_hours_charged;
-    if (!isfinite(consumed_ah)) return NAN;
-    float ah_per_km = consumed_ah / dist_km;
-    float est = (ah_per_km < 0.01f) ? RPI_RANGE_MAX_KM : (remaining_ah / ah_per_km);
-    if (est > RPI_RANGE_MAX_KM) est = RPI_RANGE_MAX_KM;
-    if (est < 0.0f)             est = 0.0f;
-    return est;
+    if (!isfinite(dist_km) || !isfinite(consumed_ah)) {
+        s_range_cached_km   = NAN;
+        s_range_initialized = false;
+        return NAN;
+    }
+    if (dist_km < 0.1f) {
+        s_range_cached_km   = 0.0f;
+        s_range_initialized = false;
+        return 0.0f;
+    }
+
+    uint32_t now = rpi_tick_ms();
+    float dist_delta_m = (dist_km - s_range_last_dist_km) * 1000.0f;
+    float ah_delta     = fabsf(consumed_ah - s_range_last_ah);
+    bool moved_enough  = dist_delta_m >= RPI_RANGE_UPDATE_DIST_M ||
+                         dist_delta_m < -10.0f ||
+                         ah_delta >= RPI_RANGE_UPDATE_AH;
+    bool recalc = !s_range_initialized ||
+                  (moved_enough && (now - s_range_last_ms) >= RPI_RANGE_MIN_INTERVAL_MS);
+    if (recalc) {
+        float ah_per_km = consumed_ah / dist_km;
+        float est = (ah_per_km < 0.01f) ? RPI_RANGE_MAX_KM : (remaining_ah / ah_per_km);
+        if (est > RPI_RANGE_MAX_KM) est = RPI_RANGE_MAX_KM;
+        if (est < 0.0f)             est = 0.0f;
+        s_range_cached_km    = est;
+        s_range_last_dist_km = dist_km;
+        s_range_last_ah      = consumed_ah;
+        s_range_last_ms      = now;
+        s_range_initialized  = true;
+    }
+    return s_range_cached_km;
 }
 
 static void push_zeros_locked(void)
