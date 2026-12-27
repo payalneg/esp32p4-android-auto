@@ -639,16 +639,21 @@ static void ui_update_timer_cb(lv_timer_t *t)
     hide_mode_text();
     update_cruise_control_status(false);
 
+    int bmode = (int)settings_wrapper_get_battery_calc_mode();
+
     if (!connected) {
-        bms_telem_t bms;
-        bms_battery_get(&bms);
-        if (bms.fresh) {
-            update_battery_proc(bms.soc);
-            update_amp_hours(bms.remaining_ah);
-            if (bms.voltage > 1.0f) update_battery_voltage(bms.voltage);
-        } else if ((int)settings_wrapper_get_battery_calc_mode() == 2) {
-            update_battery_proc(NAN);
-            update_range(NAN);
+        /* Only use JK-BMS when "Battery Calculation" is set to JK-BMS (BLE) (2) */
+        if (bmode == 2) {
+            bms_telem_t bms;
+            bms_battery_get(&bms);
+            if (bms.fresh) {
+                update_battery_proc(bms.soc);
+                update_amp_hours(bms.remaining_ah);
+                if (bms.voltage > 1.0f) update_battery_voltage(bms.voltage);
+            } else {
+                update_battery_proc(NAN);
+                update_range(NAN);
+            }
         }
         return;
     }
@@ -663,17 +668,16 @@ static void ui_update_timer_cb(lv_timer_t *t)
     update_amp_hours(st.amp_hours);
     update_uptime(now);
 
-    bms_telem_t bms;
-    bms_battery_get(&bms);
-    int bmode = (int)settings_wrapper_get_battery_calc_mode();
-    if (bms.fresh) {
-        /* Live JK-BMS overrides VESC-estimated battery SOC / Ah / voltage */
-        update_battery_proc(bms.soc);
-        update_amp_hours(bms.remaining_ah);
-        if (bms.voltage > 1.0f) update_battery_voltage(bms.voltage);
-    } else if (bmode == 2 /* BMS */) {
-        update_battery_proc(NAN);
-        update_range(NAN);
+    if (bmode == 2 /* JK-BMS (BLE) */) {
+        bms_telem_t bms;
+        bms_battery_get(&bms);
+        if (bms.fresh) {
+            update_battery_proc(bms.soc);
+            update_amp_hours(bms.remaining_ah);
+        } else {
+            update_battery_proc(NAN);
+            update_range(NAN);
+        }
     } else {
         float cap = settings_wrapper_get_battery_capacity();
         if (cap > 0.1f) {
