@@ -159,9 +159,9 @@ case "$1" in
                     i=$((i + 1))
                 done
 
-                bluetoothctl power off >/dev/null 2>&1 || true
+                bluetoothctl mgmt.power off >/dev/null 2>&1 || true
                 bluetoothctl mgmt.static-addr "$LE_ADDR" >/dev/null 2>&1 || true
-                bluetoothctl power on >/dev/null 2>&1 || true
+                bluetoothctl mgmt.power on >/dev/null 2>&1 || true
                 bluetoothctl system-alias "SuperVESCDisplay" >/dev/null 2>&1 || true
                 bluetoothctl pairable off >/dev/null 2>&1 || true
                 bluetoothctl discoverable-timeout 0 >/dev/null 2>&1 || true
