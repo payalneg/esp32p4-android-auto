@@ -19,6 +19,7 @@
 #include "lvgl.h"
 
 #include "app_fs.h"
+#include "pal_ui.h"
 #include "ble_cadence_client.h"
 #include "ble_speed_client.h"
 #include "ble_vesc_client.h"
@@ -89,6 +90,11 @@ void        app_fs_ensure(void) { }
 int         app_fs_state(void) { return 1; }        /* APP_FS_MOUNTED */
 bool        app_fs_ready(void) { return true; }
 const char *app_fs_base(void) { return "/vescfs"; }
+
+bool        pal_ui_lock(uint32_t timeout_ms) { (void)timeout_ms; return true; }
+void        pal_ui_unlock(void) { }
+const char *pal_storage_root(void) { return "/sdcard"; }
+pal_err_t   pal_storage_mount(void) { return PAL_OK; }
 
 /* ------------------------------------------------------- dev_settings slice */
 

@@ -38,6 +38,7 @@ CFLAGS += "-I$(FW_ROOT)/components/vesc_config/include"
 CFLAGS += "-I$(FW_ROOT)/components/vesc_config"
 CFLAGS += "-I$(FW_ROOT)/components/vesc_ui/include"
 CFLAGS += "-I$(FW_ROOT)/components/dev_settings/include"
+CFLAGS += "-I$(FW_ROOT)/components/pal/include"
 
 CSRCS += sim_backend.c
 DEPPATH += --dep-path $(SIM_BACKEND)

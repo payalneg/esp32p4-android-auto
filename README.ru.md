@@ -1,28 +1,29 @@
 🇷🇺 **Русский** | 🇬🇧 [English](README.md)
 
-# VESC Dashboard на ESP32-P4 🛴⚡
+# VESC Dashboard на ESP32-P4 и Raspberry Pi 🛴⚡
 
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v5.5%2B-blue)](https://github.com/espressif/esp-idf)
-[![Target](https://img.shields.io/badge/target-ESP32--P4-red)](https://www.espressif.com/en/products/socs/esp32-p4)
+[![Target](https://img.shields.io/badge/target-ESP32--P4%20%7C%20RPi%203B%2B%2F3A%2B-red)](https://www.espressif.com/en/products/socs/esp32-p4)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
-[![Board](https://img.shields.io/badge/board-Waveshare%204.3%22-orange)](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm)
-[![VESC](https://img.shields.io/badge/VESC-CAN-success)]()
+[![Board](https://img.shields.io/badge/board-Waveshare%204.3%22%20%7C%20JC4880%20%7C%20RPi%203-orange)](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm)
+[![VESC](https://img.shields.io/badge/VESC-CAN%20%7C%20BLE%20%7C%20USB-success)]()
 
 Open-source **800×480 тач-дашборд для VESC-транспорта** — электроскейтов,
-электровелосипедов, самокатов, DIY-электромобилей. В реальном времени:
+электровелосипедов, самокатов, DIY-электромобилей. Работает на **ESP32-P4**
+(Waveshare 4.3", Guition JC4880P443C) и **Raspberry Pi 3B+ / 3A+ / 3B**
+(Buildroot Linux, [`rpi3a/README.md`](rpi3a/README.md)). В реальном времени:
 батарея %, скорость, температуры мотора и контроллера, напряжение, ток,
-одометр — всё прямо с CAN-шины VESC. Заодно играет роль BLE-моста для
-VESC Tool — настраиваешь контроллер прямо во время поездки.
+одометр — прямо с CAN-шины VESC (или по USB / BLE). Заодно играет роль
+BLE-моста для VESC Tool — настраиваешь контроллер прямо во время поездки.
 
-**Бонусом**: то же самое устройство умеет в нативный Android Auto Wireless —
-спариваешь телефон по Bluetooth и Google Maps / Spotify / Cycleway проецируются
+**Бонусом**: то же самое устройство умеет в нативный **Android Auto Wireless** —
+спариваешь телефон по Bluetooth, и Google Maps / Spotify / Cycleway проецируются
 на тот же экран. Никаких приложений на телефон ставить не надо.
 
+**Прошивка 1.4.14 / VESC Display Bridge 0.3.88:** файлы релизов в
+[release/](release/), подробная история изменений в [CHANGELOG.md](CHANGELOG.md).
 **Поддержка ESP32-S3 временно приостановлена:** плата исключена из приложения,
 стандартной сборки и будущих релизов. Исходники и явная сборка S3 сохранены.
-
-**Прошивка 1.3.57 / приложение Android 0.3.70:** файлы в [release/](release/).
-Изменения, стендовые проверки навигатора и оставшиеся ограничения: [заметки к релизу](release/README.md).
 
 Для Waveshare и JC4880P443C доступны отдельные образы P4 v1.x (`waveshare`,
 `jc4880`) и v3.x / v3.2 (`waveshare-rev3`, `jc4880-rev3`). Приложение выбирает
@@ -64,10 +65,13 @@ VESC Tool — настраиваешь контроллер прямо во вр
 - **Живая телеметрия по CAN**: батарея %, скорость, напряжение, ток,
   температуры мотора и FET, одометр, trip, остаточный запас хода,
   индикатор круиз-контроля.
-- **Четыре темы дашборда** — **Cockpit**, **Classic Max**, **Cockpit (Amber)**
-  и **Twin Arc**; две широкие занимают весь экран 800×480. Переключаются на
-  лету в *Settings → Display*. Квадратная панель S3 оставляет Cockpit и
-  Classic Max.
+- **Пять тем дашборда** — **Cockpit**, **Classic Max**, **Cockpit (Amber)**,
+  **Twin Arc** и **SPS HUD** (мотоспортивный HUD 800×480 со шрифтом Orbitron и
+  колонками телеметрии под один или два мотора); три широкие темы занимают весь
+  экран 800×480. Переключаются на лету в *Settings → Display*. Квадратная панель
+  S3 оставляет Cockpit и Classic Max.
+
+![SPS HUD — мотоспортивная тема дашборда 800×480](docs/images/ui/dashboard-sps-hud.png)
 - **Источник батареи JK-BMS** — пак Jikong по BLE отдаёт SOC, оставшиеся Ah и
   запас хода (*Settings → Bike → Battery Calculation → `JK-BMS (BLE)`*).
   Нажатие на процент батареи открывает живое состояние пака, ячейки,
@@ -91,31 +95,43 @@ VESC Tool — настраиваешь контроллер прямо во вр
 
 ### 📺 Бонус — беспроводной Android Auto
 - Нативная **Android Auto Wireless** проекция на том же 800×480 экране —
-  никаких `Wireless Helper` APK, никаких developer-режимов. Один раз
-  спариваешь телефон по Classic Bluetooth, дальше AA сам стартует при
-  каждом включении.
-- Декодирование H.264 через `esp_h264` (SW-декодер) + PPA-ускоренная
-  конверсия YUV420 → RGB565. Нативно 800×480 @ ~10–15 fps на экране.
-- Сенсорный ввод проксируется в телефон (GT911 ёмкостный контроллер).
+  никаких `Wireless Helper` APK, никаких developer-режимов. Один раз нажимаешь
+  **Pair** для спаривания по Classic Bluetooth, дальше подключаешься кнопкой
+  **Connect** (или включаешь автоподключение).
+- **ESP32-P4**: декодирование H.264 через `esp_h264` (SW-декодер) + PPA-ускоренная
+  конверсия YUV420 → RGB565 (~10–15 fps).
+- **Raspberry Pi 3B+ / 3A+ / 3B**: аппаратный декодер **VideoCore IV H.264**
+  (`h264_v4l2m2m`), **5 ГГц SoftAP** (`канал 36` с откатом на 2.4 ГГц),
+  **мультитач двумя пальцами** (зум в Google Maps / Waze) и **панель выхода
+  свайпом сверху** (`Dashboard` / `Disconnect AA`).
+- Сенсорный ввод проксируется в телефон + поверх видео AA рисуется строка HUD VESC.
 - UI-бипы / клики (System audio канал — без него Gearhead отказывается
   проецировать).
-- Авто-реконнект к последнему спаренному телефону.
 
 ![Android Auto Cycleway navigation на том же экране](docs/images/aa-bonus.jpg)
 
-### 📱 Приложение-компаньон (опционально)
-`aa_bridge` — небольшое Flutter-приложение ([`flutter-application/`](flutter-application/)),
-которое общается с head unit'ом по BLE, независимо от Android Auto:
-- **Мост уведомлений и медиа** — уведомления телефона и инфо о текущем треке /
-  обложка дублируются на дашборд.
-- **Часы** — шлёт локальное время по BLE, чтобы дашборд показывал `HH:MM`
-  без RTC / батарейки на устройстве.
-- **Прошивка по WiFi или BLE** — образ P4 зашит в APK и заливается в head unit
-  по его SoftAP (креды читаются по BLE автоматически, либо вводятся / сканируются
-  вручную) или прямо по BLE-каналу.
-- **Файловый менеджер устройства** — просмотр хранилища head unit'а (`/vescfs`
-  внутренний LittleFS + microSD) с телефона по BLE: список, скачивание, загрузка,
-  переименование, удаление. Именно так на устройство кладётся стартовый GIF.
+### 🧭 Бонус — 3D-навигатор без Android Auto
+- **VESC Display Navigator** (Cycleway) передаёт **векторные/растровые тайлы
+  карты, координаты, маршрут и следующий манёвр по BLE**, а головное устройство
+  само рисует **3D-карту в перспективе** со светящимся маршрутом, финишным
+  флагом и стеклянным HUD (Orbitron) — телефон может лежать в кармане.
+- **Три стиля карты (кнопка `STYLE`)** — **Classic**, **Neon** и **Roadster**
+  (PopkaMaps).
+- **Постоянный кэш векторных тайлов**: `NVT1`-тайлы кэшируются в RAM (до 512
+  слотов на Raspberry Pi) и на диске (`/vescfs/navtiles` или microSD) и
+  сверяются через `OP_TILE_CHECK`, чтобы уже посещённые места открывались
+  мгновенно без повторной закачки по BLE.
+- Подробнее про оффлайн-карты: [`docs/navigator-offline-maps.md`](docs/navigator-offline-maps.md).
+
+![3D-навигатор — стиль Neon в перспективе со светящимся маршрутом и Orbitron HUD](docs/images/ui/navigator-neon.png)
+
+### 📱 Приложения-компаньоны (опционально)
+- **VESC Display Bridge** ([`flutter-application/`](flutter-application/)) —
+  Flutter-приложение по BLE (независимо от Android Auto): уведомления и
+  медиа-плеер с обложками, часы `HH:MM`, прошивка по WiFi / BLE / USB,
+  файловый менеджер устройства (`/vescfs` + microSD) и просмотр отчётов о падениях.
+- **VESC Display Navigator** (Cycleway) — оффлайн-карты, маршрутизация и
+  стриминг навигации на экран по BLE.
 
 ### 🗂️ Файловый браузер на устройстве + стартовый splash
 - **Файловый браузер** на самом head unit'е (*Settings → Files*) — тач-интерфейс,
@@ -139,6 +155,8 @@ VESC Tool — настраиваешь контроллер прямо во вр
 | Деталь | Для чего | Заметки |
 |---|---|---|
 | **Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3** | всегда | [Магазин](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm). Главный мозг — ESP32-P4 + ESP32-C6 для WiFi на борту, 800×480 ST7701 MIPI-DSI, GT911 тач. |
+| **Guition JC4880P443C** | альтернатива | Те же 800×480 на плате с 16 МБ флеша (`jc4880` / `jc4880-rev3`). |
+| **Raspberry Pi 3B+ / 3A+ / 3B** + 800×480 DSI + MCP2515 CAN | альтернатива (Linux, аппаратный H.264 AA) | Полноценный Buildroot Linux AArch64 порт: аппаратный VideoCore IV H.264 Android Auto Wireless (5 ГГц SoftAP на 3B+/3A+, мультитач 2 пальцами, свайп-панель выхода), SocketCAN + USB + BLE VESC, BlueZ BLE Central/Peripheral, A/B OTA. См. [`rpi3a/README.md`](rpi3a/README.md). |
 | **VESC контроллер с CAN** | VESC дашборд | Любая ревизия с CAN-выходом. Это вообще весь смысл. |
 | **TJA1051 CAN-трансивер** (лучше `T/3`) | VESC дашборд | Согласование CAN 5В → 3.3В |
 | **DC-DC step-down 12В → 5В** (≥1 А) | VESC дашборд | Питание от VESC / батареи транспорта |
@@ -413,9 +431,9 @@ scripts/ota_push.sh 192.168.4.1
 Параллельно с дашбордом **к устройству можно подключиться из VESC Tool
 по Bluetooth LE** (NUS мост) — точно так же, как к любому VESC адаптеру.
 
-📖 **[Гид по экранам](docs/ui-guide.ru.md)** — все четыре темы дашборда, экран
-пака JK-BMS и каждое меню с отрендеренной картинкой и описанием, что на нём
-чем управляет ([in English](docs/ui-guide.md)).
+📖 **[Гид по экранам](docs/ui-guide.ru.md)** — все пять тем дашборда (включая
+SPS HUD), экран пака JK-BMS и каждое меню со свежим скриншотом и описанием, что
+на нём чем управляет ([in English](docs/ui-guide.md)).
 
 ### Переключение между режимами
 
@@ -537,8 +555,10 @@ files* и назови его **`splash.gif`** (загрузи сразу с э�
 | Стартовый splash GIF | ✅ | Анимированный `/vescfs/splash.gif` на загрузке (заливается через файловый менеджер приложения) |
 | Settings UI + log viewer | ✅ | Логи переживают ребут, читаются прямо с устройства |
 | HTTP OTA + прогресс на экране | ✅ | `scripts/ota_push.sh` |
-| (Бонус) AA Wireless видео (H.264) | ✅ | Нативно 800×480 @ ~10–15 fps; упирается в SW-декод + RGB-шаффл |
-| (Бонус) Touch input → телефон | ✅ | GT911 → AA `TouchEvent` protobuf |
+| (Бонус) AA Wireless видео (H.264) | ✅ | Нативно 800×480: SW-декод (~10–15 fps) на ESP32-P4; аппаратный VideoCore IV (`h264_v4l2m2m`) + 5 ГГц SoftAP на Raspberry Pi |
+| (Бонус) Touch input и выход из AA | ✅ | GT911 / `evdev` → AA `TouchEvent`; мультитач 2 пальцами (зум) и панель выхода свайпом сверху (`Dashboard` / `Disconnect AA`) на Raspberry Pi |
+| (Бонус) 3D-навигатор + кэш NVT1 на диске | ✅ | Перспективная 3D-камера, стили Classic/Neon/Roadster, кэш `/vescfs/navtiles` + сверка `OP_TILE_CHECK` |
+| Порт Raspberry Pi 3B+ / 3A+ / 3B | ✅ | Buildroot AArch64 Linux, watchdog SocketCAN, BlueZ GATT server/central, Wi-Fi Client (Debug), A/B OTA ([`rpi3a/README.md`](rpi3a/README.md)) |
 | (Бонус) System audio канал | ✅ | UI-бипы; без них Gearhead не проецирует вообще |
 | (Бонус) Авто-реконнект к последнему телефону | ✅ | NVS bonded list на BT-агенте |
 | Media / Speech audio каналы | 🟡 | Отключены намеренно — нет аудио-выхода |
@@ -548,9 +568,10 @@ files* и назови его **`splash.gif`** (загрузи сразу с э�
 
 ## 🖨️ Корпус под 3D-печать
 
-STL / STEP файлы корпуса лежат в [`3d-model/`](3d-model/). Параметры печати,
-рекомендации по материалу и инструкция сборки будут дописываться там по мере
-финализации дизайна.
+STL / STEP файлы корпусов лежат в [`3d-model/`](3d-model/):
+- [`3d-model/esp32-p4-wifi6-waveshare/`](3d-model/esp32-p4-wifi6-waveshare/) — Waveshare ESP32-P4 4.3"
+- [`3d-model/esp32-p4-wifi6-guiton-800x480/`](3d-model/esp32-p4-wifi6-guiton-800x480/) — Guition JC4880P443C 4.3"
+- [`3d-model/rpi-5inch/`](3d-model/rpi-5inch/) — Raspberry Pi 3B+/3A+ с 5" DSI-дисплеем 800×480
 
 <!-- TODO: рендер или фото распечатанного корпуса -->
 
@@ -562,6 +583,7 @@ STL / STEP файлы корпуса лежат в [`3d-model/`](3d-model/). П�
 .
 ├── main/                       # Прошивка ESP32-P4 — VESC, UI, AA, OTA, BLE
 ├── components/
+│   ├── pal/                    # Platform Abstraction Layer (общий слой ESP32-P4 и Raspberry Pi Linux)
 │   ├── esp32_p4_wifi6_touch_lcd_4_3/  # BSP Waveshare (LVGL, ST7701 DSI, GT911 тач)
 │   ├── vesc_can/               # CAN-драйвер для VESC (RT data + LISP poll)
 │   ├── vesc_ui/                # UI дашборда — тонкая обёртка; реальный UI-код глобится из Super_VESC_Display/{generated,custom}/
@@ -573,6 +595,7 @@ STL / STEP файлы корпуса лежат в [`3d-model/`](3d-model/). П�
 │   ├── c6_ota_partition/       # Встраиваемая прошивка ESP32-C6 (network_adapter.bin)
 │   └── qr_info/                # QR-код с WiFi creds для телефона
 ├── Super_VESC_Display/         # Проект NXP GUI Guider — исходник UI дашборда (generated/ + custom/), компилируется в прошивку через vesc_ui
+├── rpi3a/                      # Порт Raspberry Pi 3B+ / 3A+ / 3B на Buildroot Linux (аппаратный H.264 AA, SocketCAN, BlueZ, OTA)
 ├── tools/
 │   ├── bt_agent/               # Прошивка D1 Mini ESP32 (Classic BT + SPP)
 │   ├── c6_slave_fw/            # Исходники встроенной C6-прошивки (gitignored, см. CLAUDE.md)

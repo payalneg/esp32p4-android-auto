@@ -1,7 +1,7 @@
 # Head unit — User Guide
 
-**Applies to firmware 1.4.3 and later · companion app 0.3.77 and later**
-ESP32-P4 head unit with an 800 × 480 touch display
+**Applies to firmware 1.4.14 and later · companion app 0.3.88 and later**
+ESP32-P4 and Raspberry Pi 3B+ / 3A+ / 3B head units with an 800 × 480 touch display
 
 This guide describes every screen of the head unit, the elements on it, and
 the procedures that are easier to follow step by step: choosing a battery
@@ -22,6 +22,7 @@ actual layout, typography and colours of each screen.
    - 3.2 Classic Max
    - 3.3 Cockpit (Amber)
    - 3.4 Twin Arc
+   - 3.5 SPS HUD
 4. Settings
    - 4.1 Connection
    - 4.2 Display
@@ -64,7 +65,7 @@ The interface is organised in three layers:
 
 | Layer | What it contains |
 | --- | --- |
-| Dashboard | Live ride data. Four themes, one active at a time (§3). |
+| Dashboard | Live ride data. Five themes, one active at a time (§3). |
 | Menus | Settings, VESC configuration, trip history, sensors, diagnostics. |
 | Overlays | Quick actions, the odometer dialog, QR codes, the boot splash. |
 
@@ -77,6 +78,8 @@ saved the moment it is changed.
 | --- | --- |
 | Tap the top-bar labels `VESC`, `STATISTICS`, `SETTINGS` | Open VESC Config (§5.1), trip history (§6.1) or Settings (§4) |
 | Three-finger tap | Switch between the dashboard and the phone screen configured in Settings → Connection (§4.1) |
+| Swipe down from the top edge (Android Auto on Raspberry Pi) | Open the 4.5 s exit bar with **`Dashboard`** (keep AA running in background) and **`Disconnect AA`** (send clean shutdown to the phone and return to the dashboard) |
+| Two-finger pinch / zoom (Android Auto on Raspberry Pi) | Native multi-touch forwarded to Android Auto (e.g. pinch-to-zoom in Google Maps / Waze) |
 | Swipe right from the left edge | Open Quick actions (§5.4) |
 | Tap outside the Quick-actions drawer | Close it |
 | Drag horizontally on the dashboard background | Adjust display brightness — only while **Brightness gesture** is enabled (§4.2) |
@@ -84,20 +87,22 @@ saved the moment it is changed.
 | Tap the voltage number on the dashboard | Show the real pack voltage for 10 s while `Voltage multiplier` or `Voltage offset` is masking it (§4.3) |
 | Tap anywhere outside a dialog | Close the dialog without saving |
 
-> **Note.** Gestures are disabled while Android Auto is on screen; they are
-> handled by the dashboard and the menus, not by the phone.
+> **Note.** While Android Auto is on screen, dashboard gestures (Quick actions,
+> brightness drag) are disabled — touch goes to the phone, except for the
+> three-finger mode switch and, on Raspberry Pi, the top-edge swipe-down exit bar
+> and two-finger pinch-to-zoom.
 
 ---
 
 ## 3. Dashboards
 
-The dashboard is the screen the rider sees while moving. One of the four themes
+The dashboard is the screen the rider sees while moving. One of the five themes
 is active at a time; all of them show the same data and differ in layout and
 colour. Choose the theme in **Settings → Display → Dashboard theme** (§4.2).
 
-Two themes are designed for the 800 × 480 panel only. On the 480 × 480 ESP32-S3
-board, Cockpit and Classic Max are available; Cockpit (Amber) and Twin Arc are
-not compiled into that build.
+Three themes are designed for the 800 × 480 panel only. On the 480 × 480 ESP32-S3
+board, Cockpit and Classic Max are available; Cockpit (Amber), Twin Arc and
+SPS HUD are not compiled into that build.
 
 ### 3.1 Cockpit
 
@@ -179,6 +184,21 @@ an offline pack reads `N/A`.
 An animated preview of the rings and the now-playing card is available in
 [`twin-arc-demo.gif`](images/ui/twin-arc-demo.gif).
 
+### 3.5 SPS HUD
+
+![SPS HUD dashboard](images/ui/dashboard-sps-hud.png)
+
+A motorsport-style 800 × 480 HUD built with Orbitron typography on an OLED-black
+canvas. Designed for high-contrast glanceability on both single- and dual-motor
+builds.
+
+| Area | Contents |
+| --- | --- |
+| Top bar | Mode pill (`E`/`N`/`S`), `BT` icon, cruise badge, BLE phone clock, `VESC` / `TRIPS` links, `RANGE`, voltage (tap to reveal real pack voltage), battery % + level bar (tap → JK-BMS), settings gear |
+| Left column (`DRIVE` / `REAR`) | Four live cards: phase current (`PH A`), battery current (`BAT A`), controller temp (`CTRL °C`), motor temp (`MTR °C`, highlights red on overheat), paired with a vertical load bar and `OK`/`ERR` badge |
+| Center stage | Status banner (`REGEN`, `STOP`, `WARN`, `CRUISE`), giant 120 px speed readout, bordered power box (`+ kW` / `- kW`) with horizontal bar, 2 × 2 `TRIP` / `TIME` / `USED` / `ODO` grid (tap → Trip Statistics), and a bottom slot for now-playing media or turn-by-turn cues |
+| Right column (`PEAK` / `FRONT`) | In single-head mode: session peaks (`MAX KM/H`, `MAX KW`, `BAT V`, `USED AH`). In dual-head mode: live front controller telemetry (`FRONT`) plus its own vertical load bar |
+
 ---
 
 ## 4. Settings
@@ -194,7 +214,7 @@ immediately.
 | --- | --- |
 | `VESC link → Open` | Transport screen (§4.5): CAN or Bluetooth to the controller, target controller, CAN bus scan and debug, VESC Express pairing, live link state |
 | `Phone screen (3-finger)` | What the three-finger gesture shows: `Android Auto` (phone projection) or `Navigator` (the companion app's map over BLE, §5.5) |
-| `AA Auto-Connect` | Let the BT agent page the last paired phone at power-on. **Off by default.** With it off, the connection is started from the phone or with the manual **Connect** button |
+| `AA Auto-Connect` | Let the BT agent page the last paired phone at power-on. **Off by default.** With it off, the connection is started from the phone or with the manual **Connect** / **Pair** buttons on the AA idle screen (`Pair` opens a 60 s Bluetooth pairing window; BR/EDR scanning stays off while idle or in Wi-Fi Debug mode) |
 
 Manual connection is always available regardless of this setting. Enabling it
 only adds the automatic reconnection at boot.
@@ -205,7 +225,7 @@ only adds the automatic reconnection at boot.
 
 | Element | Description |
 | --- | --- |
-| `Dashboard theme` | `Cockpit`, `Classic Max`, `Cockpit (Amber)` or `Twin Arc`; switches without a reboot. The last two are 800 × 480 builds only |
+| `Dashboard theme` | `Cockpit`, `Classic Max`, `Cockpit (Amber)`, `Twin Arc` or `SPS HUD`; switches without a reboot. The last three are 800 × 480 builds only |
 | `Boot splash repeats` | Number of times the boot animation plays (`Off` … `5`) |
 | `Flip screen 180` | For an upside-down installation; takes effect after a reboot |
 | `Power Max (kW)` | Full scale of the power bar and the `MAX` label |
@@ -243,6 +263,7 @@ only adds the automatic reconnection at boot.
 | `Files` | On-device file browser (§8.3) |
 | `QR codes` | Wi-Fi and firmware-OTA codes for the phone (§8.1) |
 | `Reset all` | Restore all settings to defaults. The odometer, paired sensors and trip log survive by design |
+| `Wi-Fi Client (Debug)` *(Raspberry Pi)* | Join a home or hotspot Wi-Fi network for SSH and HTTP OTA (`http://<ip>/ota`) and show the live IP address. Android Auto Wireless SoftAP is disabled while Wi-Fi Client is on (an amber warning is shown); turning it off restores the AA SoftAP without a reboot |
 
 Below the buttons the screen reports the firmware versions (host; BT agent and C6
 Wi-Fi module on the P4 boards), whether the P4 coredump partition is present, and
@@ -386,6 +407,10 @@ changes the controls that appear here.
 
 ### 5.5 Navigator (phone map)
 
+![Navigator — Neon 3D perspective](images/ui/navigator-neon.png)
+
+![Navigator — Roadster 3D perspective](images/ui/navigator-roadster.png)
+
 **To open:** set **Settings → Connection → Phone screen (3-finger)** to
 `Navigator`, then use the three-finger tap (§4.1).
 
@@ -396,13 +421,16 @@ upload, SD map loading, missing tiles, errors).
 
 | Element | Description |
 | --- | --- |
-| Map | Drag to pan; zoom with `+` / `−`; `AUTO` follows the GPS heading, tap to switch to `NORTH`-up |
+| Map | Drag to pan; zoom with `+` / `−`; `AUTO` follows the GPS heading in 3D tilted perspective, tap to switch to `NORTH`-up; `STYLE` cycles **Classic**, **Neon** and **Roadster** (PopkaMaps) palettes |
 | `GPS` | Appears after the map was dragged away; brings the camera back to the rider |
 | `FIND` | Opens the search overlay: type a street or place (with `123` and Cyrillic layouts), tap a result to send it to the phone as a destination |
-| Turn cue and remaining distance | Top-left turn arrow with distance and the remaining route distance while a route is active |
-| Speed / battery / phone battery | Bottom HUD: current speed, bike pack charge and the phone's charge; `CC` badge when cruise control is active |
+| Turn cue and remaining distance | Top-left turn arrow with distance and the remaining route distance while a route is active; a checkered finish flag marks the destination |
+| Speed / battery / phone battery | Bottom Orbitron glass HUD: current speed, bike pack charge and the phone's charge; `CC` badge when cruise control is active |
 
-Map tiles, route colours and the BLE protocol are described in
+Vector tiles (`NVT1`) received from **VESC Display Navigator** (Cycleway) are
+cached on disk (`/vescfs/navtiles`) and checked via `OP_TILE_CHECK` so
+previously visited areas load without re-downloading over BLE. Map tiles, route
+colours and the BLE protocol are described in
 [`navigation-display.md`](navigation-display.md).
 
 ---

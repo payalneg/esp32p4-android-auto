@@ -1,6 +1,6 @@
 # VESC Display Bridge
 
-Companion Android app for the [ESP32-P4 VESC / Android Auto head unit](../README.md).
+Companion Android app for the [ESP32-P4 / Raspberry Pi VESC & Android Auto head unit](../README.md).
 Talks to the head unit over Bluetooth Low Energy (the NotifBridge GATT
 service), independently of the Android Auto link. Turn-by-turn navigation and
 the offline map live in the separate **VESC Display Navigator** app

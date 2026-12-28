@@ -1,29 +1,29 @@
 🇬🇧 **English** | 🇷🇺 [Русский](README.ru.md)
 
-# VESC Dashboard for ESP32-P4 🛴⚡
+# VESC Dashboard for ESP32-P4 & Raspberry Pi 🛴⚡
 
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v5.5%2B-blue)](https://github.com/espressif/esp-idf)
-[![Target](https://img.shields.io/badge/target-ESP32--P4-red)](https://www.espressif.com/en/products/socs/esp32-p4)
+[![Target](https://img.shields.io/badge/target-ESP32--P4%20%7C%20RPi%203B%2B%2F3A%2B-red)](https://www.espressif.com/en/products/socs/esp32-p4)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
-[![Board](https://img.shields.io/badge/board-Waveshare%204.3%22-orange)](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm)
-[![VESC](https://img.shields.io/badge/VESC-CAN-success)]()
+[![Board](https://img.shields.io/badge/board-Waveshare%204.3%22%20%7C%20JC4880%20%7C%20RPi%203-orange)](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm)
+[![VESC](https://img.shields.io/badge/VESC-CAN%20%7C%20BLE%20%7C%20USB-success)]()
 
 Open-source **800×480 touch dashboard for VESC-powered e-vehicles** —
-electric skateboards, e-bikes, scooters, DIY EVs. Live battery percent,
+electric skateboards, e-bikes, scooters, DIY EVs. Runs on **ESP32-P4**
+(Waveshare 4.3", Guition JC4880P443C) and **Raspberry Pi 3B+ / 3A+ / 3B**
+(Buildroot Linux, [`rpi3a/README.md`](rpi3a/README.md)). Live battery percent,
 speed, motor / controller temps, voltage, current, odometer — straight off
-the VESC CAN bus. Acts as a BLE bridge to VESC Tool so you can tune the
-controller while the dashboard is running.
+the VESC CAN bus (or USB / BLE). Acts as a BLE bridge to VESC Tool so you can
+tune the controller while the dashboard is running.
 
-**Bonus**: the same device also speaks the native Android Auto Wireless
+**Bonus**: the same device also speaks the native **Android Auto Wireless**
 protocol — pair your phone over Bluetooth and Google Maps / Spotify /
 Cycleway projects onto the same screen. No phone app required.
 
-Current app bundles and default builds target the ESP32-P4 head units
-(Waveshare 4.3" and Guition JC4880P443C). **ESP32-S3 support is temporarily
-paused**; its sources and explicit developer build remain available.
-
-**Firmware 1.3.57 / Android companion app 0.3.70:** files in [release/](release/).
-Release details, navigation bench results and remaining limitations: [release notes](release/README.md).
+**Firmware 1.4.14 / VESC Display Bridge 0.3.88:** release artifacts live in
+[release/](release/) and detailed history in [CHANGELOG.md](CHANGELOG.md).
+**ESP32-S3 support is temporarily paused**; its sources and explicit developer
+build remain available.
 
 Waveshare and the JC4880P443C each have separate P4 v1.x (`waveshare`,
 `jc4880`) and v3.x / v3.2 (`waveshare-rev3`, `jc4880-rev3`) images. The app
@@ -67,10 +67,13 @@ See [release notes](release/README.md) for the exact validation scope and
 ### 🛴 Primary — VESC dashboard
 - **Live CAN telemetry**: battery %, speed, voltage, current draw, motor
   and FET temperatures, odometer, trip, range estimate, cruise indicator.
-- **Four dashboard themes** — **Cockpit**, **Classic Max**, **Cockpit
-  (Amber)** and **Twin Arc**; the two wide layouts use the full 800×480 canvas.
-  Switch live in *Settings → Display*. The square S3 panel keeps Cockpit and
-  Classic Max.
+- **Five dashboard themes** — **Cockpit**, **Classic Max**, **Cockpit
+  (Amber)**, **Twin Arc** and **SPS HUD** (motorsport 800×480 HUD with
+  Orbitron typography and single/dual-motor telemetry columns); the three wide
+  layouts use the full 800×480 canvas. Switch live in *Settings → Display*.
+  The square S3 panel keeps Cockpit and Classic Max.
+
+![SPS HUD — motorsport 800×480 dashboard theme](docs/images/ui/dashboard-sps-hud.png)
 - **JK-BMS battery source** — a Jikong pack over BLE supplies SOC, remaining Ah
   and range (*Settings → Bike → Battery Calculation → `JK-BMS (BLE)`*). Tap the
   battery percentage for live pack state, cells, temperatures and pairing; an
@@ -92,53 +95,44 @@ See [release notes](release/README.md) for the exact validation scope and
 
 ### 📺 Bonus — Wireless Android Auto
 - Native **Android Auto Wireless** projection on the same 800×480 panel —
-  no `Wireless Helper` APK, no developer-mode tricks. Pair phone over
-  Classic BT once, AA launches itself on every power-on.
-- H.264 video decode via `esp_h264` (SW decoder) + PPA-accelerated
-  YUV420 → RGB565 shuffle. Native 800×480 @ ~10–15 fps on the panel.
-- Touch input forwarded to the phone (GT911 capacitive controller).
+  no `Wireless Helper` APK, no developer-mode tricks. Tap **Pair** once to
+  pair over Classic BT, then connect via **Connect** (or enable auto-reconnect).
+- **ESP32-P4**: H.264 video decode via `esp_h264` (SW decoder) + PPA-accelerated
+  YUV420 → RGB565 shuffle (~10–15 fps).
+- **Raspberry Pi 3B+ / 3A+ / 3B**: hardware **VideoCore IV H.264** decode
+  (`h264_v4l2m2m`), **5 GHz SoftAP** (`ch 36` with 2.4 GHz fallback),
+  **2-finger multi-touch** (pinch-to-zoom in Google Maps / Waze), and a
+  **top-edge swipe-down exit bar** (`Dashboard` / `Disconnect AA`).
+- Touch input forwarded to the phone + live VESC HUD strip overlaid on AA video.
 - UI beeps / click feedback (System audio channel — required by Gearhead).
-- Auto-reconnect to the last paired phone.
 
 ![Android Auto Cycleway navigation projected on the same screen](docs/images/aa-bonus.jpg)
 
-### 🧭 Bonus — navigator without Android Auto
-- The companion app pushes **map tiles, position, route and the next
-  manoeuvre over BLE**, and the head unit composes the map itself — so this
-  works on a board with no Android Auto at all, and with the phone in a
-  pocket. Tiles the head unit has already seen are cached in PSRAM and, when
-  a card is fitted, on the microSD.
-- **Two map styles, one tap.** OpenStreetMap raster tiles are the default;
-  the layers button in the app bar switches to tiles drawn on the phone from
-  the downloaded region's own geometry, which needs no connection at all.
+### 🧭 Bonus — 3D navigator without Android Auto
+- **VESC Display Navigator** (Cycleway) pushes **vector/raster map tiles,
+  position, route and the next manoeuvre over BLE**, and the head unit renders
+  a **3D tilted perspective map** with glowing neon route, checkered destination
+  flag and Orbitron glass HUD — with the phone in a pocket.
+- **Three map styles (`STYLE` button)** — **Classic**, **Neon** and
+  **Roadster** (PopkaMaps).
+- **Persistent vector tile cache**: `NVT1` vector tiles are cached in RAM (up to
+  512 slots on Raspberry Pi) and on disk (`/vescfs/navtiles` or microSD), synced
+  via `OP_TILE_CHECK` so revisited areas load instantly without re-downloading.
 - Destination can be picked on the panel — tap the map, or type an address
   with the on-screen keyboard and let the phone answer from its offline
   index.
-- **Maps follow the rider.** When a position fix lands outside the downloaded
-  graph, the app looks up which Geofabrik region contains it and offers that
-  region above the map — one tap downloads the routing graph and saves the
-  tiles around you. Every map is kept under *Map data → Saved maps*, so riding
-  back across a border is an instant switch rather than another download, and
-  a route to the next region is stitched from the saved maps on demand.
-  "Not now" snoozes the region for three days; the offer can be switched off
-  under *Map data*. See
+- **Maps follow the rider.** See
   [`docs/navigator-offline-maps.md`](docs/navigator-offline-maps.md).
 
-### 📱 Companion app (optional)
-`aa_bridge` — a small Flutter app ([`flutter-application/`](flutter-application/))
-that talks to the head unit over BLE, independently of Android Auto:
-- **Notification & media bridge** — phone notifications and now-playing
-  metadata / album art mirrored onto the dashboard.
-- **Wall clock** — pushes local time over BLE so the dashboard shows `HH:MM`
-  with no on-device RTC / coin cell.
-- **Firmware update over WiFi, BLE or USB** — the P4 image is bundled in the APK
-  and flashed to the head unit over its SoftAP (creds read over BLE automatically,
-  or entered / scanned manually), straight over the BLE link, or written into
-  the chip's flash through a USB-OTG cable (works even if the firmware does not
-  boot; a custom `.bin` can be used instead of the bundled image).
-- **Device file manager** — browse the head unit's storage (`/vescfs` internal
-  LittleFS + microSD) from the phone over BLE: list, download, upload, rename,
-  delete. This is how you drop a boot-splash GIF onto the device.
+![3D Navigator — Neon perspective view with glowing route and Orbitron HUD](docs/images/ui/navigator-neon.png)
+
+### 📱 Companion apps (optional)
+- **VESC Display Bridge** ([`flutter-application/`](flutter-application/)) —
+  Flutter app over BLE (independent of Android Auto): notifications & media
+  metadata / album art, `HH:MM` wall clock, WiFi / BLE / USB firmware updates,
+  device file manager (`/vescfs` + microSD) and crash-report viewer.
+- **VESC Display Navigator** (Cycleway) — offline maps, routing and BLE map
+  streaming for the on-device 3D navigator.
 
 ### 🗂️ On-device file browser + boot splash
 - **File browser** on the head unit itself (*Settings → Files*) — touch-driven,
@@ -162,6 +156,7 @@ that talks to the head unit over BLE, independently of Android Auto:
 |---|---|---|
 | **Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3** | always | [Shop](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm). Main brain — ESP32-P4 + on-board ESP32-C6 WiFi, 800×480 ST7701 MIPI-DSI, GT911 touch. |
 | **Guition JC4880P443C** | alternative to the above | Same 800×480 picture on a 16 MB board; pick it with `scripts/build_board.sh jc4880` (`jc4880-rev3` on P4 v3.x / v3.2 silicon). Its OTA slot is 5 MB, so watch the image size. |
+| **Raspberry Pi 3B+ / 3A+ / 3B** + 800×480 DSI + MCP2515 CAN | alternative (Linux, HW H.264 AA) | Full Buildroot Linux AArch64 port: hardware VideoCore IV H.264 Android Auto Wireless (5 GHz SoftAP on 3B+/3A+, 2-finger multitouch, top-swipe exit bar), SocketCAN + USB + BLE VESC, BlueZ BLE Central/Peripheral, A/B OTA. See [`rpi3a/README.md`](rpi3a/README.md). |
 | **Waveshare ESP32-S3-Touch-LCD-4** | alternative, dashboard only | Square 480×480 panel on an ESP32-S3: dashboard, VESC, BLE, PAS, trip stats and the navigator, but **no Android Auto** — that needs the P4's video path and the external BT agent. Build with `scripts/build_board.sh s3touch4`; see [`docs/board_s3touch4.md`](docs/board_s3touch4.md). Check the board revision before flashing — the wrong one gives a black screen. |
 | **VESC controller with CAN out** | VESC dashboard | Any rev with CAN. This is the whole point. |
 | **TJA1051 CAN transceiver** (prefer `T/3`) | VESC dashboard | 5V → 3.3V CAN level translation |
@@ -451,9 +446,9 @@ CAN debug analyzer live in **Settings → Connection → VESC link**.
 While the dashboard is running, **VESC Tool can connect over Bluetooth LE**
 (NUS bridge) just like to any other VESC adapter.
 
-📖 **[Screen-by-screen guide](docs/ui-guide.md)** — all four dashboard themes,
-the JK-BMS pack screen and every menu, each with a rendered picture and what
-its controls do ([по-русски](docs/ui-guide.ru.md)).
+📖 **[Screen-by-screen guide](docs/ui-guide.md)** — all five dashboard themes
+(including SPS HUD), the JK-BMS pack screen and every menu, each with a fresh
+screenshot and what its controls do ([по-русски](docs/ui-guide.ru.md)).
 
 ### Switching between modes
 
@@ -575,8 +570,10 @@ Keep it small — `/vescfs` is ~4 MB on the Waveshare board, ~1 MB on jc4880.
 | Boot splash GIF | ✅ | Animated `/vescfs/splash.gif` shown during boot (upload via the app's file manager) |
 | Settings UI + PSRAM log viewer | ✅ | Logs survive resets, viewable on device |
 | HTTP OTA + on-screen progress | ✅ | `scripts/ota_push.sh` |
-| (Bonus) AA Wireless video (H.264) | ✅ | Native 800×480 @ ~10–15 fps; SW decode + RGB shuffle is the bottleneck |
-| (Bonus) Touch input forwarding | ✅ | GT911 → AA `TouchEvent` protobuf |
+| (Bonus) AA Wireless video (H.264) | ✅ | Native 800×480: SW decode (~10–15 fps) on ESP32-P4; HW VideoCore IV (`h264_v4l2m2m`) + 5 GHz SoftAP on Raspberry Pi |
+| (Bonus) Touch input & exit controls | ✅ | GT911 / `evdev` → AA `TouchEvent`; 2-finger multitouch (pinch-to-zoom) & top-swipe exit bar (`Dashboard` / `Disconnect AA`) on Raspberry Pi |
+| (Bonus) 3D Navigator + NVT1 disk cache | ✅ | Tilted 3D camera, Classic/Neon/Roadster styles, persistent `/vescfs/navtiles` cache + `OP_TILE_CHECK` sync |
+| Raspberry Pi 3B+ / 3A+ / 3B port | ✅ | Buildroot AArch64 Linux, SocketCAN watchdog, BlueZ GATT server/central, Wi-Fi Client (Debug), A/B OTA ([`rpi3a/README.md`](rpi3a/README.md)) |
 | (Bonus) System audio channel | ✅ | UI beeps; required by Gearhead to project at all |
 | (Bonus) Auto-reconnect to last phone | ✅ | Bonded list in NVS on the BT agent |
 | Media / Speech audio channels | 🟡 | Dropped on purpose — no audio sink |
@@ -586,9 +583,10 @@ Keep it small — `/vescfs` is ~4 MB on the Waveshare board, ~1 MB on jc4880.
 
 ## 🖨️ 3D-printable enclosure
 
-STL / STEP files for the case live in [`3d-model/`](3d-model/). Print
-settings, recommended materials and assembly notes will be added there as the
-design firms up.
+STL / STEP files for the cases live in [`3d-model/`](3d-model/):
+- [`3d-model/esp32-p4-wifi6-waveshare/`](3d-model/esp32-p4-wifi6-waveshare/) — Waveshare ESP32-P4 4.3"
+- [`3d-model/esp32-p4-wifi6-guiton-800x480/`](3d-model/esp32-p4-wifi6-guiton-800x480/) — Guition JC4880P443C 4.3"
+- [`3d-model/rpi-5inch/`](3d-model/rpi-5inch/) — Raspberry Pi 3B+/3A+ with 5" 800×480 DSI display
 
 <!-- TODO: render or photo of the printed enclosure -->
 
@@ -600,6 +598,7 @@ design firms up.
 .
 ├── main/                       # ESP32-P4 firmware — VESC, UI, AA stack, OTA, BLE
 ├── components/
+│   ├── pal/                    # Platform Abstraction Layer shared by ESP32-P4 and Raspberry Pi Linux
 │   ├── esp32_p4_wifi6_touch_lcd_4_3/  # Waveshare BSP (LVGL, ST7701 DSI, GT911 touch)
 │   ├── vesc_can/               # CAN driver for VESC (RT data + LISP poll)
 │   ├── vesc_ui/                # Dashboard UI — thin wrapper; real UI source is globbed from Super_VESC_Display/{generated,custom}/
@@ -611,6 +610,7 @@ design firms up.
 │   ├── c6_ota_partition/       # Embedded ESP32-C6 firmware (network_adapter.bin)
 │   └── qr_info/                # QR code with WiFi creds for the phone
 ├── Super_VESC_Display/         # NXP GUI Guider project — the dashboard UI source (generated/ + custom/), compiled into the firmware via vesc_ui
+├── rpi3a/                      # Raspberry Pi 3B+ / 3A+ / 3B Buildroot Linux port (HW H.264 AA, SocketCAN, BlueZ, OTA)
 ├── tools/
 │   ├── bt_agent/               # D1 Mini ESP32 firmware (Classic BT + SPP)
 │   ├── c6_slave_fw/            # Sources of the bundled C6 firmware (gitignored, see CLAUDE.md)
