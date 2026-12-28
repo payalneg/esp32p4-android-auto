@@ -196,8 +196,8 @@ builds.
 | --- | --- |
 | Top bar | Mode pill (`E`/`N`/`S`), `BT` icon, cruise badge, BLE phone clock, `VESC` / `TRIPS` links, `RANGE`, voltage (tap to reveal real pack voltage), battery % + level bar (tap → JK-BMS), settings gear |
 | Left column (`DRIVE` / `REAR`) | Four live cards: phase current (`PH A`), battery current (`BAT A`), controller temp (`CTRL °C`), motor temp (`MTR °C`, highlights red on overheat), paired with a vertical load bar and `OK`/`ERR` badge |
-| Center stage | Status banner (`REGEN`, `STOP`, `WARN`, `CRUISE`), giant 120 px speed readout, bordered power box (`+ kW` / `- kW`) with horizontal bar, 2 × 2 `TRIP` / `TIME` / `USED` / `ODO` grid (tap → Trip Statistics), and a bottom slot for now-playing media or turn-by-turn cues |
-| Right column (`PEAK` / `FRONT`) | In single-head mode: session peaks (`MAX KM/H`, `MAX KW`, `BAT V`, `USED AH`). In dual-head mode: live front controller telemetry (`FRONT`) plus its own vertical load bar |
+| Center stage | Status banner (`REGEN`, `STOP`, `WARN`, `CRUISE`), giant 120 px speed readout, bordered power box (`+ kW` / `- kW`) with horizontal bar, 2 × 2 `TRIP` / `TIME` / `REM` / `ODO` grid (tap → Trip Statistics), and a bottom slot for now-playing media or turn-by-turn cues |
+| Right column (`PEAK` / `FRONT`) | In single-head mode: session extremes (`MAX SPD`, `MAX KW`, `MAX A`, `MIN V`). In dual-head mode: live front controller telemetry (`FRONT`) plus its own vertical load bar |
 
 ---
 

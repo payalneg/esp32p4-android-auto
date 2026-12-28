@@ -19,7 +19,7 @@
           * Compact bottom Music tile attach point
       - Right vertical load bar (x=620..652, y=50..468): OK/LOST badge + bar.
       - Right telemetry column (x=662..788, y=50..468): FRONT (dual-head) or
-        PEAK (single-head: MAX KM/H, MAX KW, BAT V, USED AH).
+        PEAK (single-head: MAX SPD, MAX KW, MAX A, MIN V).
 */
 
 #include "theme_sps_hud.h"
@@ -137,6 +137,8 @@ static float s_last_mtr_c;
 static float s_last_ah;
 static float s_max_speed_kmh;
 static float s_max_power_kw;
+static float s_max_batt_a;
+static float s_min_volt_v;
 static bool  s_esc_connected = true;
 static bool  s_cruise_active;
 static float s_cruise_kmh;
@@ -418,8 +420,8 @@ static void refresh_right_column_mode(bool dual)
         dash_label_set(s.right_hdr, "PEAK");
         dash_label_set(s.r_c0.title, "MAX SPD");
         dash_label_set(s.r_c1.title, "MAX KW");
-        dash_label_set(s.r_c2.title, "PACK V");
-        dash_label_set(s.r_c3.title, "USED AH");
+        dash_label_set(s.r_c2.title, "MAX A");
+        dash_label_set(s.r_c3.title, "MIN V");
     }
 }
 
@@ -438,22 +440,22 @@ static void refresh_single_head_right_cards(void)
         dash_set_text_color(s.r_c1.val, SPS_AMBER, LV_PART_MAIN);
     }
     if (s.r_c2.val) {
-        if (isfinite(s_last_volt_v))
-            snprintf(buf, sizeof(buf), "%.1f", s_last_volt_v);
+        if (s_max_batt_a > 0.05f)
+            snprintf(buf, sizeof(buf), "%d", (int)(s_max_batt_a + 0.5f));
         else
             snprintf(buf, sizeof(buf), "--");
         dash_label_set(s.r_c2.val, buf);
         dash_set_bg_color(s.r_c2.card, SPS_CARD, LV_PART_MAIN);
-        dash_set_text_color(s.r_c2.val, SPS_WHITE, LV_PART_MAIN);
+        dash_set_text_color(s.r_c2.val, SPS_CYAN, LV_PART_MAIN);
     }
     if (s.r_c3.val) {
-        if (isfinite(s_last_ah))
-            snprintf(buf, sizeof(buf), "%.1f", s_last_ah);
+        if (s_min_volt_v > 5.0f && isfinite(s_min_volt_v))
+            snprintf(buf, sizeof(buf), "%.1f", s_min_volt_v);
         else
             snprintf(buf, sizeof(buf), "--");
         dash_label_set(s.r_c3.val, buf);
         dash_set_bg_color(s.r_c3.card, SPS_CARD, LV_PART_MAIN);
-        dash_set_text_color(s.r_c3.val, SPS_CYAN, LV_PART_MAIN);
+        dash_set_text_color(s.r_c3.val, SPS_WHITE, LV_PART_MAIN);
     }
 }
 
@@ -508,7 +510,9 @@ static void sps_speed(float kmh)
 static void sps_current(float a)
 {
     s_last_batt_a = a;
+    if (isfinite(a) && fabsf(a) > s_max_batt_a) s_max_batt_a = fabsf(a);
     refresh_power_and_bars();
+    refresh_single_head_right_cards();
 }
 
 static void sps_motor_current(float a)
@@ -521,6 +525,9 @@ static void sps_motor_current(float a)
 static void sps_battery_voltage(float v)
 {
     s_last_volt_v = v;
+    if (isfinite(v) && v > 5.0f && (s_min_volt_v <= 0.0f || v < s_min_volt_v)) {
+        s_min_volt_v = v;
+    }
     if (s.volt_val) {
         char buf[16];
         if (isfinite(v)) snprintf(buf, sizeof(buf), "%.1f V", v);
@@ -730,6 +737,11 @@ static void sps_hide_cur_time(void)
 
 static void sps_max_values(float max_speed_kmh, float max_power_kw)
 {
+    if (max_speed_kmh == 0.0f && max_power_kw == 0.0f &&
+        (s_max_speed_kmh > 0.0f || s_max_power_kw > 0.0f)) {
+        s_max_batt_a = 0.0f;
+        s_min_volt_v = 0.0f;
+    }
     s_max_speed_kmh = max_speed_kmh;
     s_max_power_kw  = max_power_kw;
     refresh_single_head_right_cards();
@@ -973,8 +985,8 @@ static lv_obj_t *sps_create(void)
 
     s.r_c0 = mk_card(scr, 662,  76, 126, 92, "MAX SPD", LV_TEXT_ALIGN_RIGHT);
     s.r_c1 = mk_card(scr, 662, 176, 126, 92, "MAX KW",  LV_TEXT_ALIGN_RIGHT);
-    s.r_c2 = mk_card(scr, 662, 276, 126, 92, "PACK V",  LV_TEXT_ALIGN_RIGHT);
-    s.r_c3 = mk_card(scr, 662, 376, 126, 92, "USED AH", LV_TEXT_ALIGN_RIGHT);
+    s.r_c2 = mk_card(scr, 662, 276, 126, 92, "MAX A",   LV_TEXT_ALIGN_RIGHT);
+    s.r_c3 = mk_card(scr, 662, 376, 126, 92, "MIN V",   LV_TEXT_ALIGN_RIGHT);
 
     /* ==================== CENTER HERO STAGE ============================== */
     /* Dynamic top banner (REGEN / STOP / OVERHEAT / CRUISE) */
@@ -1060,7 +1072,7 @@ static lv_obj_t *sps_create(void)
     (void)mk_lbl(trip_box, "TIME", &lv_font_Orbitron_SemiBold_12, SPS_MUTED, 212, 13, 52, LV_TEXT_ALIGN_LEFT);
     s.time_val = mk_lbl(trip_box, "0 min", &lv_font_Orbitron_SemiBold_18, SPS_WHITE, 264, 9, 128, LV_TEXT_ALIGN_RIGHT);
 
-    (void)mk_lbl(trip_box, "USED", &lv_font_Orbitron_SemiBold_12, SPS_MUTED, 12, 53, 52, LV_TEXT_ALIGN_LEFT);
+    (void)mk_lbl(trip_box, "REM", &lv_font_Orbitron_SemiBold_12, SPS_MUTED, 12, 53, 52, LV_TEXT_ALIGN_LEFT);
     s.used_val = mk_lbl(trip_box, "0.0 Ah", &lv_font_Orbitron_SemiBold_18, SPS_WHITE, 64, 49, 128, LV_TEXT_ALIGN_RIGHT);
 
     (void)mk_lbl(trip_box, "ODO", &lv_font_Orbitron_SemiBold_12, SPS_MUTED, 212, 53, 52, LV_TEXT_ALIGN_LEFT);
