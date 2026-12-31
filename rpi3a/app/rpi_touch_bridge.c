@@ -9,6 +9,16 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
+
+extern uint64_t rpi_evdev_last_syn_us(void);
+
+static uint64_t mono_us_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000L);
+}
 
 static pthread_mutex_t s_mtx = PTHREAD_MUTEX_INITIALIZER;
 static touch_send_fn   s_aa_cb = NULL;
@@ -81,9 +91,15 @@ static unsigned      s_mt_epoch = 0;
 static esp_err_t mt_send(uint64_t ts, uint32_t action, uint32_t index,
                          const aa_touch_pt_t *pts, size_t count)
 {
+    uint64_t t_pre = mono_us_now();
     esp_err_t rc = aa_service_send_multitouch(ts, action, index, pts, count);
-    if (action != 2 || rc != ESP_OK)
-        fprintf(stderr, "rpi_touch: AA event action=%u count=%u rc=%d\n", action, (unsigned)count, (int)rc);
+    if (action != 2 || rc != ESP_OK) {
+        uint64_t t_post = mono_us_now();
+        uint64_t syn = rpi_evdev_last_syn_us();
+        long long syn_dt = (syn > 0 && t_post >= syn) ? (long long)(t_post - syn) : -1;
+        fprintf(stderr, "rpi_touch: AA event action=%u count=%u rc=%d syn_us=%lld tx_us=%llu\n",
+                action, (unsigned)count, (int)rc, syn_dt, (unsigned long long)(t_post - t_pre));
+    }
     return rc;
 }
 

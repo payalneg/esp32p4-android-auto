@@ -516,3 +516,23 @@ lv_indev_t *rpi_evdev_register_lvgl(void)
     s_indev_drv.read_cb = evdev_read_cb;
     return lv_indev_drv_register(&s_indev_drv);
 }
+
+int rpi_evdev_get_fd(void)
+{
+    return s_fd;
+}
+
+uint64_t rpi_evdev_last_syn_us(void)
+{
+    return 0;
+}
+
+void rpi_evdev_poll_aa(void)
+{
+    if (s_fd < 0 || rpi_touch_get_mode() != TOUCH_MODE_AA) return;
+    lv_indev_data_t data;
+    do {
+        memset(&data, 0, sizeof(data));
+        evdev_read_cb(&s_indev_drv, &data);
+    } while (data.continue_reading && rpi_touch_get_mode() == TOUCH_MODE_AA);
+}

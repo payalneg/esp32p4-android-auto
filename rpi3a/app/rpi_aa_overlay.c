@@ -50,6 +50,23 @@ typedef struct {
     aa_overlay_backup_t *backup;
 } ovl_ctx_t;
 
+static inline uint32_t div255(uint32_t x)
+{
+    return (x + 1u + ((x + 1u) >> 8)) >> 8;
+}
+
+static inline void save_block(uint32_t *base, aa_overlay_backup_t *backup, uint32_t pos)
+{
+    unsigned block = pos >> 5;
+    unsigned word = block >> 5;
+    uint32_t bit = 1u << (block & 31u);
+    if (!(backup->mask[word] & bit)) {
+        unsigned off = block << 5;
+        memcpy(&backup->saved[off], base + off, 32 * sizeof(*base));
+        backup->mask[word] |= bit;
+    }
+}
+
 static inline void blend_pixel(const ovl_ctx_t *c, int ux, int uy,
                                uint32_t rgb, uint8_t alpha)
 {
@@ -58,19 +75,19 @@ static inline void blend_pixel(const ovl_ctx_t *c, int ux, int uy,
 
     uint32_t ox = c->flip ? (c->w - 1U - (uint32_t)ux) : (uint32_t)ux;
     uint32_t oy = c->flip ? (c->h - 1U - (uint32_t)uy) : (uint32_t)uy;
-    /* Keep backup indexed in 800-wide linear blocks even for CW output. */
+    uint32_t *dst;
     if (c->backup && c->backup->portrait) {
-        uint32_t pos = ox*480u + (479u-oy);
-        ox = pos%800u; oy = pos/800u;
-    }
-    uint32_t *dst = (uint32_t *)(c->fb + oy * c->stride) + ox;
-    if (c->backup) {
-        unsigned block = ox / 32;
-        uint32_t bit = 1u << block;
-        if (!(c->backup->mask[oy] & bit)) {
-            memcpy(&c->backup->saved[oy][block*32], dst-(ox%32), 32*sizeof(*dst));
-            c->backup->mask[oy] |= bit;
-        }
+        uint32_t *base = (uint32_t *)c->fb;
+        uint32_t pos = ox * 480u + (479u - oy);
+        save_block(base, c->backup, pos);
+        dst = base + pos;
+    } else if (c->backup) {
+        uint32_t *base = (uint32_t *)c->fb;
+        uint32_t pos = oy * 800u + ox;
+        save_block(base, c->backup, pos);
+        dst = base + pos;
+    } else {
+        dst = (uint32_t *)(c->fb + oy * c->stride) + ox;
     }
 
     if (alpha == 255) {
@@ -79,25 +96,68 @@ static inline void blend_pixel(const ovl_ctx_t *c, int ux, int uy,
     }
 
     uint32_t bg = *dst;
-    int r1 = (int)((rgb >> 16) & 0xFF);
-    int g1 = (int)((rgb >> 8)  & 0xFF);
-    int b1 = (int)( rgb        & 0xFF);
-    int r2 = (int)((bg  >> 16) & 0xFF);
-    int g2 = (int)((bg  >> 8)  & 0xFF);
-    int b2 = (int)( bg         & 0xFF);
-    int inv = 255 - alpha;
-    int r = (r1 * alpha + r2 * inv) / 255;
-    int g = (g1 * alpha + g2 * inv) / 255;
-    int b = (b1 * alpha + b2 * inv) / 255;
-    *dst = 0xFF000000U | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    uint32_t r1 = (rgb >> 16) & 0xFFu;
+    uint32_t g1 = (rgb >> 8)  & 0xFFu;
+    uint32_t b1 =  rgb        & 0xFFu;
+    uint32_t r2 = (bg  >> 16) & 0xFFu;
+    uint32_t g2 = (bg  >> 8)  & 0xFFu;
+    uint32_t b2 =  bg         & 0xFFu;
+    uint32_t inv = 255u - alpha;
+    uint32_t r = div255(r1 * alpha + r2 * inv);
+    uint32_t g = div255(g1 * alpha + g2 * inv);
+    uint32_t b = div255(b1 * alpha + b2 * inv);
+    *dst = 0xFF000000U | (r << 16) | (g << 8) | b;
 }
 
 static void fill_rect(const ovl_ctx_t *c, int x, int y, int w, int h,
                       uint32_t rgb, uint8_t alpha)
 {
-    for (int dy = 0; dy < h; dy++) {
-        for (int dx = 0; dx < w; dx++) {
-            blend_pixel(c, x + dx, y + dy, rgb, alpha);
+    if (alpha == 0 || w <= 0 || h <= 0) return;
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > (int)c->w ? (int)c->w : x + w;
+    int y1 = y + h > (int)c->h ? (int)c->h : y + h;
+    if (x0 >= x1 || y0 >= y1) return;
+
+    /* Fast sequential path for portrait CW staging buffer (TF811 G2D):
+     * columns are contiguous in memory (pos = ox*480 + (479-oy)). */
+    if (c->backup && c->backup->portrait) {
+        uint32_t *base = (uint32_t *)c->fb;
+        uint32_t r1a = ((rgb >> 16) & 0xFFu) * alpha;
+        uint32_t g1a = ((rgb >> 8)  & 0xFFu) * alpha;
+        uint32_t b1a = ( rgb        & 0xFFu) * alpha;
+        uint32_t inv = 255u - alpha;
+        uint32_t solid = 0xFF000000U | rgb;
+        int ox0 = c->flip ? ((int)c->w - x1) : x0;
+        int ox1 = c->flip ? ((int)c->w - x0) : x1;
+        int oy0 = c->flip ? ((int)c->h - y1) : y0;
+        int oy1 = c->flip ? ((int)c->h - y0) : y1;
+        for (int ox = ox0; ox < ox1; ox++) {
+            uint32_t pos_start = (uint32_t)ox * 480u + (479u - (uint32_t)(oy1 - 1));
+            uint32_t count = (uint32_t)(oy1 - oy0);
+            uint32_t pos_end = pos_start + count - 1u;
+            for (unsigned blk = pos_start >> 5; blk <= (pos_end >> 5); blk++) {
+                save_block(base, c->backup, blk << 5);
+            }
+            uint32_t *dst = base + pos_start;
+            if (alpha == 255) {
+                for (uint32_t i = 0; i < count; i++) dst[i] = solid;
+            } else {
+                for (uint32_t i = 0; i < count; i++) {
+                    uint32_t bg = dst[i];
+                    uint32_t r = div255(r1a + ((bg >> 16) & 0xFFu) * inv);
+                    uint32_t g = div255(g1a + ((bg >> 8)  & 0xFFu) * inv);
+                    uint32_t b = div255(b1a + ( bg        & 0xFFu) * inv);
+                    dst[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+        return;
+    }
+
+    for (int dy = y0; dy < y1; dy++) {
+        for (int dx = x0; dx < x1; dx++) {
+            blend_pixel(c, dx, dy, rgb, alpha);
         }
     }
 }
@@ -439,10 +499,11 @@ void rpi_aa_overlay_save_draw(uint32_t *pixels, aa_overlay_backup_t *backup)
 
 void rpi_aa_overlay_restore(uint32_t *pixels, const aa_overlay_backup_t *backup)
 {
-    for (unsigned y=0; y<480; y++) {
-        for (unsigned bits=backup->mask[y]; bits; bits &= bits-1) {
-            unsigned x=32u*__builtin_ctz(bits);
-            memcpy(pixels+y*800+x, &backup->saved[y][x], 32*sizeof(*pixels));
+    for (unsigned w = 0; w < 375; w++) {
+        for (uint32_t bits = backup->mask[w]; bits; bits &= bits - 1u) {
+            unsigned block = (w << 5) | (unsigned)__builtin_ctz(bits);
+            unsigned off = block << 5;
+            memcpy(pixels + off, &backup->saved[off], 32 * sizeof(*pixels));
         }
     }
 }

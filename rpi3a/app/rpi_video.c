@@ -6,6 +6,7 @@
 #include "rpi_video_planes.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -110,6 +111,7 @@ static uint32_t s_last_video_fb[800 * 480];
 static aa_overlay_backup_t s_backup;
 static bool     s_have_last_video = false;
 static uint32_t s_last_present_ms;
+static atomic_bool s_overlay_dirty = false;
 
 #ifdef TF811_PORT
 #include "pal_tf811_g2d.h"
@@ -148,7 +150,12 @@ void rpi_video_begin_session(void)
 void rpi_video_refresh_overlay(void)
 {
     if (!rpi_fbdev_is_video_active()) return;
-    pthread_mutex_lock(&s_video_mtx);
+    atomic_store(&s_overlay_dirty, true);
+    /* Never stall the touch/UI thread behind a 25-30ms video frame decode+G2D.
+     * If the decoder thread holds s_video_mtx, it will pick up s_overlay_dirty
+     * immediately before releasing the mutex. */
+    if (pthread_mutex_trylock(&s_video_mtx) != 0) return;
+    atomic_store(&s_overlay_dirty, false);
     if (s_have_last_video && rpi_fbdev_is_video_active()) {
         rpi_aa_overlay_save_draw(s_last_video_fb, &s_backup);
         present_last();
@@ -245,10 +252,16 @@ esp_err_t rpi_video_show_yuv420_planes(const uint8_t *y_plane,const uint8_t *u_p
     uint32_t t1 = rpi_tick_ms();
     s_have_last_video = true;
     if (rpi_fbdev_is_video_active()) {
+        atomic_store(&s_overlay_dirty, false);
         rpi_aa_overlay_save_draw(s_last_video_fb, &s_backup);
         uint32_t t2 = rpi_tick_ms();
         bool presented = present_last();
         rpi_aa_overlay_restore(s_last_video_fb, &s_backup);
+        if (atomic_exchange(&s_overlay_dirty, false) && rpi_fbdev_is_video_active()) {
+            rpi_aa_overlay_save_draw(s_last_video_fb, &s_backup);
+            present_last();
+            rpi_aa_overlay_restore(s_last_video_fb, &s_backup);
+        }
         if (presented) {
             debug_overlay_note_video_frame();
             s_last_present_ms = rpi_tick_ms();

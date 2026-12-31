@@ -20,6 +20,7 @@ extern void rpi_video_refresh_overlay(void);
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MAX_MT_SLOTS 10
@@ -34,6 +35,7 @@ void pal_touch_test_raw(int *x,int *y){*x=diag_x;*y=diag_y;}
 #endif
 
 static int  s_fd = -1;
+static uint64_t s_last_syn_us = 0;
 static char s_dev_path[300];
 static bool s_auto_detect = true;
 static uint32_t s_last_probe_ms = 0;
@@ -139,6 +141,12 @@ static bool open_evdev(const char *path)
     }
 #endif
     s_fd = fd;
+#ifdef EVIOCSCLOCKID
+    {
+        int clk = CLOCK_MONOTONIC;
+        (void)ioctl(fd, EVIOCSCLOCKID, &clk);
+    }
+#endif
     fprintf(stderr, "rpi_evdev: opened %s (x=%d..%d, y=%d..%d)\n",
             path, s_min_x, s_max_x, s_min_y, s_max_y);
     return true;
@@ -289,6 +297,11 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                 s_pressed = (ev.value != 0);
             }
         } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+#ifdef input_event_sec
+            s_last_syn_us = (uint64_t)ev.input_event_sec * 1000000ULL + (uint64_t)ev.input_event_usec;
+#else
+            s_last_syn_us = (uint64_t)ev.time.tv_sec * 1000000ULL + (uint64_t)ev.time.tv_usec;
+#endif
             if (s_using_mt) {
                 int active_count = 0;
                 int primary = -1;
@@ -515,4 +528,24 @@ lv_indev_t *rpi_evdev_register_lvgl(void)
     s_indev_drv.type    = LV_INDEV_TYPE_POINTER;
     s_indev_drv.read_cb = evdev_read_cb;
     return lv_indev_drv_register(&s_indev_drv);
+}
+
+int rpi_evdev_get_fd(void)
+{
+    return s_fd;
+}
+
+uint64_t rpi_evdev_last_syn_us(void)
+{
+    return s_last_syn_us;
+}
+
+void rpi_evdev_poll_aa(void)
+{
+    if (s_fd < 0 || diag_active || rpi_touch_get_mode() != TOUCH_MODE_AA) return;
+    lv_indev_data_t data;
+    do {
+        memset(&data, 0, sizeof(data));
+        evdev_read_cb(&s_indev_drv, &data);
+    } while (data.continue_reading && rpi_touch_get_mode() == TOUCH_MODE_AA && !diag_active);
 }

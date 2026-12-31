@@ -1,4 +1,5 @@
 #define _DEFAULT_SOURCE
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -32,6 +33,7 @@
 #include "rpi_vesc.h"
 #include "settings_wrapper.h"
 #include "touch_input.h"
+extern touch_mode_t rpi_touch_get_mode(void);
 
 lv_ui guider_ui;
 
@@ -176,7 +178,15 @@ int main(int argc, char **argv)
         uint32_t wait_ms = lv_timer_handler();
         if (wait_ms > 16U) wait_ms = 16U;
         if (wait_ms < 2U)  wait_ms = 2U;
-        usleep(wait_ms * 1000U);
+        int efd = rpi_evdev_get_fd();
+        if (efd >= 0 && rpi_touch_get_mode() == TOUCH_MODE_AA) {
+            struct pollfd pfd = { .fd = efd, .events = POLLIN };
+            if (poll(&pfd, 1, (int)wait_ms) > 0 && (pfd.revents & POLLIN)) {
+                rpi_evdev_poll_aa();
+            }
+        } else {
+            usleep(wait_ms * 1000U);
+        }
     }
 
     int exit_code = rpi_ota_restart_requested() ? RPI_OTA_EXIT_RESTART : 0;

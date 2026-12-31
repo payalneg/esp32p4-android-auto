@@ -20,8 +20,8 @@ int  rpi_aa_overlay_bar_hit(uint16_t x, uint16_t y);
 /* Caller serializes draw/present/restore. Save only touched 32-pixel runs. */
 typedef struct {
     bool portrait;
-    uint32_t mask[480];
-    uint32_t saved[480][800];
+    uint32_t mask[375];          /* 375 * 32 = 12000 blocks of 32 px = 800*480 */
+    uint32_t saved[800 * 480];
 } aa_overlay_backup_t;
 void rpi_aa_overlay_save_draw(uint32_t *pixels, aa_overlay_backup_t *backup);
 void rpi_aa_overlay_restore(uint32_t *pixels, const aa_overlay_backup_t *backup);
