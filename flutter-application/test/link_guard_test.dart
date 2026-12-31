@@ -4,20 +4,6 @@ import 'package:vesc_display_lite/ble/link_guard.dart';
 import 'package:vesc_display_lite/ble/protocol.dart';
 
 void main() {
-  test('TF811 acknowledged covers fit the MTU and fall back after failure', () {
-    final g = LinkGuard();
-    for (final mtu in [23, 64, 185, 247, 512]) {
-      final chunks = ChunkedEncoder().encode(PduType.albumArt, Uint8List(7892),
-          payloadLimit: g.coverPayload(mtu));
-      expect(chunks.every((c) => c.length + 3 <= mtu), isTrue);
-      if (mtu >= 247) expect(chunks.length, 34);
-    }
-    g.coverWriteFailed();
-    g.up();
-    expect(g.coverPayload(512), LinkGuard.payload);
-    g.reset();
-    expect(g.coverPayload(512), kMaxChunkPayload);
-  });
   test('TF811 single ACL chunks round-trip with the normal decoder', () {
     for (final n in [0, 1, 9, 10, 187, 236, 8193, 90000]) {
       final data = Uint8List.fromList(List.generate(n, (i) => i & 255));

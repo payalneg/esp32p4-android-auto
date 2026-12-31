@@ -1098,19 +1098,10 @@ class BleService {
         final payload = IconMsg(hash: art.hash, png: bytes).encode();
         if (fast) await setLinkSpeed(fast: true);
         try {
-          final limit = fast ? _guard.coverPayload(_device?.mtuNow ?? 23) : LinkGuard.payload;
           final clock = Stopwatch()..start();
-          ok = await _sendOne(PduType.albumArt, payload, epoch, current, limit);
-          if (!ok && limit > LinkGuard.payload && (epoch != _epoch || current())) {
-            _guard.coverWriteFailed();
-            // A fresh START replaces any partial PDU. Never replay stale art.
-            if (epoch == _epoch && current() && isConnected) {
-              ok = await _sendOne(PduType.albumArt, payload, epoch, current);
-            }
-          }
+          ok = await _sendOne(PduType.albumArt, payload, epoch, current);
           if (fast) {
-            AppLog.i('ble', 'cover bytes=${payload.length} payload=$limit '
-                'elapsed=${clock.elapsedMilliseconds}ms ok=$ok');
+            AppLog.i('ble', 'cover bytes=${payload.length} elapsed=${clock.elapsedMilliseconds}ms ok=$ok');
           }
           // Keep the new artwork and its reference together ahead of icons.
           if (ok && current() && epoch == _epoch) {
@@ -1126,11 +1117,11 @@ class BleService {
     return ok;
   }
 
-  Future<bool> _sendOne(PduType type, Uint8List body, int epoch, [bool Function()? current, int framePayload = LinkGuard.payload]) async {
+  Future<bool> _sendOne(PduType type, Uint8List body, int epoch, [bool Function()? current]) async {
     if (_state != BleConnState.connected) return false;
     final ch = _inbound;
     if (ch == null) return false;
-    final limit = _smallFrames ? framePayload : kMaxChunkPayload;
+    final limit = _smallFrames ? LinkGuard.payload : kMaxChunkPayload;
     final chunks = _encoder.encode(type, body, payloadLimit: limit);
     var index = 0;
     for (final c in chunks) {
@@ -1146,10 +1137,7 @@ class BleService {
           if (current != null && !current()) return false;
           if (epoch != _epoch || !isConnected || ch != _inbound) return false;
           final stride = _priorityText && type == PduType.albumArt ? 8 : 4;
-          // A large ATT write can span multiple controller packets. Wait
-          // for its response before submitting another one on TF811.
-          final pace = _smallFrames && (limit > LinkGuard.payload ||
-              index % stride == 0 || index == chunks.length);
+          final pace = _smallFrames && (index % stride == 0 || index == chunks.length);
           final wor = !pace && attempt < 2;
           await ch.write(c, withoutResponse: wor);
           break;
