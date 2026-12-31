@@ -1087,10 +1087,21 @@ class BleService {
     });
   }
 
-  Future<void> _sendOne(PduType type, Uint8List body, int epoch) async {
-    if (_state != BleConnState.connected) return;
+  Future<bool> transferArt(IconMsg art, bool Function() current) async {
+    final epoch = _epoch;
+    var ok = false;
+    await _lanes.add(false, () async {
+      if (epoch == _epoch && current()) {
+        ok = await _sendOne(PduType.albumArt, art.encode(), epoch, current);
+      }
+    });
+    return ok;
+  }
+
+  Future<bool> _sendOne(PduType type, Uint8List body, int epoch, [bool Function()? current]) async {
+    if (_state != BleConnState.connected) return false;
     final ch = _inbound;
-    if (ch == null) return;
+    if (ch == null) return false;
     final limit = _smallFrames ? LinkGuard.payload : kMaxChunkPayload;
     final chunks = _encoder.encode(type, body, payloadLimit: limit);
     var index = 0;
@@ -1104,7 +1115,8 @@ class BleService {
           if (_priorityText && type != PduType.notification && _lanes.waiting) {
             await _lanes.yieldToText();
           }
-          if (epoch != _epoch || !isConnected || ch != _inbound) return;
+          if (current != null && !current()) return false;
+          if (epoch != _epoch || !isConnected || ch != _inbound) return false;
           final stride = _priorityText && type == PduType.albumArt ? 8 : 4;
           final pace = _smallFrames && (index % stride == 0 || index == chunks.length);
           final wor = !pace && attempt < 2;
@@ -1117,16 +1129,17 @@ class BleService {
             // Permanent error or out of retries — drop the rest of the
             // PDU; the head unit will time it out / reasm-drop the
             // partial.
-            return;
+            return false;
           }
           attempt++;
           await Future.delayed(Duration(milliseconds: 20 * attempt));
         } catch (e) {
           _repairStale(e, epoch);
-          return;
+          return false;
         }
       }
     }
+    return true;
   }
 
   void _onOutbound(List<int> raw) {

@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'ble/ble_service.dart';
 import 'ble/messages.dart';
+import 'ble/media_pump.dart';
 import 'bridge/media_bridge.dart';
 import 'bridge/notification_bridge.dart';
 import 'cache/icon_hash.dart';
@@ -36,29 +37,38 @@ class Coordinator {
   // Bounded — oldest evicted past _notifIconCap.
   final Map<int, Uint8List> _notifIconByHash = {};
   static const int _notifIconCap = 24;
-  int _lastAlbumArtHash = 0;
-  Uint8List? _lastAlbumArtBytes;
-  MediaSnapshot? _lastMedia;
+  late final _music = MediaPump(
+    (m, hash) => _ble.sendMedia(MediaMsg(
+      title: m.title, artist: m.artist, album: m.album,
+      durationMs: m.durationMs, positionMs: m.positionMs,
+      isPlaying: m.isPlaying, albumArtHash: hash, sourceApp: m.sourceApp,
+    )),
+    (hash, bytes, current) => _ble.transferArt(
+      IconMsg(hash: hash, png: bytes), current),
+    () => _ble.priorityText,
+  );
 
   StreamSubscription? _stateSub;
 
   Future<void> start() async {
     _filter = await AppFilter.load();
     _notifSub = _notifBridge.events.listen(_onNotification);
-    _mediaSub = _mediaBridge.events.listen(_onMedia);
+    _mediaSub = _mediaBridge.events.listen(_music.update);
+    _music.link(_ble.isConnected);
     _cmdSub = _ble.commands.listen(_onCommand);
     // Re-arm the resend caches on every reconnect — the head unit boots
     // with an empty icon LRU after a power-cycle / reflash, so the phone
     // mustn't think anything is still "already pushed".
     _stateSub = _ble.state.listen((s) {
+      _music.link(s == BleConnState.connected);
       if (s == BleConnState.connected) {
         _pushedHashes.clear();
-        _lastAlbumArtHash = 0;
       }
     });
   }
 
   Future<void> stop() async {
+    _music.link(false);
     await _notifSub?.cancel();
     await _mediaSub?.cancel();
     await _cmdSub?.cancel();
@@ -160,49 +170,6 @@ class Coordinator {
     return hash;
   }
 
-  // Set while a long PDU (album art) is in flight, so the 1 Hz media
-  // ticker doesn't pile a second sendAlbumArt on top of the first.
-  bool _mediaSending = false;
-
-  Future<void> _onMedia(MediaSnapshot m) async {
-    if (!_ble.isConnected) return;
-    _lastMedia = m;
-    if (_mediaSending) return;
-    _mediaSending = true;
-    try {
-      int artHash = 0;
-      if (m.albumArtUnchanged) {
-        artHash = _lastAlbumArtHash;
-      } else if (m.albumArtPng != null && m.albumArtPng!.isNotEmpty) {
-        _lastAlbumArtBytes = m.albumArtPng;
-        artHash = fnv1a32(m.albumArtPng!);
-        if (artHash != _lastAlbumArtHash && !_pushedHashes.contains(artHash)) {
-          await _ble.sendAlbumArt(IconMsg(hash: artHash, png: m.albumArtPng!));
-          _pushedHashes.add(artHash);
-        }
-        _lastAlbumArtHash = artHash;
-      } else {
-        _lastAlbumArtHash = 0;
-        _lastAlbumArtBytes = null;
-      }
-      await _ble.sendMedia(MediaMsg(
-        title: m.title,
-        artist: m.artist,
-        album: m.album,
-        durationMs: m.durationMs,
-        positionMs: m.positionMs,
-        isPlaying: m.isPlaying,
-        albumArtHash: artHash,
-        sourceApp: m.sourceApp,
-      ));
-    } catch (_) {
-      // BleService._send already swallows transient errors; this catch
-      // is a backstop so anything escaping doesn't crash the isolate.
-    } finally {
-      _mediaSending = false;
-    }
-  }
-
   void _onCommand(InboundCommand cmd) {
     switch (cmd.op) {
       case OutboundOp.play:
@@ -221,7 +188,7 @@ class Coordinator {
         _resendIconByHash(cmd.argU32 ?? 0);
         break;
       case OutboundOp.requestAlbumArt:
-        _resendAlbumArt(cmd.argU32 ?? 0);
+        _music.request(cmd.argU32 ?? 0);
         break;
     }
   }
@@ -246,21 +213,4 @@ class Coordinator {
     await _ble.sendIcon(IconMsg(hash: hash, png: png));
     _pushedHashes.add(hash);
   }
-
-  Future<void> _resendAlbumArt(int hash) async {
-    // Drop the cache so the next media tick re-uploads the PNG
-    // unconditionally. We don't try to validate the hash against the
-    // last snapshot because the head unit's request races with the next
-    // track change — by the time it lands here, the player may already
-    // be on a new song with different bytes. Force the resend and let
-    // the tick that follows reconcile.
-    _pushedHashes.remove(hash);
-    _lastAlbumArtHash = 0;
-    final art = _lastAlbumArtBytes ?? _lastMedia?.albumArtPng;
-    if (art == null || art.isEmpty) return;
-    final h = fnv1a32(art);
-    await _ble.sendAlbumArt(IconMsg(hash: h, png: art));
-    _pushedHashes.add(h);
-  }
 }
-
