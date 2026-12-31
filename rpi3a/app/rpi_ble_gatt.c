@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -26,7 +27,7 @@
 
 static pthread_mutex_t s_ui_mtx = PTHREAD_MUTEX_INITIALIZER;
 static volatile bool   s_running = false;
-static bool            s_connected = false;
+static atomic_bool     s_connected = false;
 static bool            s_connected_dirty = true;
 static char            s_music_text[160];
 static bool            s_music_dirty = false;
@@ -164,9 +165,15 @@ static icon_slot_t *icon_alloc_slot_locked(void)
     return slot;
 }
 
+static media_state_t s_media;
+static media_state_t s_media_ui;
+
 const media_state_t *notif_bridge_get_media(void)
 {
-    return &s_media;
+    pthread_mutex_lock(&s_ui_mtx);
+    s_media_ui = s_media;
+    pthread_mutex_unlock(&s_ui_mtx);
+    return &s_media_ui;
 }
 
 size_t notif_bridge_recent(notif_msg_t *out, size_t max)
@@ -202,16 +209,53 @@ bool notif_bridge_get_phone_time(int *hour, int *minute)
     return true;
 }
 
+/* UI-thread-owned pinned copies so dbus_ble_thread LRU eviction can never
+ * free a buffer while LVGL is decoding or rendering it (1 for toast, 1 for art). */
+static struct {
+    uint32_t hash;
+    size_t   len;
+    size_t   cap;
+    uint8_t *data;
+} s_ui_icon_pin[2];
+static unsigned s_ui_icon_next = 0;
+
 const uint8_t *notif_bridge_get_icon(uint32_t hash, size_t *out_len)
 {
+    if (out_len) *out_len = 0;
+    if (hash == 0) return NULL;
+    for (unsigned i = 0; i < 2; i++) {
+        if (s_ui_icon_pin[i].hash == hash && s_ui_icon_pin[i].data && s_ui_icon_pin[i].len > 0) {
+            if (out_len) *out_len = s_ui_icon_pin[i].len;
+            return s_ui_icon_pin[i].data;
+        }
+    }
+
+    unsigned dst = s_ui_icon_next & 1u;
     pthread_mutex_lock(&s_ui_mtx);
     icon_slot_t *slot = icon_find_locked(hash);
-    if (slot) slot->last_used = ++s_lru_tick;
-    const uint8_t *data = slot ? slot->data : NULL;
-    size_t len = slot ? slot->len : 0;
+    if (!slot || !slot->data || slot->len == 0) {
+        pthread_mutex_unlock(&s_ui_mtx);
+        return NULL;
+    }
+    slot->last_used = ++s_lru_tick;
+    size_t len = slot->len;
+    if (len > s_ui_icon_pin[dst].cap) {
+        uint8_t *nb = (uint8_t *)realloc(s_ui_icon_pin[dst].data, len);
+        if (!nb) {
+            pthread_mutex_unlock(&s_ui_mtx);
+            return NULL;
+        }
+        s_ui_icon_pin[dst].data = nb;
+        s_ui_icon_pin[dst].cap = len;
+    }
+    memcpy(s_ui_icon_pin[dst].data, slot->data, len);
+    s_ui_icon_pin[dst].len = len;
+    s_ui_icon_pin[dst].hash = hash;
     pthread_mutex_unlock(&s_ui_mtx);
+
+    s_ui_icon_next ^= 1u;
     if (out_len) *out_len = len;
-    return data;
+    return s_ui_icon_pin[dst].data;
 }
 
 void notif_bridge_send_cmd(notif_op_t op, uint32_t arg)
@@ -233,21 +277,27 @@ void notif_bridge_send_fw_choice(uint8_t choice)
 
 static void set_connected(bool on)
 {
+    bool dropped = false;
     pthread_mutex_lock(&s_ui_mtx);
-    if (s_connected != on) {
-        s_connected = on;
+    if (atomic_load(&s_connected) != on) {
+        atomic_store(&s_connected, on);
         s_connected_dirty = true;
         if (!on) {
             s_music_text[0] = '\0';
             s_music_dirty = true;
             s_nb_out_notify = false;
+            s_ota_ctrl_notify = false;
             s_nav_ctrl_notify = false;
             s_nus_tx_notify = false;
-            ble_nav_on_disconnect();
+            dropped = true;
         }
         fprintf(stderr, "rpi_ble: connection state -> %s\n", on ? "CONNECTED" : "DISCONNECTED");
     }
     pthread_mutex_unlock(&s_ui_mtx);
+    /* Call outside s_ui_mtx to avoid ABBA deadlock with rpi_ble_nav's s_mtx. */
+    if (dropped) {
+        ble_nav_on_disconnect();
+    }
 }
 
 static void set_music(const char *txt)
@@ -270,7 +320,7 @@ static void ui_ble_timer_cb(lv_timer_t *t)
     pthread_mutex_lock(&s_ui_mtx);
     if (s_connected_dirty) {
         conn_dirty = true;
-        conn_val = s_connected;
+        conn_val = atomic_load(&s_connected);
         s_connected_dirty = false;
     }
     if (s_music_dirty) {
@@ -1342,5 +1392,5 @@ void rpi_ble_gatt_stop(void)
 
 bool rpi_ble_gatt_is_connected(void)
 {
-    return s_connected;
+    return atomic_load(&s_connected);
 }

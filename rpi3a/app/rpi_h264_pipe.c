@@ -296,7 +296,16 @@ void rpi_h264_reset_session(void)
     if(s_cedrus){pal_cedrus_destroy(s_cedrus);s_cedrus=NULL;}
 #endif
 #ifdef RPI_HAVE_FFMPEG
-    if(s_ctx)avcodec_flush_buffers(s_ctx);
+    if (s_ctx) {
+#ifdef RPI_HAVE_GST_CEDRUS
+        /* Free SW fallback context so Cedrus HW decoder is retried next session. */
+        av_frame_free(&s_frame);
+        av_packet_free(&s_pkt);
+        avcodec_free_context(&s_ctx);
+#else
+        avcodec_flush_buffers(s_ctx);
+#endif
+    }
 #endif
     pthread_mutex_unlock(&s_q_mtx);
 }

@@ -225,6 +225,7 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             close(s_fd);
             s_fd = -1;
             s_pressed = false;
+            memset(s_slot_active, 0, sizeof(s_slot_active));
             break;
         }
         if (n < (ssize_t)sizeof(ev)) break;

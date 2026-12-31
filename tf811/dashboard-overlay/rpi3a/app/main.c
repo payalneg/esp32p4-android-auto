@@ -181,7 +181,7 @@ int main(int argc, char **argv)
         int efd = rpi_evdev_get_fd();
         if (efd >= 0 && rpi_touch_get_mode() == TOUCH_MODE_AA) {
             struct pollfd pfd = { .fd = efd, .events = POLLIN };
-            if (poll(&pfd, 1, (int)wait_ms) > 0 && (pfd.revents & POLLIN)) {
+            if (poll(&pfd, 1, (int)wait_ms) > 0 && (pfd.revents & (POLLIN | POLLERR | POLLHUP))) {
                 rpi_evdev_poll_aa();
             }
         } else {

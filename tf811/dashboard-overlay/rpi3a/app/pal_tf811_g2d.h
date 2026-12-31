@@ -92,7 +92,9 @@ static bool run_pass(int fd,struct gq *a,struct gq *b,int input){
     if(ctl(fd,VIDIOC_QBUF,&out)||ctl(fd,VIDIOC_QBUF,&in))return false;
     if(!g.started && (ctl(fd,VIDIOC_STREAMON,&a->type)||ctl(fd,VIDIOC_STREAMON,&b->type)))return false;
     struct pollfd p={.fd=fd,.events=POLLIN};
-    if(poll(&p,1,1200)<=0 || !(p.revents&POLLIN))return false;
+    int pr;
+    do pr=poll(&p,1,1200); while(pr<0 && errno==EINTR);
+    if(pr<=0 || !(p.revents&POLLIN))return false;
     return !ctl(fd,VIDIOC_DQBUF,&out)&&!ctl(fd,VIDIOC_DQBUF,&in)&&
            !((in.flags|out.flags)&V4L2_BUF_FLAG_ERROR);
 }

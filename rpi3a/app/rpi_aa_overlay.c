@@ -346,10 +346,10 @@ void rpi_aa_overlay_hide_bar(void)
 
 bool rpi_aa_overlay_bar_visible(void)
 {
-    uint32_t until = s_bar_until_ms;
+    uint32_t until = atomic_load(&s_bar_until_ms);
     if (until == 0) return false;
     if ((int32_t)(until - rpi_tick_ms()) <= 0) {
-        s_bar_until_ms = 0;
+        atomic_compare_exchange_strong(&s_bar_until_ms, &until, 0u);
         return false;
     }
     return true;

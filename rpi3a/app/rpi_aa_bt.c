@@ -639,6 +639,7 @@ static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *m
             if (fd >= 0) {
                 aa_phone_save(dev);
                 int dup_fd = dup(fd);
+                close(fd);
                 if (dup_fd >= 0) {
                     pthread_t ctid;
                     if (pthread_create(&ctid, NULL, client_thread_fn, (void *)(intptr_t)dup_fd) == 0) {
@@ -681,6 +682,7 @@ static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *m
             s_connecting = true;
             if (fd >= 0) {
                 int dup_fd = dup(fd);
+                close(fd);
                 if (dup_fd >= 0) {
                     pthread_t htid;
                     if (pthread_create(&htid, NULL, hfp_thread_fn, (void *)(intptr_t)dup_fd) == 0) {
@@ -1094,133 +1096,6 @@ static void *bt_thread(void *arg)
 }
 
 #else /* !RPI_HAVE_DBUS fallback */
-
-/* Find a paired Android phone in BlueZ ObjectManager (skips BLE-only peripherals
- * like JK-BMS / VESC by requiring Paired=true and HFP-AG 0000111f or AA UUID). */
-static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_sz, bool *out_connected)
-{
-    if (out_connected) *out_connected = false;
-    DBusMessage *msg = dbus_message_new_method_call(
-        "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
-    if (!msg) return false;
-    DBusError err;
-    dbus_error_init(&err);
-    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, 2000, &err);
-    dbus_message_unref(msg);
-    if (!rep) {
-        if (dbus_error_is_set(&err)) dbus_error_free(&err);
-        return false;
-    }
-
-    bool found = false;
-    DBusMessageIter root, objs;
-    if (dbus_message_iter_init(rep, &root) &&
-        dbus_message_iter_get_arg_type(&root) == DBUS_TYPE_ARRAY) {
-        dbus_message_iter_recurse(&root, &objs);
-        while (!found && dbus_message_iter_get_arg_type(&objs) == DBUS_TYPE_DICT_ENTRY) {
-            DBusMessageIter oent, ifaces;
-            const char *opath = NULL;
-            dbus_message_iter_recurse(&objs, &oent);
-            dbus_message_iter_get_basic(&oent, &opath);
-            dbus_message_iter_next(&oent);
-            dbus_message_iter_recurse(&oent, &ifaces);
-
-            while (!found && dbus_message_iter_get_arg_type(&ifaces) == DBUS_TYPE_DICT_ENTRY) {
-                DBusMessageIter ient, props;
-                const char *iname = NULL;
-                dbus_message_iter_recurse(&ifaces, &ient);
-                dbus_message_iter_get_basic(&ient, &iname);
-                dbus_message_iter_next(&ient);
-                dbus_message_iter_recurse(&ient, &props);
-
-                if (strcmp(iname, "org.bluez.Device1") == 0 && opath) {
-                    bool paired = false, is_phone = false, is_conn = false;
-                    while (dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY) {
-                        DBusMessageIter pent, pval;
-                        const char *pk = NULL;
-                        dbus_message_iter_recurse(&props, &pent);
-                        dbus_message_iter_get_basic(&pent, &pk);
-                        dbus_message_iter_next(&pent);
-                        dbus_message_iter_recurse(&pent, &pval);
-                        int vt = dbus_message_iter_get_arg_type(&pval);
-                        if (strcmp(pk, "Paired") == 0 && vt == DBUS_TYPE_BOOLEAN) {
-                            dbus_bool_t b = FALSE;
-                            dbus_message_iter_get_basic(&pval, &b);
-                            paired = (b != FALSE);
-                        } else if (strcmp(pk, "Connected") == 0 && vt == DBUS_TYPE_BOOLEAN) {
-                            dbus_bool_t b = FALSE;
-                            dbus_message_iter_get_basic(&pval, &b);
-                            is_conn = (b != FALSE);
-                        } else if (strcmp(pk, "UUIDs") == 0 && vt == DBUS_TYPE_ARRAY) {
-                            DBusMessageIter uit;
-                            dbus_message_iter_recurse(&pval, &uit);
-                            while (dbus_message_iter_get_arg_type(&uit) == DBUS_TYPE_STRING) {
-                                const char *u = NULL;
-                                dbus_message_iter_get_basic(&uit, &u);
-                                if (u && (strstr(u, "0000111f") || strstr(u, "0000111F") ||
-                                          strstr(u, "4de17a00") || strstr(u, "4DE17A00"))) {
-                                    is_phone = true;
-                                }
-                                dbus_message_iter_next(&uit);
-                            }
-                        }
-                        dbus_message_iter_next(&props);
-                    }
-                    if (paired && is_phone) {
-                        snprintf(out, out_sz, "%s", opath);
-                        if (out_connected) *out_connected = is_conn;
-                        found = true;
-                    }
-                }
-                dbus_message_iter_next(&ifaces);
-            }
-            dbus_message_iter_next(&objs);
-        }
-    }
-    dbus_message_unref(rep);
-    return found;
-}
-
-static bool aa_dbus_call_device_profile(DBusConnection *conn, const char *path,
-                                        const char *uuid, int timeout_ms)
-{
-    DBusMessage *m = dbus_message_new_method_call("org.bluez", path, "org.bluez.Device1", "ConnectProfile");
-    if (!m) return false;
-    dbus_message_append_args(m, DBUS_TYPE_STRING, &uuid, DBUS_TYPE_INVALID);
-    DBusError err;
-    dbus_error_init(&err);
-    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m, timeout_ms, &err);
-    dbus_message_unref(m);
-    if (rep) {
-        dbus_message_unref(rep);
-        return true;
-    }
-    if (dbus_error_is_set(&err)) {
-        fprintf(stderr, "rpi_aa_bt: ConnectProfile(%s, %s): %s\n", path, uuid, err.message);
-        dbus_error_free(&err);
-    }
-    return false;
-}
-
-static bool aa_dbus_call_device(DBusConnection *conn, const char *path,
-                                const char *method, int timeout_ms)
-{
-    DBusMessage *m = dbus_message_new_method_call("org.bluez", path, "org.bluez.Device1", method);
-    if (!m) return false;
-    DBusError err;
-    dbus_error_init(&err);
-    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m, timeout_ms, &err);
-    dbus_message_unref(m);
-    if (rep) {
-        dbus_message_unref(rep);
-        return true;
-    }
-    if (dbus_error_is_set(&err)) {
-        fprintf(stderr, "rpi_aa_bt: %s(%s): %s\n", method, path, err.message);
-        dbus_error_free(&err);
-    }
-    return false;
-}
 
 static void *bt_thread(void *arg)
 {

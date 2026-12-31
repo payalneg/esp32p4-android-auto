@@ -257,7 +257,7 @@ esp_err_t rpi_video_show_yuv420_planes(const uint8_t *y_plane,const uint8_t *u_p
         uint32_t t2 = rpi_tick_ms();
         bool presented = present_last();
         rpi_aa_overlay_restore(s_last_video_fb, &s_backup);
-        if (atomic_exchange(&s_overlay_dirty, false) && rpi_fbdev_is_video_active()) {
+        while (atomic_exchange(&s_overlay_dirty, false) && rpi_fbdev_is_video_active()) {
             rpi_aa_overlay_save_draw(s_last_video_fb, &s_backup);
             present_last();
             rpi_aa_overlay_restore(s_last_video_fb, &s_backup);

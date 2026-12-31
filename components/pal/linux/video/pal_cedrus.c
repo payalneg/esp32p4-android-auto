@@ -27,7 +27,8 @@ struct pal_cedrus {
     pthread_t output_thread;
     bool thread_started, async_enabled;
     atomic_bool stop, failed;
-    uint32_t pushed_vcl, pulled;
+    atomic_uint pushed_vcl;
+    uint32_t pulled;
     uint64_t report_us, sum_pipe_us;
     uint32_t report_cnt;
 };
@@ -80,7 +81,7 @@ pal_cedrus_t *pal_cedrus_create(pal_cedrus_frame_fn fn, void *ctx)
     pal_cedrus_t *d = calloc(1,sizeof(*d));
     if (!d) return NULL;
     d->frame=fn; d->ctx=ctx;
-    atomic_init(&d->stop,false);atomic_init(&d->failed,false);
+    atomic_init(&d->stop,false);atomic_init(&d->failed,false);atomic_init(&d->pushed_vcl,0);
     /* Older TF811 NOR launchers force the experimental asynchronous path.
      * Pace the phone's media ACKs on decoder output on this board. */
 #ifndef TF811_PORT
@@ -142,10 +143,11 @@ static bool present(pal_cedrus_t *d, GstSample *sample)
         }
         if (!d->report_us) d->report_us = now;
         if (now - d->report_us >= 3000000ULL && d->report_cnt) {
-            int lag = (int)d->pushed_vcl - (int)d->pulled;
+            uint32_t in_cnt = atomic_load(&d->pushed_vcl);
+            int lag = (int)in_cnt - (int)d->pulled;
             fprintf(stderr, "pal_cedrus_perf: lag=%d frames pipe=%.1fms (in=%u out=%u)\n",
                     lag, (double)d->sum_pipe_us / (1000.0 * d->report_cnt),
-                    d->pushed_vcl, d->pulled);
+                    in_cnt, d->pulled);
             d->report_us = now;
             d->sum_pipe_us = 0;
             d->report_cnt = 0;
@@ -170,7 +172,7 @@ bool pal_cedrus_push(pal_cedrus_t *d,const uint8_t *au,size_t len)
     if(!b)return false;
     gst_buffer_fill(b,0,au,len);
     GST_BUFFER_PTS(b) = (GstClockTime)(cedrus_mono_us() * 1000ULL);
-    if (vcl) d->pushed_vcl++;
+    if (vcl) atomic_fetch_add(&d->pushed_vcl, 1);
     if(gst_app_src_push_buffer(GST_APP_SRC(d->src),b)!=GST_FLOW_OK)return false;
     if(!d->async_enabled){
         GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(d->sink),vcl?40*GST_MSECOND:0);

@@ -117,10 +117,13 @@ static bool is_video_app(const char *pkg)
 static bool is_video_mode(void)
 {
     const media_state_t *m = notif_bridge_get_media();
+    if (m->source_app[0]) {
+        return is_video_app(m->source_app);
+    }
     if (s_art_w > 0 && s_art_h > 0 && m->album_art_hash != 0) {
         return ((uint32_t)s_art_w * 100 / s_art_h) >= 135;
     }
-    return is_video_app(m->source_app);
+    return false;
 }
 
 static void btn_prev_cb(lv_event_t *e)
@@ -388,7 +391,8 @@ static void apply_art(uint32_t hash)
 
         lv_coord_t art_size = max_art;
         if (s_tile_w < 280) {
-            lv_coord_t narrow_cap = (s_tile_h < 100) ? 76 : 96;
+            lv_coord_t narrow_cap = (s_tile_w < 200) ? 56
+                                  : ((s_tile_h < 100) ? 76 : 96);
             if (art_size > narrow_cap) art_size = narrow_cap;
         }
 
@@ -419,8 +423,13 @@ static void apply_art(uint32_t hash)
     } else if (bytes && len > 0) {
         PAL_LOGW(TAG, "art hash=0x%08X len=%u -- decode rejected",
                  (unsigned)hash, (unsigned)len);
+        s_art_w = 0;
+        s_art_h = 0;
+        s_last_art_hash = hash;
         return;
     } else {
+        s_art_w = 0;
+        s_art_h = 0;
         bool is_video = is_video_mode();
         apply_layout(is_video, true);
         show_fallback();
@@ -493,7 +502,7 @@ static void poll_cb(lv_timer_t *t)
     apply_layout(is_video, false);
 
     if (!is_video && s_btn_row) {
-        set_hidden(s_btn_row, false);
+        set_hidden(s_btn_row, !s_buttons_enabled);
     }
 
     apply_art(m->album_art_hash);
@@ -756,6 +765,8 @@ void music_info_view_detach(void)
     s_last_artist[0]  = '\0';
     s_last_playing    = -1;
     s_last_art_hash   = 0;
+    s_art_w           = 0;
+    s_art_h           = 0;
     s_current_layout  = -1;
     s_container_on    = -1;
 }
