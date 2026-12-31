@@ -23,6 +23,73 @@ static inline uint16_t pack_rgb565(uint8_t r, uint8_t g, uint8_t b)
                       ((uint16_t)b >> 3));
 }
 
+/* Some Linux images ship an H.264-only libavcodec. Use the existing
+ * LVGL TJpgDec for baseline JPEGs in that case, without registering
+ * another LVGL image handler or changing the ESP32 configuration. */
+#include "lvgl/src/lv_conf_internal.h"
+#if LV_USE_SJPG
+#include "lvgl/src/extra/libs/sjpg/tjpgd.h"
+#else
+#undef LV_USE_SJPG
+#define LV_USE_SJPG 1
+#include "lvgl/src/extra/libs/sjpg/tjpgd.c"
+#endif
+#if JD_FORMAT != 0
+#error "Linux cover decoder expects TJpgDec RGB888"
+#endif
+
+struct cover_io {
+    const uint8_t *src;
+    size_t left;
+    uint8_t *dst;
+};
+
+static size_t cover_read(JDEC *jd, uint8_t *buf, size_t count)
+{
+    struct cover_io *io = jd->device;
+    if (count > io->left) count = io->left;
+    if (buf && count) memcpy(buf, io->src, count);
+    io->src += count;
+    io->left -= count;
+    return count;
+}
+
+static int cover_write(JDEC *jd, void *rgb, JRECT *r)
+{
+    struct cover_io *io = jd->device;
+    const uint8_t *px = rgb;
+    if (r->right >= jd->width || r->bottom >= jd->height ||
+        r->left > r->right || r->top > r->bottom) return 0;
+    for (unsigned y = r->top; y <= r->bottom; ++y) {
+        uint8_t *row = io->dst + 2 * ((size_t)y * jd->width + r->left);
+        for (unsigned x = r->left; x <= r->right; ++x, px += 3, row += 2) {
+            uint16_t color = pack_rgb565(px[0], px[1], px[2]);
+            memcpy(row, &color, sizeof color);
+        }
+    }
+    return 1;
+}
+
+static bool cover_decode(const uint8_t *src, size_t len, uint8_t *dst,
+                         size_t cap, uint16_t *w, uint16_t *h)
+{
+    if (!src || !dst || len < 4 || src[0] != 0xff || src[1] != 0xd8)
+        return false;
+    struct cover_io io = {src, len, dst};
+    JDEC jd = {0};
+    void *pool = malloc(8192);
+    if (!pool) return false;
+    bool ok = jd_prepare(&jd, cover_read, pool, 8192, &io) == JDR_OK &&
+              jd.width && jd.height && jd.width <= cap / 2 / jd.height &&
+              jd_decomp(&jd, cover_write, 0) == JDR_OK;
+    if (ok) {
+        if (w) *w = jd.width;
+        if (h) *h = jd.height;
+    }
+    free(pool);
+    return ok;
+}
+
 esp_err_t img_jpeg_init(void)
 {
     return ESP_OK;
@@ -46,7 +113,7 @@ bool img_jpeg_decode_rgb565(const uint8_t *src, size_t len,
     if (!src || len == 0 || !dst || dst_cap == 0) return false;
 
     const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_MJPEG);
-    if (!codec) return false;
+    if (!codec) return cover_decode(src, len, dst, dst_cap, out_w, out_h);
 
     AVCodecContext *ctx = avcodec_alloc_context3(codec);
     if (!ctx) return false;
@@ -97,8 +164,7 @@ bool img_jpeg_decode_rgb565(const uint8_t *src, size_t len,
     avcodec_free_context(&ctx);
     return ok;
 #else
-    (void)src; (void)len; (void)dst; (void)dst_cap; (void)out_w; (void)out_h;
-    return false;
+    return cover_decode(src, len, dst, dst_cap, out_w, out_h);
 #endif
 }
 

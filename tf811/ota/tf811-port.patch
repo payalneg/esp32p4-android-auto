@@ -27,14 +27,13 @@
              boot_confirmed = true;
          }
          uint32_t wait_ms = lv_timer_handler();
-@@ -204,6 +207,7 @@
+@@ -204,5 +207,6 @@
  #endif
      rpi_evdev_deinit();
      rpi_fbdev_deinit();
 +    if(exit_code==42) tf_restart811();
      return exit_code;
  }
- 
 --- a/rpi3a/app/rpi_ota.c
 +++ b/rpi3a/app/rpi_ota.c
 @@ -24,7 +24,7 @@
