@@ -41,6 +41,7 @@ extern lv_ui guider_ui;
 #include "ble_vesc_client.h"
 #include "vesc_ble_link.h"
 #include "settings_wrapper.h"
+#include "pal_capabilities.h"
 #include "vesc_can/can_scan.h"
 #include "vesc_can/comm_can.h"
 
@@ -287,8 +288,8 @@ static void apply_head2_id(uint8_t v)
 static void link_dd_cb(lv_event_t *e)
 {
     lv_obj_t *dd = lv_event_get_target(e);
-    can_scan_stop_wait();
-    settings_wrapper_set_vesc_link_ble(lv_dropdown_get_selected(dd) == 1);
+    if (pal_has_cap(PAL_CAP_CAN)) can_scan_stop_wait();
+    settings_wrapper_set_vesc_link_ble(!pal_has_wired_vesc() || lv_dropdown_get_selected(dd) == 1);
 }
 
 static void route_dd_cb(lv_event_t *e)
@@ -498,7 +499,7 @@ static void can_debug_btn_cb(lv_event_t *e)
 
 static void update_can_scan_ui(void)
 {
-    if (!s_alive) return;
+    if (!s_alive || !pal_has_cap(PAL_CAP_CAN)) return;
 
     can_scan_status_t st;
     can_scan_get_status(&st);
@@ -742,25 +743,25 @@ void show_vesc_link_settings(void)
     add_section(list, "Connection");
     lv_obj_t *lrow = row_base(list, "Talk to the VESC over", 50);
     lv_obj_t *dd = lv_dropdown_create(lrow);
-#ifdef RPI3A_PORT
-    lv_dropdown_set_options(dd, "CAN / USB (auto)\nBluetooth");
-#else
-    lv_dropdown_set_options(dd, "CAN bus\nBluetooth");
-#endif
+    if (!pal_has_wired_vesc()) {
+        lv_dropdown_set_options(dd, "Bluetooth");
+        lv_obj_add_state(dd, LV_STATE_DISABLED);
+    } else if (pal_has_cap(PAL_CAP_CAN) && pal_has_cap(PAL_CAP_VESC_USB)) {
+        lv_dropdown_set_options(dd, "CAN / USB (auto)\nBluetooth");
+    } else if (pal_has_cap(PAL_CAP_CAN)) {
+        lv_dropdown_set_options(dd, "CAN bus\nBluetooth");
+    } else {
+        lv_dropdown_set_options(dd, "USB\nBluetooth");
+    }
     lv_obj_set_width(dd, lv_pct(ROW_CTRL_PCT));
     lv_obj_align(dd, LV_ALIGN_RIGHT_MID, -8, 0);
-    lv_dropdown_set_selected(dd, settings_wrapper_get_vesc_link_ble() ? 1 : 0);
+    lv_dropdown_set_selected(dd, pal_has_wired_vesc() && settings_wrapper_get_vesc_link_ble() ? 1 : 0);
     lv_obj_add_event_cb(dd, link_dd_cb, LV_EVENT_VALUE_CHANGED, NULL);
-#ifdef RPI3A_PORT
-    add_hint(list, "CAN / USB mode automatically uses VESC over USB (/dev/ttyACM0) "
-                   "when plugged into any USB port, or SocketCAN (can0 / MCP2515). "
-                   "Bluetooth connects over Nordic UART Service to a VESC Express or BLE module.");
-#else
-    add_hint(list, "Bluetooth needs no CAN wiring: this display connects over "
-                   "the Nordic UART Service the same way VESC Tool does - to a "
-                   "VESC Express, or straight to a BLE module on the "
-                   "controller's own UART.");
-#endif
+    if (pal_has_cap(PAL_CAP_CAN) && pal_has_cap(PAL_CAP_VESC_USB))
+        add_hint(list, "CAN / USB auto mode uses USB serial or a local SocketCAN interface.");
+    else if (pal_has_cap(PAL_CAP_VESC_USB))
+        add_hint(list, "USB connects directly to a VESC using its USB serial interface.");
+    add_hint(list, "Bluetooth connects to the VESC adapter over Nordic UART Service.");
 
     /* ---- Which controller ---- */
     add_section(list, "Controller");
@@ -782,69 +783,72 @@ void show_vesc_link_settings(void)
                    "second head as a dead link - so leave it off unless there "
                    "really are two controllers.");
 
-    /* ---- CAN bus ---- */
-    add_section(list, "CAN bus");
-    numrow_add(list, "This display's CAN ID", &s_ctrl_row,
-               settings_wrapper_get_controller_id(), 1, 254, apply_ctrl_id);
+    if (pal_has_cap(PAL_CAP_CAN)) {
+        /* ---- CAN bus ---- */
+        add_section(list, "CAN bus");
+        numrow_add(list, "This display's CAN ID", &s_ctrl_row,
+                   settings_wrapper_get_controller_id(), 1, 254, apply_ctrl_id);
 
-    lv_obj_t *csrow = row_base(list, "Bus speed (kbps)", 50);
-    lv_obj_t *csdd = lv_dropdown_create(csrow);
-    lv_dropdown_set_options(csdd, "125\n250\n500\n1000");
-    lv_obj_set_width(csdd, lv_pct(ROW_CTRL_PCT));
-    lv_obj_align(csdd, LV_ALIGN_RIGHT_MID, -8, 0);
-    lv_dropdown_set_selected(csdd, settings_wrapper_get_can_speed_index());
-    lv_obj_add_event_cb(csdd, can_speed_dd_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    s_can_speed_dd = csdd;
-    add_hint(list, "Used only in CAN mode. The display's own ID has to be free "
-                   "on the bus - VESC Tool lists it there as "
-                   "'Super VESC Display'.");
+        lv_obj_t *csrow = row_base(list, "Bus speed (kbps)", 50);
+        lv_obj_t *csdd = lv_dropdown_create(csrow);
+        lv_dropdown_set_options(csdd, "125\n250\n500\n1000");
+        lv_obj_set_width(csdd, lv_pct(ROW_CTRL_PCT));
+        lv_obj_align(csdd, LV_ALIGN_RIGHT_MID, -8, 0);
+        lv_dropdown_set_selected(csdd, settings_wrapper_get_can_speed_index());
+        lv_obj_add_event_cb(csdd, can_speed_dd_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        s_can_speed_dd = csdd;
+        add_hint(list, "Used only in CAN mode. The display's own ID has to be free "
+                       "on the bus - VESC Tool lists it there as "
+                       "'Super VESC Display'.");
 
-    /* ---- CAN bus scan ---- */
-    add_section(list, "CAN bus scan");
-    {
-        lv_obj_t *scanrow = row_base(list, NULL, 52);
+        /* ---- CAN bus scan ---- */
+        add_section(list, "CAN bus scan");
+        {
+            lv_obj_t *scanrow = row_base(list, NULL, 52);
 
-        lv_obj_t *scan = lv_btn_create(scanrow);
-        lv_obj_set_size(scan, 150, 44);
-        lv_obj_align(scan, LV_ALIGN_LEFT_MID, 4, 0);
-        lv_obj_set_style_bg_color(scan, lv_color_hex(COL_CYAN), 0);
-        lv_obj_set_style_radius(scan, 8, 0);
-        s_can_scan_btn_lbl = lv_label_create(scan);
-        lv_label_set_text(s_can_scan_btn_lbl, "Scan bus");
-        lv_obj_center(s_can_scan_btn_lbl);
-        lv_obj_add_event_cb(scan, can_scan_btn_cb, LV_EVENT_CLICKED, NULL);
+            lv_obj_t *scan = lv_btn_create(scanrow);
+            lv_obj_set_size(scan, 150, 44);
+            lv_obj_align(scan, LV_ALIGN_LEFT_MID, 4, 0);
+            lv_obj_set_style_bg_color(scan, lv_color_hex(COL_CYAN), 0);
+            lv_obj_set_style_radius(scan, 8, 0);
+            s_can_scan_btn_lbl = lv_label_create(scan);
+            lv_label_set_text(s_can_scan_btn_lbl, "Scan bus");
+            lv_obj_center(s_can_scan_btn_lbl);
+            lv_obj_add_event_cb(scan, can_scan_btn_cb, LV_EVENT_CLICKED, NULL);
 
-        lv_obj_t *dbg = lv_btn_create(scanrow);
-        lv_obj_set_size(dbg, 150, 44);
-        lv_obj_align(dbg, LV_ALIGN_LEFT_MID, 168, 0);
-        lv_obj_set_style_bg_color(dbg, lv_color_hex(COL_BTN), 0);
-        lv_obj_set_style_radius(dbg, 8, 0);
-        lv_obj_t *dl = lv_label_create(dbg);
-        lv_label_set_text(dl, "CAN debug");
-        lv_obj_center(dl);
-        lv_obj_add_event_cb(dbg, can_debug_btn_cb, LV_EVENT_CLICKED, NULL);
+            lv_obj_t *dbg = lv_btn_create(scanrow);
+            lv_obj_set_size(dbg, 150, 44);
+            lv_obj_align(dbg, LV_ALIGN_LEFT_MID, 168, 0);
+            lv_obj_set_style_bg_color(dbg, lv_color_hex(COL_BTN), 0);
+            lv_obj_set_style_radius(dbg, 8, 0);
+            lv_obj_t *dl = lv_label_create(dbg);
+            lv_label_set_text(dl, "CAN debug");
+            lv_obj_center(dl);
+            lv_obj_add_event_cb(dbg, can_debug_btn_cb, LV_EVENT_CLICKED, NULL);
 
-        s_can_scan_status_lbl = lv_label_create(list);
-        lv_obj_set_width(s_can_scan_status_lbl, lv_pct(100));
-        lv_label_set_long_mode(s_can_scan_status_lbl, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_color(s_can_scan_status_lbl,
-                                    lv_color_hex(COL_DIM), 0);
-        lv_label_set_text(s_can_scan_status_lbl,
-                          "Scan 125/250/500/1000 kbps, IDs 1-254");
+            s_can_scan_status_lbl = lv_label_create(list);
+            lv_obj_set_width(s_can_scan_status_lbl, lv_pct(100));
+            lv_label_set_long_mode(s_can_scan_status_lbl, LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_color(s_can_scan_status_lbl,
+                                        lv_color_hex(COL_DIM), 0);
+            lv_label_set_text(s_can_scan_status_lbl,
+                              "Scan 125/250/500/1000 kbps, IDs 1-254");
 
-        s_can_scan_list = lv_obj_create(list);
-        lv_obj_set_width(s_can_scan_list, lv_pct(100));
-        lv_obj_set_height(s_can_scan_list, LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_opa(s_can_scan_list, 0, 0);
-        lv_obj_set_style_border_width(s_can_scan_list, 0, 0);
-        lv_obj_set_style_pad_all(s_can_scan_list, 2, 0);
-        lv_obj_set_flex_flow(s_can_scan_list, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_scroll_dir(s_can_scan_list, LV_DIR_VER);
+            s_can_scan_list = lv_obj_create(list);
+            lv_obj_set_width(s_can_scan_list, lv_pct(100));
+            lv_obj_set_height(s_can_scan_list, LV_SIZE_CONTENT);
+            lv_obj_set_style_bg_opa(s_can_scan_list, 0, 0);
+            lv_obj_set_style_border_width(s_can_scan_list, 0, 0);
+            lv_obj_set_style_pad_all(s_can_scan_list, 2, 0);
+            lv_obj_set_flex_flow(s_can_scan_list, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_scroll_dir(s_can_scan_list, LV_DIR_VER);
 
-        add_hint(list, "Sweeps every bitrate and every CAN ID, then asks "
-                       "each node for its name and firmware. Rows show ID, "
-                       "name, FW and bus speed - tap one to use it as Target "
-                       "VESC ID and bus speed.");
+            add_hint(list, "Sweeps every bitrate and every CAN ID, then asks "
+                           "each node for its name and firmware. Rows show ID, "
+                           "name, FW and bus speed - tap one to use it as Target "
+                           "VESC ID and bus speed.");
+        }
+
     }
 
     /* ---- Adapter ---- */

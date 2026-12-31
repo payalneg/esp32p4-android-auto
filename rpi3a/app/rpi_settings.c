@@ -14,10 +14,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define SETTINGS_DIR   "/vescfs"
-#define SETTINGS_PATH  "/vescfs/settings.conf"
-#define SETTINGS_TMP   "/vescfs/settings.conf.tmp"
+#define SETTINGS_DIR_DEFAULT  "/vescfs"
+#define SETTINGS_PATH_DEFAULT "/vescfs/settings.conf"
 #define BACKLIGHT_PATH "/sys/class/backlight/rpi_backlight/brightness"
+
+static const char *settings_path(void)
+{
+    const char *env = getenv("RPI_SETTINGS_PATH");
+    return (env && *env) ? env : SETTINGS_PATH_DEFAULT;
+}
 
 static int s_last_backlight_pct = -1;
 static int s_last_can_speed_idx = -1;
@@ -149,9 +154,10 @@ static bool snap_equal(const rpi_settings_snap_t *a, const rpi_settings_snap_t *
 
 void rpi_settings_load(void)
 {
-    FILE *f = fopen(SETTINGS_PATH, "r");
+    const char *path = settings_path();
+    FILE *f = fopen(path, "r");
     if (!f) {
-        fprintf(stderr, "rpi_settings: no %s yet (using defaults)\n", SETTINGS_PATH);
+        fprintf(stderr, "rpi_settings: no %s yet (using defaults)\n", path);
         capture_snap(&s_last_saved);
         s_have_snap = true;
         return;
@@ -205,7 +211,7 @@ void rpi_settings_load(void)
     s_last_can_speed_idx = (int)s_last_saved.can_speed_index;
     rpi_vesc_apply_can_bitrate(s_last_saved.can_speed_index);
     fprintf(stderr, "rpi_settings: loaded %d keys from %s (theme=%u, brightness=%u%%, flip=%d)\n",
-            loaded, SETTINGS_PATH, s_last_saved.dashboard_theme, s_last_saved.brightness,
+            loaded, path, s_last_saved.dashboard_theme, s_last_saved.brightness,
             s_last_saved.display_flip ? 1 : 0);
 }
 
@@ -217,10 +223,15 @@ void rpi_settings_save_now(void)
         return;
     }
 
-    mkdir(SETTINGS_DIR, 0755);
-    FILE *f = fopen(SETTINGS_TMP, "w");
+    const char *path = settings_path();
+    char tmp_path[256];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+    if (strcmp(path, SETTINGS_PATH_DEFAULT) == 0) {
+        mkdir(SETTINGS_DIR_DEFAULT, 0755);
+    }
+    FILE *f = fopen(tmp_path, "w");
     if (!f) {
-        fprintf(stderr, "rpi_settings: open(%s) failed: %s\n", SETTINGS_TMP, strerror(errno));
+        fprintf(stderr, "rpi_settings: open(%s) failed: %s\n", tmp_path, strerror(errno));
         return;
     }
 
@@ -255,14 +266,14 @@ void rpi_settings_save_now(void)
     fsync(fileno(f));
     fclose(f);
 
-    if (rename(SETTINGS_TMP, SETTINGS_PATH) != 0) {
+    if (rename(tmp_path, path) != 0) {
         fprintf(stderr, "rpi_settings: rename failed: %s\n", strerror(errno));
         return;
     }
 
     s_last_saved = cur;
     s_have_snap = true;
-    fprintf(stderr, "rpi_settings: saved %s (theme=%u)\n", SETTINGS_PATH, cur.dashboard_theme);
+    fprintf(stderr, "rpi_settings: saved %s (theme=%u)\n", path, cur.dashboard_theme);
 }
 
 static void backlight_timer_cb(lv_timer_t *t)

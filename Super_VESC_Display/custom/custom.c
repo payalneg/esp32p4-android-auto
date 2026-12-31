@@ -20,6 +20,8 @@
 #include "ui_geom.h"
 #include "custom.h"
 #include "settings_wrapper.h"
+#include "debug_overlay.h"
+#include "pal_capabilities.h"
 #include "dashboard_theme.h"
 #include "theme_ref.h"
 #include "theme_generic.h"
@@ -269,7 +271,7 @@ static void rpi_wifi_cleanup_cb(lv_event_t *e)
 }
 #endif
 LV_FONT_DECLARE(lv_font_Orbitron_SemiBold_18)
-/* The amber and twin-arc dashboards are authored at 800×480; the 480×480 S3
+/* The amber and twin-arc dashboards are authored at 800Р“вЂ”480; the 480Р“вЂ”480 S3
  * project has no dashboard_Amber widgets and no room for the wide layouts,
  * so those theme modules are excluded there. */
 #ifdef SVD_WIDE_UI
@@ -312,7 +314,7 @@ static int s_units_epoch = 0;
 
 /* Android Auto exists only on the P4 head units: the S3 dashboard board has no
  * AA stack at all (CONFIG_AA_ENABLE depends on the P4), no BT agent to page a
- * phone with, and its 3-finger gesture can only ever bring up the navigator —
+ * phone with, and its 3-finger gesture can only ever bring up the navigator РІР‚вЂќ
  * ui_mode's phone_mode() does not even read the setting there. Offering the
  * choice anyway left two rows in Settings that did nothing. The simulator
  * draws the P4 panel, so it keeps them. */
@@ -344,11 +346,11 @@ extern lv_ui guider_ui;
 
 /* Numeric field: a plain centred label paired with +/- buttons. Replaces the
  * built-in lv_spinbox, which had an editor-style border/cursor we didn't want
- * (the value never gets typed in — it's always driven by the buttons). */
+ * (the value never gets typed in РІР‚вЂќ it's always driven by the buttons). */
 typedef struct num_field {
     int value;
     int min, max, step;
-    int decimals;          /* 0 → "%d", 1 → "%d.%d" */
+    int decimals;          /* 0 РІвЂ вЂ™ "%d", 1 РІвЂ вЂ™ "%d.%d" */
     lv_obj_t *label;
     void (*on_change)(struct num_field *f);
 } num_field_t;
@@ -392,7 +394,7 @@ static void num_field_inc(num_field_t *f) { num_field_set(f, f->value + f->step)
 static void num_field_dec(num_field_t *f) { num_field_set(f, f->value - f->step); }
 
 /* Shared +/- button pacing. Returns how many steps this event is worth:
- * one per short click, then — while the button is held — one per LVGL
+ * one per short click, then РІР‚вЂќ while the button is held РІР‚вЂќ one per LVGL
  * long-press repeat (every LV_INDEV_DEF_LONG_PRESS_REP_TIME = 100 ms),
  * accelerating to 5 after ~2 s and 20 after ~5 s so wide ranges like the
  * battery-capacity 10..2000 stay crossable in seconds. A single repeat
@@ -422,7 +424,7 @@ static int step_btn_steps(lv_event_t *e) {
  *
  * Column anchors were measured against the 800-wide panel. The same code also
  * lays out the square 480x480 board (see ui_geom.h), where a literal 730 is
- * simply off the screen — so anything that hangs off the right margin is
+ * simply off the screen РІР‚вЂќ so anything that hangs off the right margin is
  * expressed as a distance from it. The value field and its +/- buttons keep
  * their pixel size (they hold a number in a fixed font); only their x moves. */
 #define SETTINGS_NARROW       (UI_W < 640)
@@ -476,7 +478,7 @@ static lv_obj_t *settings_step_btn_create(lv_obj_t *parent, int x, int y,
     lv_obj_set_style_border_color(btn, lv_color_hex(0x2A313D), 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     /* SHORT_CLICKED + LONG_PRESSED_REPEAT (not CLICKED: it also fires on
-     * release after a hold, which would add one extra step) — hold-to-repeat
+     * release after a hold, which would add one extra step) РІР‚вЂќ hold-to-repeat
      * via step_btn_steps(). PRESSED only resets its accel counter. */
     lv_obj_add_event_cb(btn, cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_SHORT_CLICKED, NULL);
@@ -498,7 +500,7 @@ static void settings_value_label_init(lv_obj_t *parent, num_field_t *f,
 
 /* Pick the largest font whose widest option still fits the closed dropdown.
  * "Direct from Controller" needs ~250 px at font 24, and on a 480-wide panel
- * the value column is 230 — LVGL then clips the text mid-word, inside the
+ * the value column is 230 РІР‚вЂќ LVGL then clips the text mid-word, inside the
  * widget, where neither an overflow check nor a glance at the row notices it.
  * lv_txt_get_size measures the longest line of a multi-line string, which is
  * exactly the option list. */
@@ -506,7 +508,7 @@ void ui_dropdown_fit_font(lv_obj_t *dd)
 {
     /* Not static: UI_FONT_MENU asks the display how wide it is, so the ladder
      * is built per call. On the narrow panel its first rung is already the
-     * 20 px face, which makes the first two rungs the same size — harmless,
+     * 20 px face, which makes the first two rungs the same size РІР‚вЂќ harmless,
      * the loop simply settles on it one step sooner. */
     /* The bottom rung is LVGL's own default face, which is what an unstyled
      * dropdown was already drawing with: without it, fitting a font could hand
@@ -533,7 +535,7 @@ void ui_dropdown_fit_font(lv_obj_t *dd)
  *
  * At 800 px it sits between the caption and the switch, where it was drawn.
  * At 480 there is no such gap: the caption reaches past the point the note
- * starts at, and since the note is created later it is drawn on top —
+ * starts at, and since the note is created later it is drawn on top РІР‚вЂќ
  * "Restart required" landed across "VESC Emulator", and "Reconnect to last
  * phone on power-on" across "AA Auto-Connect", both of them legible only as a
  * smear. Scaling the x down does not help, because what is short of room is
@@ -557,13 +559,180 @@ static void settings_hint_place(lv_obj_t *lbl, int x_at_design, int y)
 /* The caption of a settings row.
  *
  * Bounded, and measured: at 800 px there is room for "Battery Calculation:"
- * in montserrat 24 before the dropdown starts, and at 480 there is not — the
+ * in montserrat 24 before the dropdown starts, and at 480 there is not РІР‚вЂќ the
  * caption used to carry on underneath the control, which is drawn later and
- * therefore wins. The font steps down (24 → 20 → 16) until the text actually
- * fits the room the row leaves it — "Battery Capacity (Ah):" needs 239 px at
- * 24 and 217 at 20, while a 480-wide panel has 204 before the minus button —
+ * therefore wins. The font steps down (24 РІвЂ вЂ™ 20 РІвЂ вЂ™ 16) until the text actually
+ * fits the room the row leaves it РІР‚вЂќ "Battery Capacity (Ah):" needs 239 px at
+ * 24 and 217 at 20, while a 480-wide panel has 204 before the minus button РІР‚вЂќ
  * and whatever still does not fit at 16 is dotted, which at least reads as
  * truncation rather than as a bug. */
+#include "pal_nor.h"
+#if defined(TF811_PORT)
+#include "pal_touch_test.h"
+static lv_obj_t *tt_root, *tt_dots[9], *tt_cursor, *tt_readout, *tt_count;
+static unsigned tt_hits;
+static lv_obj_t *tt_canvas;
+static lv_color_t *tt_pixels;
+static int tt_prev_x=-1,tt_prev_y=-1;
+static void tt_trace(int x,int y,bool start) {
+    if(!tt_pixels || x<0 || y<0 || x>=800 || y>=480)return;
+    int x0=start||tt_prev_x<0?x:tt_prev_x, y0=start||tt_prev_y<0?y:tt_prev_y;
+    int dx=x-x0,dy=y-y0,n=abs(dx)>abs(dy)?abs(dx):abs(dy);
+    if(!n)n=1;
+    lv_color_t c=lv_color_hex(0x33e6bf);
+    for(int k=0;k<=n;k++){
+        int cx=x0+dx*k/n,cy=y0+dy*k/n;
+        for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++)
+            if((unsigned)(cx+i)<800 && (unsigned)(cy+j)<480)
+                tt_pixels[(cy+j)*800+cx+i]=c;
+    }
+    lv_area_t dirty={LV_MIN(x,x0)-1,LV_MIN(y,y0)-1,LV_MAX(x,x0)+1,LV_MAX(y,y0)+1};
+    lv_obj_invalidate_area(tt_canvas,&dirty);
+    tt_prev_x=x;tt_prev_y=y;
+}
+static void tt_free_pixels(lv_event_t *e){
+    free(lv_event_get_user_data(e));
+}
+
+static int tt_pos_x(int i) {return 40 + (i%3)*359;}
+static int tt_pos_y(int i) {return 36 + (i/3)*203;}
+static void tt_reset(lv_event_t *e) {
+    (void)e;
+    tt_hits=0;
+    tt_prev_x=tt_prev_y=-1;
+    if(tt_pixels){
+        lv_canvas_fill_bg(tt_canvas,lv_color_hex(0x081320),LV_OPA_COVER);
+        lv_obj_invalidate(tt_canvas);
+    }
+    for(int i=0;i<9;i++)lv_obj_set_style_border_color(tt_dots[i],lv_color_hex(0x33b8ff),0);
+    lv_obj_add_flag(tt_cursor,LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(tt_count,"Touch test    0 / 9");
+    lv_label_set_text(tt_readout,"Drag to draw. Reset clears traces.");
+}
+static void tt_close(lv_event_t *e) {
+    (void)e;
+    pal_touch_test_set(false);
+    lv_obj_del_async(tt_root);
+    tt_root=NULL;
+}
+static lv_obj_t *tt_shape(lv_obj_t *parent,int x,int y,int w,int h,uint32_t color){
+    lv_obj_t *o=lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_clear_flag(o,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(o,w,h);lv_obj_set_pos(o,x,y);
+    lv_obj_set_style_bg_opa(o,LV_OPA_COVER,0);
+    lv_obj_set_style_bg_color(o,lv_color_hex(color),0);
+    return o;
+}
+static void tt_event(lv_event_t *e){
+    lv_event_code_t code=lv_event_get_code(e);
+    if(code!=LV_EVENT_PRESSED && code!=LV_EVENT_PRESSING)return;
+    lv_indev_t *in=lv_indev_get_act(); if(!in)return;
+    lv_point_t pt;lv_indev_get_point(in,&pt);
+    tt_trace(pt.x,pt.y,code==LV_EVENT_PRESSED);
+    int rx,ry;pal_touch_test_raw(&rx,&ry);
+    int idx=0,best=1000000;
+    for(int i=0;i<9;i++){
+        int dx=pt.x-tt_pos_x(i),dy=pt.y-tt_pos_y(i),d=dx*dx+dy*dy;
+        if(d<best){idx=i;best=d;}
+    }
+    int dx=pt.x-tt_pos_x(idx),dy=pt.y-tt_pos_y(idx);
+    if(code==LV_EVENT_PRESSED){
+        fprintf(stderr,"touch-test: raw=%d,%d ui=%d,%d target=%d delta=%d,%d\n",rx,ry,pt.x,pt.y,idx+1,dx,dy);
+        if(best<=24*24){
+            tt_hits|=1u<<idx;
+            lv_obj_set_style_border_color(tt_dots[idx],lv_color_hex(0x38e597),0);
+            lv_label_set_text_fmt(tt_count,"Touch test    %d / 9",__builtin_popcount(tt_hits));
+        }
+    }
+    lv_label_set_text_fmt(tt_readout,"Raw %d,%d   UI %d,%d   dX %d   dY %d",rx,ry,pt.x,pt.y,dx,dy);
+    lv_obj_set_pos(tt_cursor,pt.x-6,pt.y-6);
+    lv_obj_clear_flag(tt_cursor,LV_OBJ_FLAG_HIDDEN);
+}
+static void tt_open(lv_event_t *e) {
+    (void)e;
+    if(tt_root)return;
+    tt_root=tt_shape(lv_layer_top(),0,0,800,480,0x081320);
+    tt_pixels=malloc(800*480*sizeof(lv_color_t));
+    if(tt_pixels){
+        tt_canvas=lv_canvas_create(tt_root);
+        lv_canvas_set_buffer(tt_canvas,tt_pixels,800,480,LV_IMG_CF_TRUE_COLOR);
+        lv_obj_set_pos(tt_canvas,0,0);
+        lv_obj_clear_flag(tt_canvas,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(tt_canvas,tt_free_pixels,LV_EVENT_DELETE,tt_pixels);
+    }
+    lv_obj_add_flag(tt_root,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(tt_root,tt_event,LV_EVENT_ALL,NULL);
+    for(int i=0;i<9;i++){
+        int x=tt_pos_x(i),y=tt_pos_y(i);
+        lv_obj_t *o=tt_dots[i]=tt_shape(tt_root,x-25,y-25,51,51,0x10283d);
+        lv_obj_set_style_radius(o,LV_RADIUS_CIRCLE,0);
+        lv_obj_set_style_border_width(o,3,0);
+        tt_shape(tt_root,x-13,y-1,27,3,0xe6f6ff);
+        tt_shape(tt_root,x-1,y-13,3,27,0xe6f6ff);
+    }
+    tt_count=lv_label_create(tt_root);
+    lv_obj_set_style_text_font(tt_count,&lv_font_montserrat_24,0);
+    lv_obj_set_style_text_color(tt_count,lv_color_hex(0xffffff),0);
+    lv_obj_align(tt_count,LV_ALIGN_TOP_MID,0,91);
+    tt_readout=lv_label_create(tt_root);
+    lv_obj_set_style_text_font(tt_readout,&lv_font_montserrat_20,0);
+    lv_obj_set_style_text_color(tt_readout,lv_color_hex(0xc6deec),0);
+    lv_obj_align(tt_readout,LV_ALIGN_TOP_MID,0,146);
+    for(int i=0;i<2;i++){
+        lv_obj_t *b=lv_btn_create(tt_root);
+        lv_obj_set_size(b,156,56);lv_obj_set_pos(b,227+i*190,322);
+        lv_obj_set_style_bg_color(b,lv_color_hex(i?0x006cb5:0x274159),0);
+        lv_obj_t *l=lv_label_create(b);lv_label_set_text(l,i?"Back":"Reset");lv_obj_center(l);
+        lv_obj_add_event_cb(b,i?tt_close:tt_reset,LV_EVENT_CLICKED,NULL);
+    }
+    tt_cursor=tt_shape(tt_root,0,0,13,13,0xff9835);
+    lv_obj_set_style_radius(tt_cursor,LV_RADIUS_CIRCLE,0);
+    tt_reset(NULL);pal_touch_test_set(true);
+}
+#endif
+#if defined(TF811_PORT)
+static void nor_result_close(lv_event_t *e) {
+    lv_msgbox_close(lv_event_get_current_target(e));
+}
+static void nor_notice(const char *msg) {
+    static const char *btns[]={"OK",""};
+    lv_obj_t *box=lv_msgbox_create(NULL,"NOR flash",msg,btns,false);
+    lv_obj_center(box);
+    lv_obj_add_event_cb(box,nor_result_close,LV_EVENT_VALUE_CHANGED,NULL);
+}
+static void nor_progress(lv_timer_t *timer) {
+    lv_obj_t *box=timer->user_data;
+    char status[144];
+    int state=pal_nor_poll(status,sizeof status);
+    if(state==1) {
+        lv_label_set_text(lv_msgbox_get_text(box),status);
+        lv_obj_center(box);
+        return;
+    }
+    lv_timer_del(timer);
+    lv_msgbox_close(box);
+    nor_notice(status);
+}
+static void nor_confirm(lv_event_t *e) {
+    lv_obj_t *box=lv_event_get_current_target(e);
+    bool write=lv_msgbox_get_active_btn(box)==1;
+    lv_msgbox_close(box);
+    if(!write) return;
+    if(!pal_nor_begin()) {nor_notice("Use the TF811 installer SD card.");return;}
+    box=lv_msgbox_create(NULL,"Keep power connected","Checking image...",NULL,false);
+    lv_obj_center(box);
+    lv_timer_create(nor_progress,250,box);
+}
+static void nor_open(lv_event_t *e) {
+    (void)e;
+    static const char *btns[]={"Cancel","Install",""};
+    lv_obj_t *box=lv_msgbox_create(NULL,"Install to NOR?",
+        "Replace internal firmware? Settings are kept. Keep power connected.",btns,false);
+    lv_obj_center(box);
+    lv_obj_add_event_cb(box,nor_confirm,LV_EVENT_VALUE_CHANGED,NULL);
+}
+#endif
 static lv_obj_t *settings_heading_create(lv_obj_t *parent, int y, const char *text) {
     lv_obj_t *lbl = lv_label_create(parent);
     lv_label_set_text(lbl, text);
@@ -578,7 +747,7 @@ static lv_obj_t *settings_heading_create(lv_obj_t *parent, int y, const char *te
     lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
     /* Not static: UI_FONT_MENU asks the display how wide it is, so the ladder
      * is built per call. On the narrow panel its first rung is already the
-     * 20 px face, which makes the first two rungs the same size — harmless,
+     * 20 px face, which makes the first two rungs the same size РІР‚вЂќ harmless,
      * the loop simply settles on it one step sooner. */
     const lv_font_t *const sizes[] = {
         UI_FONT_MENU, &lv_font_Orbitron_SemiBold_16, &lv_font_Orbitron_SemiBold_14,
@@ -761,7 +930,7 @@ static void settings_tabs_build(lv_obj_t *screen)
  *
  * Each page keeps its OWN vertical cursor, because the blocks below are still
  * in their original source order and a page is therefore visited more than
- * once — Connection is opened for the VESC link row, left for Display, and
+ * once РІР‚вЂќ Connection is opened for the VESC link row, left for Display, and
  * returned to for the phone rows. Resetting y_pos on every switch (the first
  * version of this) restarted each page from the top, and the second and third
  * visits drew straight on top of the first: three settings in one row. */
@@ -775,7 +944,7 @@ static void settings_tabs_build(lv_obj_t *screen)
 // Settings UI objects (dynamically created)
 static lv_obj_t *settings_theme_dropdown = NULL;
 static lv_obj_t *settings_theme_label = NULL;
-/* Odometer row caption — refreshed by settings_odometer_refresh() after the
+/* Odometer row caption РІР‚вЂќ refreshed by settings_odometer_refresh() after the
  * "Set" dialog re-bases the lifetime total. */
 static lv_obj_t *settings_odometer_label = NULL;
 static lv_obj_t *settings_splash_loops_dropdown = NULL;
@@ -915,7 +1084,7 @@ static void cockpit_paint_power_bar(float power_kw, float power_max_kw)
     };
     if (power_max_kw <= 0.0f) power_max_kw = 4.5f;
     /* Use the absolute value to size the fill, and pick the colour by sign:
-     * positive power (drive) → accent green, negative (regen) → cyan. */
+     * positive power (drive) РІвЂ вЂ™ accent green, negative (regen) РІвЂ вЂ™ cyan. */
     float ratio = fabsf(power_kw) / power_max_kw;
     if (ratio > 1.0f) ratio = 1.0f;
     int filled = (int)(ratio * 14.0f + 0.5f);
@@ -969,7 +1138,7 @@ static void cockpit_update_power(void)
         char text[16];
         snprintf(text, sizeof(text), "%.1f", power_kw);
         lv_label_set_text(guider_ui.dashboard_Classic_power_value, text);
-        /* Match the digit colour to the bar — cyan during regen. */
+        /* Match the digit colour to the bar РІР‚вЂќ cyan during regen. */
         lv_obj_set_style_text_color(
             guider_ui.dashboard_Classic_power_value,
             (power_kw < 0.0f) ? COCKPIT_REGEN : COCKPIT_ACCENT,
@@ -1041,24 +1210,24 @@ static void fmt_overlay_timer_cb(lv_timer_t *t)
  * set the static unit captions + bump the units epoch at (re)build time. */
 static void cockpit_units_changed(void);
 
-/* Per-screen chrome — applied every time the cockpit screen is (re)built (boot,
+/* Per-screen chrome РІР‚вЂќ applied every time the cockpit screen is (re)built (boot,
  * and again when the user switches back to the cockpit theme). The one-time
  * bits (settings_wrapper_init, the format-notice timer, theme registration)
  * live in custom_init_once() at the bottom of this file. */
 static void cockpit_screen_init(lv_ui *ui)
 {
-    /* Disable screen panning — dashboard is a static layout. */
+    /* Disable screen panning РІР‚вЂќ dashboard is a static layout. */
     lv_obj_clear_flag(ui->dashboard_Classic, LV_OBJ_FLAG_SCROLLABLE);
 
     /* Widen the touch targets of VESC / STAT / SET. This belongs here rather
      * than in cockpit_create(): Cockpit is theme 0 and therefore already
      * active at boot, so dashboard_theme_set() returns early and create()
-     * never runs for it — but every build of the screen comes through here. */
+     * never runs for it РІР‚вЂќ but every build of the screen comes through here. */
     dashboard_nav_widen_touch(ui->dashboard_Classic_status_vesc,
                               ui->dashboard_Classic_statistics_button,
                               ui->dashboard_Classic_Settings_text);
 
-    // BLE status is shown via dashboard_status_bt text — the
+    // BLE status is shown via dashboard_status_bt text РІР‚вЂќ the
     // ble_connected_img icon has been removed from the project.
     // Setup_scr_dashboard paints "BT" in bright accent by default;
     // dim it on init since no peer is connected yet. update_ble_status()
@@ -1095,14 +1264,14 @@ static void cockpit_screen_init(lv_ui *ui)
     }
 
     // Initialize cruise-rpm label as hidden (will be shown when cruise-rpm is true)
-    // Cockpit: Speed_meter removed — cruise/RPM needles are no longer needed.
+    // Cockpit: Speed_meter removed РІР‚вЂќ cruise/RPM needles are no longer needed.
     // if (ui->dashboard_Classic_Speed_meter_scale_1_ndline_0 != NULL) {
     //     lv_meter_set_indicator_value(ui->dashboard_Classic_Speed_meter, ui->dashboard_Classic_Speed_meter_scale_1_ndline_0, -1);
     //     lv_meter_set_indicator_value(ui->dashboard_Classic_Speed_meter, ui->dashboard_Classic_Speed_meter_scale_2_ndline_0, -1);
     // }
 
     /* Demo loop is no longer auto-started. It is toggled at runtime from
-     * the Settings screen via dashboard_demo_set_active() — see the
+     * the Settings screen via dashboard_demo_set_active() РІР‚вЂќ see the
      * "Demo mode" switch wired up in settings_ui_init(). */
 
     /* Paint the "X.X KW" scale label from the saved power-max setting so the
@@ -1123,7 +1292,7 @@ static void cockpit_screen_init(lv_ui *ui)
      *
      * Also override default styles so phantom touches from vibration on
      * the road don't paint LVGL's default-theme blue PRESSED-state
-     * highlight across the entire 300×480 slider area. The slider stays
+     * highlight across the entire 300Р“вЂ”480 slider area. The slider stays
      * touch-active (still drags brightness when intentionally swiped)
      * but with transparent overlay in every state. */
     if (ui->dashboard_Classic_brightness_slider) {
@@ -1144,7 +1313,7 @@ static void cockpit_screen_init(lv_ui *ui)
 
 #if defined(ENABLE_WALL_CLOCK) && !ENABLE_WALL_CLOCK
     /* Wall clock disabled at compile time (see main/config.h, mirrored
-     * in components/vesc_ui/CMakeLists.txt) — hide cur_time_label so
+     * in components/vesc_ui/CMakeLists.txt) РІР‚вЂќ hide cur_time_label so
      * the placeholder "00:42:18" doesn't sit on the dashboard. */
     if (ui->dashboard_Classic_cur_time_label) {
         lv_obj_add_flag(ui->dashboard_Classic_cur_time_label, LV_OBJ_FLAG_HIDDEN);
@@ -1195,7 +1364,7 @@ static void cockpit_demo_tick(lv_timer_t * t)
      * called from update_battery_voltage/update_current.
      * P = U * I / 1000. */
 
-    /* Temperatures: 35..70 °C motor, 30..60 °C controller. */
+    /* Temperatures: 35..70 Р’В°C motor, 30..60 Р’В°C controller. */
     update_temp_motor(50.0f + sinf(ts * 0.13f) * 18.0f);
     update_temp_fet  (45.0f + sinf(ts * 0.17f) * 15.0f);
 
@@ -1205,7 +1374,7 @@ static void cockpit_demo_tick(lv_timer_t * t)
     update_trip(trip_km);
     update_odometer(4128.0f + trip_km);
 
-    /* Amp-hours = integral of |I| over time (Ah = A·h). 250 ms = 1/14400 h. */
+    /* Amp-hours = integral of |I| over time (Ah = AР’В·h). 250 ms = 1/14400 h. */
     static float ah_consumed = 0.0f;
     ah_consumed += fabsf(current) * (0.25f / 3600.0f);
     update_amp_hours(ah_consumed);
@@ -1330,9 +1499,9 @@ static void cockpit_speed(float speed)
     old_value = speed;
     old_epoch = s_units_epoch;
 
-    int value = speed;  /* canonical km/h — drives the bar + atomic snapshot */
+    int value = speed;  /* canonical km/h РІР‚вЂќ drives the bar + atomic snapshot */
 
-    /* Cockpit: Speed_meter removed — needle/arc no longer needed. */
+    /* Cockpit: Speed_meter removed РІР‚вЂќ needle/arc no longer needed. */
     // lv_meter_set_indicator_value(guider_ui.dashboard_Classic_Speed_meter, guider_ui.dashboard_Classic_Speed_meter_scale_0_ndline_0, value);
     // lv_meter_set_indicator_end_value(guider_ui.dashboard_Classic_Speed_meter, guider_ui.dashboard_Classic_Speed_meter_scale_0_arc_0, value);
 
@@ -1414,7 +1583,7 @@ static void cockpit_battery_proc(float battery_proc)
 
     int value = battery_proc;
 
-    /* Cockpit: Battery_meter removed — arc/needle no longer used. */
+    /* Cockpit: Battery_meter removed РІР‚вЂќ arc/needle no longer used. */
     // lv_meter_set_indicator_value(guider_ui.dashboard_Classic_Battery_meter, guider_ui.dashboard_Classic_Battery_meter_scale_0_ndline_0, 100-value);
     // lv_meter_set_indicator_start_value(guider_ui.dashboard_Classic_Battery_meter, guider_ui.dashboard_Classic_Battery_meter_scale_0_arc_1, 100-value);
 
@@ -1469,8 +1638,8 @@ static void cockpit_range(float range_distance)
 /* Dual-head temperatures. When a second VESC head is configured AND its passive
  * CAN STATUS is fresh, each temperature reads "h1/h2" (e.g. "34/37"). The string
  * widens, so dual mode grows the value labels leftward (right edge fixed) and
- * nudges the °C units right to make room; single-head layout is the GUI-Guider
- * default. vesc_head2_get_temps() is device-only — the simulator stays single. */
+ * nudges the Р’В°C units right to make room; single-head layout is the GUI-Guider
+ * default. vesc_head2_get_temps() is device-only РІР‚вЂќ the simulator stays single. */
 static bool dashboard_head2_temps(float *fet, float *motor)
 {
     return settings_wrapper_head2_temps(fet, motor);
@@ -1486,8 +1655,8 @@ static void dashboard_temps_apply_layout(bool dual)
 
     /* Two heads show "34/37" where one shows "34", so the value box has to hold
      * roughly twice the digits. The 800-wide row has 60 px to spare left of
-     * each temperature, so the box grows leftwards — its right edge, where the
-     * degree sign sits, stays put — and the unit slides 6 px clear.
+     * each temperature, so the box grows leftwards РІР‚вЂќ its right edge, where the
+     * degree sign sits, stays put РІР‚вЂќ and the unit slides 6 px clear.
      *
      * The 480 panel has no such room: its bottom row is five columns of 84..108
      * px with a divider immediately left of each value. There the value steps
@@ -1500,7 +1669,7 @@ static void dashboard_temps_apply_layout(bool dual)
      * back off the widgets instead of written here as numbers: the 800x480 and
      * 480x480 projects place this row differently, and the literals that used to
      * live here (479 / 637 / 582 / 742) pushed the 480 build's temperatures off
-     * the right edge of the screen — the cells came up empty.
+     * the right edge of the screen РІР‚вЂќ the cells came up empty.
      *
      * The base is re-read whenever these are not the widgets it was taken from:
      * the dashboard screen can be torn down and rebuilt, which resets them to
@@ -1628,7 +1797,7 @@ static void cockpit_battery_temp(float battery_temp)
     old_value = battery_temp;
     
     int value = battery_temp;
-    /* Cockpit: temp_bat_text removed — battery temperature is not displayed. */
+    /* Cockpit: temp_bat_text removed РІР‚вЂќ battery temperature is not displayed. */
     (void)value;
     // char text[10];
     // sprintf(text,"%d", value);
@@ -1679,12 +1848,12 @@ static void cockpit_units_changed(void)
 
     /* Static unit captions are GUI-Guider-generated; we only retext them at
      * runtime so a regen of setup_scr_dashboard.c never has to be touched.
-     * AVG column is hidden, Range shows a bare number after first update —
+     * AVG column is hidden, Range shows a bare number after first update РІР‚вЂќ
      * neither needs a caption flip. */
     bool imperial = settings_wrapper_get_use_imperial();
     if (guider_ui.dashboard_Classic_speed_label)
         lv_label_set_text(guider_ui.dashboard_Classic_speed_label,
-                          imperial ? "SPEED · MPH" : "SPEED · KM/H");
+                          imperial ? "SPEED Р’В· MPH" : "SPEED Р’В· KM/H");
     if (guider_ui.dashboard_Classic_col_trip_unit)
         lv_label_set_text(guider_ui.dashboard_Classic_col_trip_unit, settings_wrapper_dist_unit());
     if (guider_ui.dashboard_Classic_col_odo_unit)
@@ -1698,7 +1867,7 @@ static void cockpit_units_changed(void)
 
 static void cockpit_fps(int fps)
 {
-    /* Cockpit: fps_text removed — FPS counter is not displayed anymore. */
+    /* Cockpit: fps_text removed РІР‚вЂќ FPS counter is not displayed anymore. */
     (void)fps;
 }
 
@@ -1790,7 +1959,7 @@ static void cockpit_ble_status(bool connected)
     }
     old_state = connected;
     
-    /* Cockpit: status bar "BT" text — accent when connected, dim when not. */
+    /* Cockpit: status bar "BT" text РІР‚вЂќ accent when connected, dim when not. */
     if (guider_ui.dashboard_Classic_status_bt) {
         lv_obj_set_style_text_color(
             guider_ui.dashboard_Classic_status_bt,
@@ -1842,7 +2011,7 @@ static void cockpit_esc_connection_status(bool connected)
             //lv_obj_clear_flag(guider_ui.dashboard_Classic_Ah_const_text, LV_OBJ_FLAG_HIDDEN);
             //lv_obj_clear_flag(guider_ui.dashboard_Classic_Ah_text, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(guider_ui.dashboard_Classic_mode_text, LV_OBJ_FLAG_HIDDEN);
-            /* Re-show the STATISTICS entry point on reconnect — the blink loop
+            /* Re-show the STATISTICS entry point on reconnect РІР‚вЂќ the blink loop
              * (which only runs while disconnected) may have left it hidden. */
             lv_obj_clear_flag(guider_ui.dashboard_Classic_statistics_button, LV_OBJ_FLAG_HIDDEN);
         } else {
@@ -1882,7 +2051,7 @@ static void cockpit_esc_connection_status(bool connected)
 
 static void cockpit_navigation_icon(const uint8_t *img_data, uint32_t data_size, uint16_t width, uint16_t height, lv_img_cf_t color_format)
 {
-    /* Cockpit: navigation_icon removed — there is nowhere to render the
+    /* Cockpit: navigation_icon removed РІР‚вЂќ there is nowhere to render the
      * navigation icon, so buffer allocations would be pointless. */
     (void)img_data; (void)data_size; (void)width; (void)height; (void)color_format;
 }
@@ -1900,7 +2069,7 @@ static void cockpit_music_text(const char *text)
 }
 
 /* The dashboard's invisible full-screen brightness drag slider. HIDDEN also
- * takes it out of LVGL's hit-testing, so hiding is what disables the gesture —
+ * takes it out of LVGL's hit-testing, so hiding is what disables the gesture РІР‚вЂќ
  * the slider is already invisible (styled bg_opa 0 in cockpit_screen_init). */
 static void cockpit_brightness_gesture(bool enabled)
 {
@@ -1962,13 +2131,13 @@ static debounced_commit_t s_voltage_multiplier_commit;
 static debounced_commit_t s_theme_commit;
 
 /* Dashboard theme dropdown. Live-switches the dashboard (no restart) and
- * debounces the NVS write — same volatile-cache + deferred-persist pattern as
+ * debounces the NVS write РІР‚вЂќ same volatile-cache + deferred-persist pattern as
  * the other settings so the flash commit never stalls the LVGL task. The
  * dropdown index maps 1:1 to the theme registry order. */
 static void theme_dropdown_event_cb(lv_event_t *e) {
     if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
     uint16_t sel = lv_dropdown_get_selected(lv_event_get_target(e));
-    /* Runs on the LVGL thread (input handling) — safe to rebuild screens. The
+    /* Runs on the LVGL thread (input handling) РІР‚вЂќ safe to rebuild screens. The
      * Settings screen is up, so dashboard_theme_set rebuilds the dashboard
      * offscreen; it shows when the user taps "exit". */
     dashboard_theme_set((int)sel);
@@ -1976,7 +2145,7 @@ static void theme_dropdown_event_cb(lv_event_t *e) {
     debounced_commit_schedule(&s_theme_commit, settings_wrapper_persist_dashboard_theme);
 }
 
-/* Boot-splash repeats dropdown. Index → repeat count; 0 = off. Applies on the
+/* Boot-splash repeats dropdown. Index РІвЂ вЂ™ repeat count; 0 = off. Applies on the
  * next boot (read by main/splash_screen.c at startup). */
 static const uint8_t s_splash_loop_opts[] = {0, 1, 2, 3, 5};
 #define SPLASH_LOOP_OPT_COUNT (sizeof(s_splash_loop_opts) / sizeof(s_splash_loop_opts[0]))
@@ -2012,9 +2181,9 @@ static void phone_screen_dropdown_event_cb(lv_event_t *e) {
 }
 #endif /* UI_HAS_ANDROID_AUTO */
 
-// Event handler for the display-flip switch. ON = 180° flip for upside-down
+// Event handler for the display-flip switch. ON = 180Р’В° flip for upside-down
 // mounting. The LVGL adapter's rotation is fixed at boot, so the new
-// orientation only takes effect after a reboot — tell the user.
+// orientation only takes effect after a reboot РІР‚вЂќ tell the user.
 static void display_flip_switch_event_cb(lv_event_t *e) {
     if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
     bool checked = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
@@ -2054,7 +2223,7 @@ static void brightness_slider_event_cb(lv_event_t *e) {
                               settings_wrapper_persist_brightness);
 }
 
-// Battery Capacity — stored as int with 0.1 Ah step (e.g., 150 → 15.0 Ah)
+// Battery Capacity РІР‚вЂќ stored as int with 0.1 Ah step (e.g., 150 РІвЂ вЂ™ 15.0 Ah)
 static void battery_capacity_on_change(num_field_t *f) {
     settings_wrapper_set_battery_capacity_volatile((float)f->value / 10.0f);
     debounced_commit_schedule(&s_battery_capacity_commit,
@@ -2085,7 +2254,7 @@ static void battery_calc_mode_dropdown_event_cb(lv_event_t *e) {
     }
 }
 
-// Power Max — stored as int with 0.1 kW step (e.g. 45 → 4.5 kW)
+// Power Max РІР‚вЂќ stored as int with 0.1 kW step (e.g. 45 РІвЂ вЂ™ 4.5 kW)
 static void power_max_on_change(num_field_t *f) {
     settings_wrapper_set_power_max_kw_volatile((float)f->value / 10.0f);
     cockpit_refresh_power_max_label();
@@ -2104,7 +2273,7 @@ static void power_max_minus_btn_event_cb(lv_event_t *e) {
     for (int n = step_btn_steps(e); n > 0; n--) num_field_dec(&s_power_max_field);
 }
 
-/* Voltage offset — stored as int tenths of a volt (e.g. 200 → 20.0 V). Volts
+/* Voltage offset РІР‚вЂќ stored as int tenths of a volt (e.g. 200 РІвЂ вЂ™ 20.0 V). Volts
  * subtracted from the pack voltage on the dashboard; 0 turns the feature off.
  * Same volatile + debounced-persist pattern as the other steppers. */
 static void voltage_offset_on_change(num_field_t *f) {
@@ -2129,7 +2298,7 @@ static void voltage_offset_minus_btn_event_cb(lv_event_t *e) {
     for (int n = step_btn_steps(e); n > 0; n--) num_field_dec(&s_voltage_offset_field);
 }
 
-/* Voltage multiplier — stored as int hundredths (e.g. 100 → 1.00, 85 → 0.85).
+/* Voltage multiplier РІР‚вЂќ stored as int hundredths (e.g. 100 РІвЂ вЂ™ 1.00, 85 РІвЂ вЂ™ 0.85).
  * The dashboard shows real_voltage * multiplier - offset; 1.00 is neutral. */
 static void voltage_multiplier_on_change(num_field_t *f) {
     settings_wrapper_set_voltage_multiplier_volatile((float)f->value / 100.0f);
@@ -2174,28 +2343,28 @@ static void clock_min_on_change(num_field_t *f) {
 }
 
 static void clock_h_plus_btn_event_cb(lv_event_t *e) {
-    if (step_btn_steps(e) <= 0) return;  /* repeat while held; no accel — wrap fields want precision */
+    if (step_btn_steps(e) <= 0) return;  /* repeat while held; no accel РІР‚вЂќ wrap fields want precision */
     int v = s_clock_hour_field.value + 1;
-    if (v > 23) v = 0;       /* wrap 23→00 */
+    if (v > 23) v = 0;       /* wrap 23РІвЂ вЂ™00 */
     num_field_set(&s_clock_hour_field, v);
 }
 
 static void clock_h_minus_btn_event_cb(lv_event_t *e) {
-    if (step_btn_steps(e) <= 0) return;  /* repeat while held; no accel — wrap fields want precision */
+    if (step_btn_steps(e) <= 0) return;  /* repeat while held; no accel РІР‚вЂќ wrap fields want precision */
     int v = s_clock_hour_field.value - 1;
-    if (v < 0) v = 23;       /* wrap 00→23 */
+    if (v < 0) v = 23;       /* wrap 00РІвЂ вЂ™23 */
     num_field_set(&s_clock_hour_field, v);
 }
 
 static void clock_m_plus_btn_event_cb(lv_event_t *e) {
-    if (step_btn_steps(e) <= 0) return;  /* repeat while held; no accel — wrap fields want precision */
+    if (step_btn_steps(e) <= 0) return;  /* repeat while held; no accel РІР‚вЂќ wrap fields want precision */
     int v = s_clock_min_field.value + 1;
     if (v > 59) v = 0;
     num_field_set(&s_clock_min_field, v);
 }
 
 static void clock_m_minus_btn_event_cb(lv_event_t *e) {
-    if (step_btn_steps(e) <= 0) return;  /* repeat while held; no accel — wrap fields want precision */
+    if (step_btn_steps(e) <= 0) return;  /* repeat while held; no accel РІР‚вЂќ wrap fields want precision */
     int v = s_clock_min_field.value - 1;
     if (v < 0) v = 59;
     num_field_set(&s_clock_min_field, v);
@@ -2217,7 +2386,7 @@ static void limits_response_timer_cb(lv_timer_t* timer) {
         
         // Update status
         char buf[128];
-        sprintf(buf, "✅ Limits loaded: Mot %.1fA, Bat %.1fA, ERPM %dk",
+        sprintf(buf, "РІСљвЂ¦ Limits loaded: Mot %.1fA, Bat %.1fA, ERPM %dk",
                 limits->l_current_max, limits->l_in_current_max, (int)(limits->l_erpm_max / 1000));
         lv_label_set_text(settings_limits_status_label, buf);
         
@@ -2228,7 +2397,7 @@ static void limits_response_timer_cb(lv_timer_t* timer) {
         // Check timeout (5 seconds)
         timeout_count++;
         if (timeout_count >= 50) { // 50 * 100ms = 5 seconds
-            lv_label_set_text(settings_limits_status_label, "❌ Timeout: No response from VESC");
+            lv_label_set_text(settings_limits_status_label, "РІСњРЉ Timeout: No response from VESC");
             lv_timer_del(timer);
             timeout_count = 0;
         }
@@ -2238,7 +2407,7 @@ static void limits_response_timer_cb(lv_timer_t* timer) {
     lv_spinbox_set_value(settings_motor_current_spinbox, 600);  // 60.0A
     lv_spinbox_set_value(settings_battery_current_spinbox, 450); // 45.0A
     lv_spinbox_set_value(settings_erpm_max_spinbox, 60);         // 60k ERPM
-    lv_label_set_text(settings_limits_status_label, "✅ Simulator: Placeholder values loaded");
+    lv_label_set_text(settings_limits_status_label, "РІСљвЂ¦ Simulator: Placeholder values loaded");
     lv_timer_del(timer);
 #endif
 }
@@ -2264,7 +2433,7 @@ static void read_limits_btn_event_cb(lv_event_t *e) {
             
         } else {
             // Request failed
-            lv_label_set_text(settings_limits_status_label, "❌ Failed to send request to VESC");
+            lv_label_set_text(settings_limits_status_label, "РІСњРЉ Failed to send request to VESC");
         }
 #else
         // Simulator mode - load placeholder values immediately
@@ -2312,16 +2481,16 @@ static void apply_limits_btn_event_cb(lv_event_t *e) {
         // Update status based on result
         if (success) {
             char buf[128];
-            sprintf(buf, "✅ Applied: Mot %.1fA, Bat %.1fA, ERPM %dk",
+            sprintf(buf, "РІСљвЂ¦ Applied: Mot %.1fA, Bat %.1fA, ERPM %dk",
                     motor_current, battery_current, (int)erpm_max_raw);
             lv_label_set_text(settings_limits_status_label, buf);
         } else {
-            lv_label_set_text(settings_limits_status_label, "❌ Failed to apply limits to VESC");
+            lv_label_set_text(settings_limits_status_label, "РІСњРЉ Failed to apply limits to VESC");
         }
 #else
         // Simulator mode - just show confirmation
         char buf[128];
-        sprintf(buf, "✅ Simulator: Values set - Mot %.1fA, Bat %.1fA, ERPM %dk",
+        sprintf(buf, "РІСљвЂ¦ Simulator: Values set - Mot %.1fA, Bat %.1fA, ERPM %dk",
                 motor_current, battery_current, (int)erpm_max_raw);
         lv_label_set_text(settings_limits_status_label, buf);
 #endif
@@ -2388,19 +2557,11 @@ static void erpm_max_minus_btn_event_cb(lv_event_t *e) {
     }
 }
 
-/* Show FPS switch removed from the Settings UI — fps_text widget is no
- * longer rendered anywhere on the dashboard. Keeping the handler around
- * would just be dead code.
-// Event handler for Show FPS switch
 static void show_fps_switch_event_cb(lv_event_t *e) {
-    lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_VALUE_CHANGED) {
-        lv_obj_t *obj = lv_event_get_target(e);
-        bool checked = lv_obj_has_state(obj, LV_STATE_CHECKED);
-        settings_wrapper_set_show_fps(checked);
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
+        settings_wrapper_set_show_fps(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
     }
 }
-*/
 
 // Event handler for the Brightness gesture switch. Volatile setter + debounced
 // commit (an nvs_commit straight from the LVGL thread freezes the screen), and
@@ -2570,7 +2731,7 @@ static void motor_poles_minus_btn_event_cb(lv_event_t *e) {
     }
 }
 
-/* ===== QR codes screen — connection info & OTA URL ============= */
+/* ===== QR codes screen РІР‚вЂќ connection info & OTA URL ============= */
 
 /* Connection info comes from the qr_info component (so we don't have
  * to depend on `main/` and create a circular link). */
@@ -2599,7 +2760,7 @@ static void qr_screen_unloaded_event_cb(lv_event_t *e) {
 }
 
 /* Build one labelled QR tile: caption on top, QR in the middle, footer
- * with the plain-text value below. Returns nothing — caller positions
+ * with the plain-text value below. Returns nothing РІР‚вЂќ caller positions
  * the returned container. The container is a plain lv_obj_t parented
  * to `parent`, positioned absolutely. */
 static void qr_tile_create(lv_obj_t *parent, int x, int y,
@@ -2621,14 +2782,14 @@ static void qr_tile_create(lv_obj_t *parent, int x, int y,
     lv_obj_set_style_text_font(cap, UI_FONT_MENU, 0);
     lv_obj_align(cap, LV_ALIGN_TOP_MID, 0, 0);
 
-    /* 260 px QR — fits the box with room for caption + footer. Dark on
+    /* 260 px QR РІР‚вЂќ fits the box with room for caption + footer. Dark on
      * light, the canonical scannable combination. */
     lv_obj_t *qr = lv_qrcode_create(box, 260,
                                     lv_color_hex(0x000000),
                                     lv_color_hex(0xFFFFFF));
     lv_qrcode_update(qr, data, strlen(data));
     lv_obj_align(qr, LV_ALIGN_CENTER, 0, 6);
-    /* 4 px white quiet zone around the modules — scanners need it. */
+    /* 4 px white quiet zone around the modules РІР‚вЂќ scanners need it. */
     lv_obj_set_style_border_color(qr, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_width(qr, 4, 0);
 
@@ -2655,7 +2816,7 @@ static void qr_open_btn_event_cb(lv_event_t *e) {
     lv_obj_set_style_text_font(s_qr_screen, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_clear_flag(s_qr_screen, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* Back button — same style as the logs screen. */
+    /* Back button РІР‚вЂќ same style as the logs screen. */
     lv_obj_t *back_btn = lv_btn_create(s_qr_screen);
     lv_obj_set_pos(back_btn, 17, 14);
     lv_obj_set_size(back_btn, SETTINGS_FULL_W, 40);
@@ -2680,7 +2841,7 @@ static void qr_open_btn_event_cb(lv_event_t *e) {
     if (qr_info_get_wifi_qr(tmp, sizeof(tmp))) {
         strlcpy(wifi_qr, tmp, sizeof(wifi_qr));
         /* For the footer caption, parse out S: and show the bare SSID
-         * rather than the full WIFI: URI — friendlier to read. */
+         * rather than the full WIFI: URI РІР‚вЂќ friendlier to read. */
         const char *s = strstr(tmp, "S:");
         if (s) {
             s += 2;
@@ -2709,12 +2870,12 @@ static void qr_open_btn_event_cb(lv_event_t *e) {
 }
 
 #ifdef LV_REALDEVICE
-/* "Previous firmware" — boot the other OTA slot.
+/* "Previous firmware" РІР‚вЂќ boot the other OTA slot.
  *
  * Two taps, because it reboots: the first arms the button and relabels it, the
  * second writes otadata and restarts. Armed state is dropped when the button
  * goes away (the Settings screen is rebuilt on every entry), which is what the
- * DELETE handler is for — a timer left pointing at a freed label is a much
+ * DELETE handler is for РІР‚вЂќ a timer left pointing at a freed label is a much
  * worse bug than a button that stays armed. */
 static lv_obj_t   *s_fw_slot_lbl;
 static lv_timer_t *s_fw_slot_timer;
@@ -2763,7 +2924,7 @@ static void fw_slot_btn_event_cb(lv_event_t *e)
 }
 #endif /* LV_REALDEVICE */
 
-// Event handler for "Reset trip" — zero trip / Ah without touching settings.
+// Event handler for "Reset trip" РІР‚вЂќ zero trip / Ah without touching settings.
 // Sometimes the trip doesn't auto-reset on battery swap, so a manual button.
 static void reset_trip_button_event_cb(lv_event_t *e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
@@ -2790,7 +2951,7 @@ static void reset_button_event_cb(lv_event_t *e) {
         settings_wrapper_set_controller_id(2);
         settings_wrapper_set_battery_capacity(15.0f);
         settings_wrapper_set_battery_calc_mode(0); // Direct
-        settings_wrapper_set_show_fps(true);
+        settings_wrapper_set_show_fps(false);
         settings_wrapper_set_wheel_diameter_mm(200); // 200mm
         settings_wrapper_set_motor_poles(7); // Standard for VESC
         settings_wrapper_set_power_max_kw(4.5f);
@@ -2805,7 +2966,7 @@ static void reset_button_event_cb(lv_event_t *e) {
         settings_wrapper_set_music_buttons_enabled(true);
 
         /* Update UI elements. Target VESC ID, the second head, the display's
-         * own CAN id and the bus speed live on the VESC link screen now — it
+         * own CAN id and the bus speed live on the VESC link screen now РІР‚вЂќ it
          * is rebuilt from the store every time it opens, so the writes above
          * are all they need. */
         if (settings_theme_dropdown) {
@@ -2843,7 +3004,7 @@ static void reset_button_event_cb(lv_event_t *e) {
             lv_dropdown_set_selected(settings_battery_calc_mode_dropdown, 0);
         }
         if (settings_show_fps_switch) {
-            lv_obj_add_state(settings_show_fps_switch, LV_STATE_CHECKED);
+            lv_obj_clear_state(settings_show_fps_switch, LV_STATE_CHECKED);
         }
         if (settings_wheel_diameter_spinbox) {
             lv_spinbox_set_value(settings_wheel_diameter_spinbox, 200); // 200mm
@@ -2856,7 +3017,7 @@ static void reset_button_event_cb(lv_event_t *e) {
         if (s_voltage_multiplier_field.label) num_field_set(&s_voltage_multiplier_field, 100); // 1.00x
         cockpit_refresh_power_max_label();
 
-        /* Cockpit: fps_text removed — nothing to toggle visibility on. */
+        /* Cockpit: fps_text removed РІР‚вЂќ nothing to toggle visibility on. */
         // if (guider_ui.dashboard_Classic_fps_text) {
         //     lv_obj_clear_flag(guider_ui.dashboard_Classic_fps_text, LV_OBJ_FLAG_HIDDEN);
         // }
@@ -2866,7 +3027,7 @@ static void reset_button_event_cb(lv_event_t *e) {
     }
 }
 
-/* On-device file browser — strong impl lives in main/files_screen.c (pulled
+/* On-device file browser РІР‚вЂќ strong impl lives in main/files_screen.c (pulled
  * in via files_screen_link_anchor referenced from main.c). The weak stub below
  * keeps vesc_ui linkable on its own and lets the desktop simulator build (it
  * just logs a tap). */
@@ -2923,13 +3084,13 @@ void settings_odometer_refresh(void)
 #ifdef LV_REALDEVICE
 /* CAN bus health readout next to the firmware-version block. The label is
  * (re)created by every settings_ui_init; the 1 Hz timer is global and gated
- * on the settings screen being active — same DIRECT-render rule as
+ * on the settings screen being active РІР‚вЂќ same DIRECT-render rule as
  * vesc_ui_updater (never write widgets on an inactive screen; it also keeps
  * the timer off the dangling label after the screen was deleted, since the
  * pointer is refreshed on each rebuild before Settings can be shown again). */
 static lv_obj_t   *settings_can_health_label = NULL;
 static lv_timer_t *s_can_health_tmr = NULL;
-/* Dedup cache — set_text invalidates unconditionally, so skip no-op rewrites.
+/* Dedup cache РІР‚вЂќ set_text invalidates unconditionally, so skip no-op rewrites.
  * Cleared whenever the label is (re)created (settings_ui_init), otherwise a
  * rebuilt screen would keep an empty label until the text happens to change.
  * The text itself comes from whichever transport is live (CAN error counters
@@ -3240,7 +3401,7 @@ void settings_ui_init(lv_ui *ui) {
     SETTINGS_GROUP(SETTINGS_TAB_DISPLAY);
 
     // ========== Power Max (kW) ==========
-    // Full-scale value for the cockpit power bar — drives both bar fill ratio
+    // Full-scale value for the cockpit power bar РІР‚вЂќ drives both bar fill ratio
     // and the "X.X KW" label next to it.
     float power_max_kw = settings_wrapper_get_power_max_kw();
 
@@ -3264,7 +3425,7 @@ void settings_ui_init(lv_ui *ui) {
     uint32_t clock_now = settings_wrapper_get_clock_secs_of_day();
     int      clock_h_now = (int)(clock_now / 3600u);
     int      clock_m_now = (int)((clock_now / 60u) % 60u);
-    /* Hours cluster — placed in the gap between heading and the minutes
+    /* Hours cluster РІР‚вЂќ placed in the gap between heading and the minutes
      * cluster on the right. Mirrors the SETTINGS_*_X spacing pattern but
      * shifted ~250 px to the left so the row fits in 800 px. */
     /* Scaled like every other column anchor here (ui_geom.h): at 480 the
@@ -3272,7 +3433,7 @@ void settings_ui_init(lv_ui *ui) {
      * SETTINGS_MINUS_X. */
     /* Seven controls in one row. Scaling the 800-px anchors (UI_SX) is not
      * enough on the 480 panel: measured there, the hours cluster lands on the
-     * minutes one and on itself — 7 overlapping pairs, because the clusters
+     * minutes one and on itself РІР‚вЂќ 7 overlapping pairs, because the clusters
      * keep their 800-px spans while the row loses 40 % of its width. So on the
      * narrow panel the whole row is laid out from the right edge leftwards,
      * with a value field narrow enough ("23" needs ~20 px) to leave gaps. */
@@ -3316,7 +3477,7 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_set_style_text_color(settings_clock_colon_label, lv_color_hex(0xB6FF2E), 0);
     lv_obj_set_style_text_font(settings_clock_colon_label, UI_FONT_MENU, 0);
 
-    /* Minutes cluster — same right-edge anchors used by the other rows. */
+    /* Minutes cluster РІР‚вЂќ same right-edge anchors used by the other rows. */
     s_clock_min_field = (num_field_t){
         .value = clock_m_now, .min = 0, .max = 59, .step = 1, .decimals = 0,
         .on_change = clock_min_on_change,
@@ -3564,36 +3725,7 @@ void settings_ui_init(lv_ui *ui) {
     
     y_pos += spacing;
     */
-    /*
-    // ========== Show FPS Switch ==========
-    bool show_fps = settings_wrapper_get_show_fps();
-
-    settings_show_fps_label = lv_label_create(parent);
-    lv_label_set_text(settings_show_fps_label, "Show FPS Counter");
-    lv_obj_set_pos(settings_show_fps_label, 20, y_pos);
-    lv_obj_set_style_text_color(settings_show_fps_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(settings_show_fps_label, UI_FONT_MENU, 0);
-
-    settings_show_fps_switch = lv_switch_create(parent);
-    lv_obj_set_pos(settings_show_fps_switch, 380, y_pos - 5);
-    lv_obj_set_size(settings_show_fps_switch, SETTINGS_SW_W, SETTINGS_SW_H);
-
-    // Set switch state based on current setting
-    if (show_fps) {
-        lv_obj_add_state(settings_show_fps_switch, LV_STATE_CHECKED);
-    }
-
-    // Style the switch
-    lv_obj_set_style_bg_color(settings_show_fps_switch, lv_color_hex(0x2a3440), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(settings_show_fps_switch, lv_color_hex(0x00a9ff), LV_PART_INDICATOR | LV_STATE_CHECKED);
-
-    lv_obj_add_event_cb(settings_show_fps_switch, show_fps_switch_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
-
-    y_pos += spacing;
-    */
-
     SETTINGS_GROUP(SETTINGS_TAB_DISPLAY);
-
     // ========== Brightness Gesture Switch ==========
     settings_brightness_gesture_label =
         settings_heading_create(parent, y_pos, "Brightness gesture");
@@ -3643,6 +3775,48 @@ void settings_ui_init(lv_ui *ui) {
     y_pos += SETTINGS_ROW_H;
 
     SETTINGS_GROUP(SETTINGS_TAB_SYSTEM);
+
+#if defined(TF811_PORT)
+    {
+        settings_heading_create(parent, y_pos, "Touchscreen test");
+        lv_obj_t *btn=lv_btn_create(parent);
+        lv_obj_set_pos(btn, SETTINGS_OPEN_X, y_pos + 8);
+        lv_obj_set_size(btn, SETTINGS_OPEN_W, 44);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x0076bc), 0);
+        lv_obj_set_style_radius(btn, 8, 0);
+        lv_obj_t *label=lv_label_create(btn);
+        lv_label_set_text(label, "Test");
+        lv_obj_center(label);
+        lv_obj_add_event_cb(btn,tt_open,LV_EVENT_CLICKED,NULL);
+    }
+    y_pos += SETTINGS_ROW_H;
+#endif
+
+#if defined(TF811_PORT)
+    if (pal_nor_from_sd()) {
+        settings_heading_create(parent, y_pos, "Internal NOR flash");
+        lv_obj_t *btn=lv_btn_create(parent);
+        lv_obj_set_pos(btn, SETTINGS_OPEN_X, y_pos + 8);
+        lv_obj_set_size(btn, SETTINGS_OPEN_W, 44);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x00a9ff), 0);
+        lv_obj_set_style_radius(btn, 8, 0);
+        lv_obj_t *label=lv_label_create(btn);
+        lv_label_set_text(label, "Install to NOR");
+        lv_obj_center(label);
+        lv_obj_add_event_cb(btn,nor_open,LV_EVENT_CLICKED,NULL);
+        y_pos += SETTINGS_ROW_H;
+    }
+#endif
+
+    settings_show_fps_label = settings_heading_create(parent, y_pos, "Debug overlay (FPS/RAM)");
+    settings_show_fps_switch = lv_switch_create(parent);
+    lv_obj_set_pos(settings_show_fps_switch, SETTINGS_SWITCH_X, y_pos + 15);
+    lv_obj_set_size(settings_show_fps_switch, SETTINGS_SW_W, SETTINGS_SW_H);
+    if (settings_wrapper_get_show_fps()) lv_obj_add_state(settings_show_fps_switch, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(settings_show_fps_switch, lv_color_hex(0x2a3440), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(settings_show_fps_switch, lv_color_hex(0x00a9ff), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(settings_show_fps_switch, show_fps_switch_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    y_pos += SETTINGS_ROW_H;
 
     // ========== Demo Mode Switch ==========
     settings_demo_mode_label = settings_heading_create(parent, y_pos, "Demo mode");
@@ -3796,7 +3970,7 @@ void settings_ui_init(lv_ui *ui) {
 
     // ========== Pedal Assist (PAS) ==========
     // Opens the dedicated on-device PAS screen (sensor pairing, live cadence,
-    // assist tuning). The head unit owns the whole feature — no phone.
+    // assist tuning). The head unit owns the whole feature РІР‚вЂќ no phone.
     settings_heading_create(parent, y_pos, "Pedal assist (PAS)");
     {
         lv_obj_t *pas_btn = lv_btn_create(parent);
@@ -4057,17 +4231,17 @@ void settings_ui_init(lv_ui *ui) {
      *
      * Reads dev_settings RAM cache that main.c populates as each subsystem
      * comes up:
-     *   P4 — esp_app_get_description()->version (set near start of main)
-     *   BT — UART line "BT-VER:<v>" from the D1 Mini agent (set after
+     *   P4 РІР‚вЂќ esp_app_get_description()->version (set near start of main)
+     *   BT РІР‚вЂќ UART line "BT-VER:<v>" from the D1 Mini agent (set after
      *        bt_agent_ota_check_and_update)
-     *   C6 — slave version captured by c6_ota_check_and_update
+     *   C6 РІР‚вЂќ slave version captured by c6_ota_check_and_update
      *
      * If a subsystem isn't up yet when Settings is opened for the very first
      * time, the fw_info_get_* returns "" and the row shows "(unknown)". */
 #ifdef LV_REALDEVICE
     /* One row per processor this board actually carries. The dashboard-only
-     * ESP32-S3 has neither of the P4's companions — no BT agent (that is part
-     * of the Android Auto path) and no ESP32-C6 (its Wi-Fi is on-chip) — so
+     * ESP32-S3 has neither of the P4's companions РІР‚вЂќ no BT agent (that is part
+     * of the Android Auto path) and no ESP32-C6 (its Wi-Fi is on-chip) РІР‚вЂќ so
      * printing their versions there offered two permanent "(unknown)" rows for
      * hardware that does not exist. */
     const char *host_v = fw_info_get_p4();
@@ -4106,13 +4280,13 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_set_style_text_line_space(fw_label, 4, 0);
 
     /* CAN bus health, next to the version block. Refreshed live by
-     * settings_can_health_timer_cb while Settings is the active screen —
+     * settings_can_health_timer_cb while Settings is the active screen РІР‚вЂќ
      * the counter is exactly what you watch when hunting bus trouble. */
     settings_can_health_label = lv_label_create(parent);
     lv_obj_set_pos(settings_can_health_label, SETTINGS_WIDE_X, y_pos);
     lv_obj_set_style_text_color(settings_can_health_label, lv_color_hex(0x00E676), 0);
     lv_obj_set_style_text_font(settings_can_health_label, &lv_font_Orbitron_SemiBold_14, 0);
-    s_can_health_last[0] = '\0';          /* fresh label — force first paint */
+    s_can_health_last[0] = '\0';          /* fresh label РІР‚вЂќ force first paint */
     settings_can_health_refresh();
     if (!s_can_health_tmr) {
         s_can_health_tmr = lv_timer_create(settings_can_health_timer_cb, 1000, NULL);
@@ -4130,13 +4304,18 @@ void settings_ui_init(lv_ui *ui) {
     lv_obj_set_style_text_font(fw_label, &lv_font_Orbitron_SemiBold_14, 0);
     lv_obj_set_style_text_line_space(fw_label, 4, 0);
 
-    /* CAN / MCP2515 hardware status next to Firmware versions (mirrors ESP32-P4) */
-    s_rpi_can_lbl = lv_label_create(parent);
-    lv_obj_set_pos(s_rpi_can_lbl, SETTINGS_WIDE_X, y_pos);
-    lv_obj_set_style_text_font(s_rpi_can_lbl, &lv_font_Orbitron_SemiBold_14, 0);
-    lv_obj_set_style_text_line_space(s_rpi_can_lbl, 4, 0);
+    if (pal_has_cap(PAL_CAP_CAN)) {
+        /* CAN / MCP2515 hardware status next to Firmware versions (mirrors ESP32-P4) */
+        s_rpi_can_lbl = lv_label_create(parent);
+        lv_obj_set_pos(s_rpi_can_lbl, SETTINGS_WIDE_X, y_pos);
+        lv_obj_set_style_text_font(s_rpi_can_lbl, &lv_font_Orbitron_SemiBold_14, 0);
+        lv_obj_set_style_text_line_space(s_rpi_can_lbl, 4, 0);
 
-    /* Wi-Fi Client (Debug) section — lets RPi join a router/hotspot for SSH & OTA */
+    } else {
+        s_rpi_can_lbl = NULL;
+    }
+
+    /* Wi-Fi Client (Debug) section РІР‚вЂќ lets RPi join a router/hotspot for SSH & OTA */
     int wy = y_pos + 74;
     bool sta_en = false;
     char sta_ssid[65] = "", sta_pass[65] = "";
@@ -4270,7 +4449,7 @@ void settings_ui_init(lv_ui *ui) {
 }
 
 /* ======================================================================== *
- *  Cockpit theme (theme 0) — the default GUI Guider dashboard, wrapped in
+ *  Cockpit theme (theme 0) РІР‚вЂќ the default GUI Guider dashboard, wrapped in
  *  the dashboard-theme interface. The static cockpit_*() render functions
  *  above are the implementation; the table below binds them to the registry.
  *  The public update_*() entry points are the dispatchers in
@@ -4357,6 +4536,7 @@ void custom_init_once(void)
     done = true;
 
     settings_wrapper_init();
+    debug_overlay_init();
 
     /* Use Orbitron as the global default LVGL theme font across all screens. */
     lv_disp_t *disp = lv_disp_get_default();
@@ -4377,22 +4557,22 @@ void custom_init_once(void)
 #endif
 
     dashboard_theme_register(&cockpit_theme);   /* idx 0 (default) */
-    /* theme_ref ("Minimal (ref)") is a scaffold/reference theme — not exposed
+    /* theme_ref ("Minimal (ref)") is a scaffold/reference theme РІР‚вЂќ not exposed
      * in the Settings dropdown. Re-enable by calling theme_ref_register() here
      * (it would take the next free index). See theme_ref.c. */
     /* Append new themes at the END so saved NVS theme indices stay stable. */
 
     /* Auto-register every convention-named dashboard_* GUI Guider screen. The
-     * registrar is code-generated from gui_guider.h — by
+     * registrar is code-generated from gui_guider.h РІР‚вЂќ by
      * components/vesc_ui/CMakeLists.txt for the firmware and by
      * lvgl-simulator/Makefile for the desktop build, so both see the same set
      * of themes. See scripts/gen_dashboard_themes.py + theme_generic.h.
      * Appended last, so these take the indices after the hand-written themes. */
     dashboard_themes_auto_register_all();
 
-    /* Cyberpunk-amber reskin (design_handoff_vesc_dashboard, Variant A) —
+    /* Cyberpunk-amber reskin (design_handoff_vesc_dashboard, Variant A) РІР‚вЂќ
      * hand-written ops, so it is skipped by the generic registrar. Registered
-     * last to keep every existing NVS theme index stable. 800×480 only. */
+     * last to keep every existing NVS theme index stable. 800Р“вЂ”480 only. */
 #ifdef SVD_WIDE_UI
     theme_dashboard_amber_register();
     theme_arc_register();

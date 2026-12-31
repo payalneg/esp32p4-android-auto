@@ -47,6 +47,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
   /// when it's known. Without device info the user must choose explicitly.
   String? _selectedModel;
   String? _bundled;
+  String? _tfBundled;
 
   /// Boards this APK can flash over USB with a full merged recovery image.
   Set<String> _mergedBoards = <String>{};
@@ -82,7 +83,14 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
   void initState() {
     super.initState();
     _updater.state.listen((s) {
-      if (mounted) setState(() => _state = s);
+      if (mounted) {
+        setState(() {
+          _state = s;
+          if (s.phase == UpdatePhase.done && _selectedModel == 'tf811') {
+            _deviceVersion = _tfBundled;
+          }
+        });
+      }
     });
     _usb.state.listen((s) {
       if (mounted) setState(() => _usbState = s);
@@ -114,6 +122,14 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
     if (!mounted) return;
     final detected = info?.model;
     final bleOta = BleProxy.instance.supportsBleOta;
+    final ip = info?.ip ?? '';
+    final tfHost = detected=='tf811' && ip.isNotEmpty && ip!='0.0.0.0';
+    final wifi = tfHost && await FirmwareUpdater.tfProbe(ip)!=null;
+    String? tfVersion;
+    try { tfVersion = await FirmwareUpdater.tfVersion(); } catch (_) { /* missing asset */ }
+    if (!mounted) return;
+    if (tfHost) _hostCtrl.text = ip;
+    _tfBundled = tfVersion;
     setState(() {
       _bundled = bundled;
       _deviceVersion = info?.version;
@@ -123,7 +139,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
           : null;
       _mergedBoards = merged;
       _bleOtaSupported = bleOta;
-      _transport = bleOta ? OtaTransport.ble : OtaTransport.wifi;
+      _transport = bleOta && !wifi ? OtaTransport.ble : OtaTransport.wifi;
       _loading = false;
     });
     if (_usbSupported) unawaited(_scanUsb());
@@ -212,6 +228,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
   }
 
   bool get _usbCanFlash {
+    if (_selectedModel=='tf811' || _deviceModel=='tf811') return false;
     if (!_usbSupported || _busy || _usbDevice == null) return false;
     if (_usbSource == _UsbSource.bundled) {
       return FirmwareUpdater.boards.contains(_selectedModel);
@@ -406,7 +423,7 @@ class _FirmwareUpdateScreenState extends State<FirmwareUpdateScreen> {
   }
 
   List<Widget> _body(BuildContext context) {
-    final bundled = _bundled ?? '?';
+    final bundled = (_selectedModel=='tf811' ? _tfBundled : _bundled) ?? '?';
     final upToDate = _deviceVersion != null && _deviceVersion == bundled;
     final usb = _transport == OtaTransport.usb;
 

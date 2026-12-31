@@ -2,9 +2,17 @@
 #include "h264_pipe.h"
 #include "display_video.h"
 #include "rpi_fbdev.h"
+#ifdef RPI_HAVE_GST_CEDRUS
+#include "pal_cedrus.h"
+#include "rpi_video_planes.h"
+static pal_cedrus_t *s_cedrus;
+static void cedrus_frame(void *ctx,const uint8_t *y,const uint8_t *u,const uint8_t *v,unsigned ys,unsigned us,unsigned vs,unsigned uv_step,unsigned w,unsigned h)
+{ (void)ctx; rpi_video_show_yuv420_planes(y,u,v,ys,us,vs,uv_step,w,h); }
+#endif
 
 #include <pthread.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +40,9 @@ static h264_item_t     s_queue[QUEUE_CAP];
 static int             s_q_head = 0;
 static int             s_q_tail = 0;
 static int             s_q_count = 0;
-static bool            s_inited = false;
+static atomic_bool     s_inited = false;
+static bool            s_dec_busy = false;
+static pthread_mutex_t s_init_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t       s_dec_tid;
 
 #ifdef RPI_HAVE_FFMPEG
@@ -93,48 +103,12 @@ static void present_avframe(const AVFrame *f)
 }
 #endif
 
-static void *decoder_thread(void *arg)
-{
-    (void)arg;
-    for (;;) {
-        pthread_mutex_lock(&s_q_mtx);
-        while (s_q_count == 0) {
-            pthread_cond_wait(&s_q_not_empty, &s_q_mtx);
-        }
-        h264_item_t item = s_queue[s_q_head];
-        s_q_head = (s_q_head + 1) % QUEUE_CAP;
-        s_q_count--;
-        pthread_cond_signal(&s_q_not_full);
-        pthread_mutex_unlock(&s_q_mtx);
-
 #ifdef RPI_HAVE_FFMPEG
-        if (s_ctx && s_pkt && s_frame && item.data && item.len > 0) {
-            av_packet_unref(s_pkt);
-            if (av_new_packet(s_pkt, (int)item.len) == 0) {
-                memcpy(s_pkt->data, item.data, item.len);
-                if (avcodec_send_packet(s_ctx, s_pkt) == 0) {
-                    while (avcodec_receive_frame(s_ctx, s_frame) == 0) {
-                        present_avframe(s_frame);
-                        av_frame_unref(s_frame);
-                    }
-                }
-            }
-        }
-#endif
-        free(item.data);
-        if (item.ack_cb) {
-            item.ack_cb(item.ack_ctx);
-        }
-    }
-    return NULL;
-}
-
-esp_err_t h264_pipe_init(void)
+static esp_err_t open_ffmpeg_decoder(void)
 {
-    if (s_inited) return ESP_OK;
-
-#ifdef RPI_HAVE_FFMPEG
+    if(s_ctx)return ESP_OK;
     bool hw_ok = false;
+#ifndef RPI_HAVE_GST_CEDRUS
     const AVCodec *hw_codec = avcodec_find_decoder_by_name("h264_v4l2m2m");
     if (hw_codec) {
         AVCodecContext *hw_ctx = avcodec_alloc_context3(hw_codec);
@@ -151,6 +125,7 @@ esp_err_t h264_pipe_init(void)
         }
     }
 
+#endif
     if (!hw_ok) {
         const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
         if (!codec) {
@@ -172,8 +147,78 @@ esp_err_t h264_pipe_init(void)
     }
     s_frame = av_frame_alloc();
     s_pkt   = av_packet_alloc();
+
+    if(!s_frame||!s_pkt){av_frame_free(&s_frame);av_packet_free(&s_pkt);avcodec_free_context(&s_ctx);return ESP_ERR_NO_MEM;}
+    return ESP_OK;
+}
+#endif
+
+static void *decoder_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&s_q_mtx);
+        while (s_q_count == 0) {
+            pthread_cond_wait(&s_q_not_empty, &s_q_mtx);
+        }
+        h264_item_t item = s_queue[s_q_head];
+        s_q_head = (s_q_head + 1) % QUEUE_CAP;
+        s_q_count--;
+        s_dec_busy = true;
+        pthread_cond_signal(&s_q_not_full);
+        pthread_mutex_unlock(&s_q_mtx);
+
+#ifdef RPI_HAVE_GST_CEDRUS
+        if(!s_cedrus && !s_ctx) s_cedrus=pal_cedrus_create(cedrus_frame,NULL);
+        if(s_cedrus && item.data && item.len) {
+            if(!pal_cedrus_push(s_cedrus,item.data,item.len)) {
+                fprintf(stderr,"rpi_h264: Cedrus failed; fallback to FFmpeg on next IDR\n");
+                pal_cedrus_destroy(s_cedrus);s_cedrus=NULL;open_ffmpeg_decoder();
+            }
+        }
+        if(!s_cedrus && !s_ctx)open_ffmpeg_decoder();
+#endif
+#ifdef RPI_HAVE_FFMPEG
+        if (s_ctx && s_pkt && s_frame && item.data && item.len > 0) {
+            av_packet_unref(s_pkt);
+            if (av_new_packet(s_pkt, (int)item.len) == 0) {
+                memcpy(s_pkt->data, item.data, item.len);
+                if (avcodec_send_packet(s_ctx, s_pkt) == 0) {
+                    while (avcodec_receive_frame(s_ctx, s_frame) == 0) {
+                        present_avframe(s_frame);
+                        av_frame_unref(s_frame);
+                    }
+                }
+            }
+        }
+#endif
+        free(item.data);
+        if (item.ack_cb) {
+            item.ack_cb(item.ack_ctx);
+        }
+        pthread_mutex_lock(&s_q_mtx);
+        s_dec_busy = false;
+        pthread_cond_broadcast(&s_q_not_full);
+        pthread_mutex_unlock(&s_q_mtx);
+    }
+    return NULL;
+}
+
+static esp_err_t h264_pipe_init_impl(void)
+{
+    if (s_inited) return ESP_OK;
+
+#ifdef RPI_HAVE_GST_CEDRUS
+    s_cedrus=pal_cedrus_create(cedrus_frame,NULL);
+    if(!s_cedrus) fprintf(stderr,"rpi_h264: Cedrus unavailable, using software\n");
+#endif
+#ifdef RPI_HAVE_FFMPEG
+#ifdef RPI_HAVE_GST_CEDRUS
+    if(!s_cedrus)
+#endif
+    { esp_err_t err=open_ffmpeg_decoder(); if(err!=ESP_OK)return err; }
 #else
-    fprintf(stderr, "rpi_h264: built without FFmpeg (stub mode)\n");
+    fprintf(stderr,"rpi_h264: built without FFmpeg (stub mode)\n");
 #endif
 
     if (pthread_create(&s_dec_tid, NULL, decoder_thread, NULL) != 0) {
@@ -182,6 +227,29 @@ esp_err_t h264_pipe_init(void)
     pthread_detach(s_dec_tid);
     s_inited = true;
     return ESP_OK;
+}
+
+esp_err_t h264_pipe_init(void)
+{
+    pthread_mutex_lock(&s_init_mtx);
+    esp_err_t rc=h264_pipe_init_impl();
+    pthread_mutex_unlock(&s_init_mtx);
+    return rc;
+}
+
+void rpi_h264_reset_session(void)
+{
+    if(!atomic_load(&s_inited))return;
+    pthread_mutex_lock(&s_q_mtx);
+    while(s_q_count || s_dec_busy)
+        pthread_cond_wait(&s_q_not_full,&s_q_mtx);
+#ifdef RPI_HAVE_GST_CEDRUS
+    if(s_cedrus){pal_cedrus_destroy(s_cedrus);s_cedrus=NULL;}
+#endif
+#ifdef RPI_HAVE_FFMPEG
+    if(s_ctx)avcodec_flush_buffers(s_ctx);
+#endif
+    pthread_mutex_unlock(&s_q_mtx);
 }
 
 void h264_pipe_push(const uint8_t *data, size_t len,

@@ -20,6 +20,7 @@
 #include "notif_toast.h"
 #include "rpi_aa_bt.h"
 #include "rpi_aa_server.h"
+#include "rpi_carplay.h"
 #include "rpi_ble_central.h"
 #include "rpi_ble_gatt.h"
 #include "rpi_evdev.h"
@@ -123,6 +124,7 @@ int main(int argc, char **argv)
     rpi_vesc_start();
     rpi_aa_server_start();
     rpi_aa_bt_start();
+    rpi_carplay_start();
     rpi_ble_gatt_start();
     rpi_ble_central_start();
     rpi_http_start();
@@ -153,6 +155,7 @@ int main(int argc, char **argv)
     rpi_http_stop();
     rpi_ble_central_stop();
     rpi_ble_gatt_stop();
+    rpi_carplay_stop();
     rpi_aa_bt_stop();
     rpi_aa_server_stop();
     rpi_vesc_stop();

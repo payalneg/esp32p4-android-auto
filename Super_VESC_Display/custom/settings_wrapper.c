@@ -5,8 +5,10 @@
 */
 
 #include "settings_wrapper.h"
+#include "pal_capabilities.h"
 #include "lv_conf.h"
 #include <stdio.h>
+#include <stdatomic.h>
 #include <time.h>
 
 // Determine if we're running in simulator using LVGL's flag
@@ -31,7 +33,7 @@ static struct {
     uint8_t controller_id;
     float battery_capacity;
     uint8_t battery_calc_mode;
-    bool show_fps;
+    _Atomic bool show_fps;
     uint16_t wheel_diameter_mm;
     uint8_t motor_poles;
     float power_max_kw;
@@ -59,7 +61,7 @@ static struct {
     .controller_id = 255,
     .battery_capacity = 15.0f,
     .battery_calc_mode = 0,  // Direct
-    .show_fps = true,
+    .show_fps = false,
     .wheel_diameter_mm = 200,  // 200mm default
     .motor_poles = 7,  // Standard for VESC motors
     .power_max_kw = 4.5f,
@@ -300,6 +302,7 @@ void settings_wrapper_set_vesc_emulator(bool on) {
 }
 
 bool settings_wrapper_get_vesc_link_ble(void) {
+    if (!pal_has_wired_vesc()) return true;
 #if SIMULATOR_MODE
     return sim_settings.vesc_link_ble;
 #else
@@ -308,6 +311,7 @@ bool settings_wrapper_get_vesc_link_ble(void) {
 }
 
 void settings_wrapper_set_vesc_link_ble(bool on) {
+    if (!pal_has_wired_vesc()) on = true;
 #if SIMULATOR_MODE
     sim_settings.vesc_link_ble = on;
 #else

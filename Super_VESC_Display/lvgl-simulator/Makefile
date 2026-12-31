@@ -12,6 +12,7 @@ SIMULATOR_DIR := $(makefile_path)
 LVGL_DIR_NAME ?= lvgl
 CFLAGS := -O3 -g0 -I$(LVGL_DIR)/ -I$(makefile_path)/ -I$(makefile_path)/rlottie -c -fmessage-length=0
 CFLAGS += -I$(LVGL_DIR)/$(LVGL_DIR_NAME)/ -I$(LVGL_DIR)/$(LVGL_DIR_NAME)/src
+CFLAGS += -I$(PRJ_DIR)/../components/pal/include
 
 UNAME_S := $(shell uname -s)
 

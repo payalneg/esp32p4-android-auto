@@ -219,6 +219,7 @@ void rpi_wifi_sta_apply(bool enabled, const char *ssid, const char *pass)
     if (!req) return;
 
     pthread_mutex_lock(&s_mtx);
+    if (s_applying) { pthread_mutex_unlock(&s_mtx); free(req); return; }
     s_enabled = enabled;
     snprintf(s_ssid, sizeof(s_ssid), "%s", ssid ? ssid : "");
     snprintf(s_pass, sizeof(s_pass), "%s", pass ? pass : "");
@@ -394,6 +395,29 @@ bool rpi_wifi_sta_is_enabled(void)
     bool en = s_enabled;
     pthread_mutex_unlock(&s_mtx);
     return en;
+}
+
+void rpi_wifi_sta_request_aa(void)
+{
+    char ssid[65], pass[65];
+    pthread_mutex_lock(&s_mtx);
+    if (!s_loaded) load_locked();
+    bool busy = s_applying;
+    snprintf(ssid, sizeof(ssid), "%s", s_ssid);
+    snprintf(pass, sizeof(pass), "%s", s_pass);
+    pthread_mutex_unlock(&s_mtx);
+    if (!busy && !rpi_wifi_sta_aa_ready()) rpi_wifi_sta_apply(false, ssid, pass);
+    memset(pass, 0, sizeof(pass));
+}
+
+bool rpi_wifi_sta_aa_ready(void)
+{
+    pthread_mutex_lock(&s_mtx);
+    if (!s_loaded) load_locked();
+    bool ready = !s_enabled && !s_applying;
+    pthread_mutex_unlock(&s_mtx);
+    char ip[32];
+    return ready && get_iface_ipv4("wlan0", ip, sizeof(ip)) && strcmp(ip, "192.168.4.1") == 0;
 }
 
 void rpi_wifi_sta_get_status(char *out, size_t cap)

@@ -34,6 +34,8 @@ void idle_screen_hide(void);
  * paired phone (BT agent's auto-reconnect can be off, or stalled in
  * backoff). Tap routes through bt_link_request_connect_now(). */
 void idle_screen_set_connect_visible(bool visible);
+void idle_screen_set_buttons(bool connect_visible, bool pair_visible);
+void idle_screen_set_buttons_ex(bool connect_visible, bool pair_visible, bool forget_visible);
 
 /* Highlight or reset the "Pair" (BT Classic discoverable/advertising) button
  * sitting next to "Connect". */

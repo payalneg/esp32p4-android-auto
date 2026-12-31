@@ -1,0 +1,89 @@
+#!/bin/sh
+# TF811 panel initialization through fbdev must happen before touchscreen probe.
+stamp() { read -r up rest </proc/uptime; echo "$up $1" >>/run/tf811-boot.log; }
+start_sd() {
+    if read -r worker 2>/dev/null </run/tf811-prepare.pid; then
+        count=0
+        while kill -0 "$worker" 2>/dev/null; do
+            grep -q '^/dev/mmcblk0p3 /run/aa-sd squashfs ro,' /proc/mounts && break
+            [ "$count" -lt 100 ] || break
+            usleep 20000
+            count=$((count+1))
+        done
+    fi
+    [ -b /dev/mmcblk0p3 ] && [ ! -e /etc/disable-aa-sd ] || return 1
+    [ "$(cat /sys/class/block/mmcblk0p3/start)" = 131072 ] || return 1
+    [ "$(cat /sys/class/block/mmcblk0p3/size)" = 16384 ] || return 1
+    mkdir -p /run/aa-sd || return 1
+    if ! grep -q '^/dev/mmcblk0p3 /run/aa-sd squashfs ro,' /proc/mounts; then
+        case "$(sha256sum /dev/mmcblk0p3 | cut -d' ' -f1)" in 3b2c20b2cef7a2bf38826c1a8297b0a15dee29640abe82afd12f89ea2c8bbe91|4f26b9ca434a08229d0cb6a0a93e39286a0f161df9b20d36bd06bfd889895835|e8e34c141256873ed1166b7025f8578367c1e144224354dd43927dca7a31ad75|88f05dbfaec55634b3394ddfa875bf34ec183fd0f8bb21b0ba45ff070f039694|88e22b82be06186a6bcbe8957351ea7b8884ffb0d0d9ccdfe81e9fa14aaa7a3c|25e0f6d8eef00cb110812aec4cde9eab5ad0e91a7a0f4fdc97417e444c1e7730|91411210d2d2bbb348a42e1d940187ffe3dc88b0754e6ff538c71da375c583aa) ;; *) return 1 ;; esac
+        mount -t squashfs -o ro /dev/mmcblk0p3 /run/aa-sd || return 1
+    fi
+    [ -x /run/aa-sd/start ] || return 1
+    if [ -d /sys/firmware/devicetree/base/soc/g2d@5410000 ] && [ ! -d /sys/module/sun8i_v853_g2d ]; then
+        insmod /lib/modules/7.2.7-tf811/sun8i-v853-g2d.ko || echo "G2D unavailable; using CPU"
+    fi
+    stamp launch
+    nohup /run/aa-sd/start >/tmp/vesc-display.log 2>&1 </dev/null &
+    app=$!
+    tick=0
+    while [ "$tick" -lt 60 ]; do
+        usleep 50000
+        tick=$((tick+1))
+        kill -0 "$app" 2>/dev/null || return 1
+        grep -q 'UI initialized' /tmp/vesc-display.log && return 0
+    done
+    kill -0 "$app" 2>/dev/null
+}
+case "$1" in
+ start|early)
+   if [ "$1" = start ] && [ -s /run/tf811-early.pid ]; then
+     read -r p </run/tf811-early.pid
+     : >/run/tf811-early.pid
+     # Join the early launcher with a bounded wait.
+     n=0
+     while [ "$n" -lt 440 ] && kill -0 "$p" 2>/dev/null; do
+       n=$((n+1))
+       usleep 50000
+     done
+     if pidof vesc-display >/dev/null && [ -L /sys/bus/i2c/devices/0-0055/driver ]; then exit 0; fi
+   fi
+   if ! pidof vesc-display >/dev/null 2>&1; then
+     if ! start_sd; then
+     # SD development image can carry compressed AA runtime modules; full
+     # production rootfs uses ordinary system libraries.
+     if [ -f /usr/share/vesc-display/aa-runtime-libs.tar.gz ]; then
+       mkdir -p /tmp/tf811-aa-runtime
+       if [ ! -f /tmp/tf811-aa-runtime/.ready ]; then
+         gzip -dc /usr/share/vesc-display/aa-runtime-libs.tar.gz | tar -xf - -C /tmp/tf811-aa-runtime || exit 1
+         touch /tmp/tf811-aa-runtime/.ready
+       fi
+       export PATH=/tmp/tf811-aa-runtime/usr/sbin:$PATH
+       export LD_LIBRARY_PATH=/tmp/tf811-aa-runtime/usr/lib
+     fi
+     nohup /usr/bin/vesc-display >/tmp/vesc-display.log 2>&1 </dev/null &
+     fi
+   fi
+   i=0
+   while [ "$i" -lt 100 ]; do
+     i=$((i+1))
+     [ -e /dev/fb0 ] && grep -q 'UI initialized' /tmp/vesc-display.log 2>/dev/null && break
+     usleep 100000
+   done
+   grep -q "UI initialized" /tmp/vesc-display.log && stamp ui-ready
+   rm -f /run/tf811-defer-touch
+   [ -d /sys/module/tf811_sitronix16 ] || /etc/init.d/S20tf811touch start
+   i=0
+   while [ "$i" -lt 50 ]; do
+     i=$((i+1))
+     [ -L /sys/bus/i2c/devices/0-0055/driver ] && break
+     echo 0-0055 > /sys/bus/i2c/drivers/tf811-sitronix16/bind 2>/dev/null && break
+     usleep 100000
+   done
+   [ -L /sys/bus/i2c/devices/0-0055/driver ] && stamp touch-bound
+   ;;
+ stop) p=$(pidof vesc-display); [ -z "$p" ] || kill -TERM $p ;;
+ restart) "$0" stop; sleep 2; "$0" start ;;
+ *) exit 1 ;;
+esac
+exit 0

@@ -126,6 +126,23 @@ size_t pal_free_ext_bytes(void)
     return 128U * 1024U * 1024U;
 }
 
+size_t pal_available_ram_bytes(void)
+{
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return SIZE_MAX;
+    char line[128];
+    unsigned long kb;
+    size_t result = SIZE_MAX;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "MemAvailable: %lu kB", &kb) == 1) {
+            if (kb <= SIZE_MAX / 1024u) result = (size_t)kb * 1024u;
+            break;
+        }
+    }
+    fclose(f);
+    return result;
+}
+
 size_t pal_cache_line_size(void)
 {
     return 64;

@@ -1,5 +1,6 @@
 #define _DEFAULT_SOURCE
 #include "rpi_ble_gatt.h"
+#include "rpi_aa_identity.h"
 #include "rpi_ota.h"
 #include "rpi_vesc.h"
 #include "ble_nav.h"
@@ -677,7 +678,9 @@ static void append_adv_props(DBusMessageIter *props)
     static const char *const uuids[] = { "6e400001-b5a3-f393-e0a9-e50e24dcca9e", NULL };
     append_dict_string(props, "Type", "peripheral");
     append_dict_str_array(props, "ServiceUUIDs", uuids);
-    append_dict_string(props, "LocalName", "SuperVESCDisplay");
+    char name[64];
+    rpi_aa_identity(name, sizeof name);
+    append_dict_string(props, "LocalName", name);
     append_dict_bool(props, "Discoverable", TRUE);
 }
 
@@ -1250,7 +1253,11 @@ static void *dbus_ble_thread(void *arg)
         }
         if (gatt_ok && !adv_ok) {
             adv_ok = call_register_with_path(conn, "org.bluez.LEAdvertisingManager1", "RegisterAdvertisement", ADV_PATH);
-            if (adv_ok) fprintf(stderr, "rpi_ble: BLE advertisement registered (SuperVESCDisplay + NUS)\n");
+            if (adv_ok) {
+                char name[64];
+                rpi_aa_identity(name, sizeof name);
+                fprintf(stderr, "rpi_ble: BLE advertisement registered (%s + NUS)\n", name);
+            }
         }
         if (!gatt_ok || !adv_ok) {
             int wait_ticks = 20; /* 2s */

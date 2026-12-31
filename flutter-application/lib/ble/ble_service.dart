@@ -570,6 +570,7 @@ class BleService {
   Future<({bool ok, String? errorKey})> bleOta(
     Uint8List image,
     Uint8List digest, {
+    bool tf811 = false,
     void Function(double fraction)? onUpload,
     void Function()? onVerify,
   }) async {
@@ -629,7 +630,7 @@ class BleService {
       // event, so 509-byte chunks halve the transfer time versus 244.
       final maxChunk = ready.detail > 0 ? ready.detail : 244;
       final mtu = _device?.mtuNow ?? 247;
-      final chunkSize = (mtu - 3).clamp(20, maxChunk);
+      final chunkSize = tf811 ? 15 : (mtu - 3).clamp(20, maxChunk);
       final total = image.length;
       var off = 0;
       onUpload?.call(0);
@@ -638,7 +639,27 @@ class BleService {
           return (ok: false, errorKey: 'fw.ota.err.linklost');
         }
         final end = (off + chunkSize) < total ? off + chunkSize : total;
-        await _writeOtaData(data, Uint8List.sublistView(image, off, end));
+        if (tf811) {
+          // Single legacy ATT packet: opcode, absolute offset, 15 bytes.
+          final received = end == total
+              ? events.stream.firstWhere((e) =>
+                  e.status == BleOta.stError ||
+                  (e.status == BleOta.stProgress && e.detail == total))
+              : null;
+          final pkt = Uint8List(5 + end - off);
+          pkt[0] = 4;
+          ByteData.sublistView(pkt).setUint32(1, off, Endian.little);
+          pkt.setRange(5, pkt.length, image, off);
+          await ctrl.write(pkt, withoutResponse: false);
+          if (received != null) {
+            final ack = await received.timeout(const Duration(seconds: 25));
+            if (ack.status == BleOta.stError) {
+              return (ok: false, errorKey: BleOta.errKey(ack.detail));
+            }
+          }
+        } else {
+          await _writeOtaData(data, Uint8List.sublistView(image, off, end));
+        }
         off = end;
         onUpload?.call(off / total);
       }

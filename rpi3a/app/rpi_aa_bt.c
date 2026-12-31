@@ -1,11 +1,14 @@
 #define _DEFAULT_SOURCE
 #include "rpi_aa_bt.h"
+#include "rpi_aa_identity.h"
 #include "rpi_wifi_sta.h"
 #include "rpi_tick.h"
 #include "rpi_aa_server.h"
 #include <stdatomic.h>
 
 #include <errno.h>
+#include <ctype.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -54,7 +57,6 @@ struct rpi_sockaddr_rc {
 #define AA_BT_MSG_WIFI_STATUS    6
 #define AA_BT_MSG_WIFI_START_RSP 7
 
-#define AA_WIFI_CONF_PATH "/etc/vesc-display/aa-wifi.conf"
 
 static volatile bool s_running = false;
 static pthread_t     s_tid;
@@ -66,8 +68,36 @@ static char     s_psk[64]   = "12345678";
 static char     s_ip[32]    = "192.168.4.1";
 static uint16_t s_port      = 5288;
 static char     s_last_phone_path[128] = "";
+/* Keep a specific previously connected AA phone across reboot; never pick a
+ * random phone from multiple saved BLE/Classic bonds. */
+#define AA_LAST_PHONE_FILE "/vescfs/aa-last-phone.path"
+static bool aa_phone_path_valid(const char *p)
+{
+    const char prefix[]="/org/bluez/hci0/dev_";
+    if(!p||strncmp(p,prefix,sizeof(prefix)-1))return false;
+    p+=sizeof(prefix)-1;if(strlen(p)!=17)return false;
+    for(unsigned i=0;i<17;i++)if(i%3==2 ? p[i]!='_' : !isxdigit((unsigned char)p[i]))return false;
+    return true;
+}
+static void aa_phone_load(void)
+{
+    FILE *f=fopen(AA_LAST_PHONE_FILE,"r");char path[128]={0};
+    if(f){if(fgets(path,sizeof path,f)){path[strcspn(path,"\r\n")]=0;if(aa_phone_path_valid(path))snprintf(s_last_phone_path,sizeof s_last_phone_path,"%s",path);}fclose(f);}
+}
+static void aa_phone_save(const char *path)
+{
+    if(!aa_phone_path_valid(path))return;
+    snprintf(s_last_phone_path,sizeof s_last_phone_path,"%s",path);
+    FILE *f=fopen(AA_LAST_PHONE_FILE ".tmp","w");
+    if(f){bool ok=fprintf(f,"%s\n",path)>0; if(fclose(f)!=0)ok=false;if(ok)rename(AA_LAST_PHONE_FILE ".tmp",AA_LAST_PHONE_FILE);}
+}
 static volatile bool s_connecting = false;
+void aa_reconnect_manual(void);
 static _Atomic bool s_reconnect_req = false;
+static _Atomic bool s_forget_req = false;
+static _Atomic int s_saved_phone_state = -1;
+static _Atomic unsigned s_forget_result = 0;
+static _Atomic uint32_t s_forget_until_ms = 0;
 static _Atomic uint32_t s_pair_until_ms = 0;
 static _Atomic uint32_t s_manual_until_ms = 0;
 
@@ -79,7 +109,7 @@ void rpi_aa_manual_done(void)
 
 bool rpi_aa_manual_window(void)
 {
-    if (rpi_wifi_sta_is_enabled()) return false;
+    if (!rpi_wifi_sta_aa_ready()) return false;
     uint32_t until = s_manual_until_ms;
     return (until != 0 && (int32_t)(until - rpi_tick_ms()) > 0);
 }
@@ -102,19 +132,9 @@ static void read_wlan0_bssid(char *out, size_t sz)
     fclose(f);
 }
 
-static void compute_default_ssid_from_mac(void)
-{
-    char mac[32];
-    read_wlan0_bssid(mac, sizeof(mac));
-    unsigned int b[6] = {0};
-    if (sscanf(mac, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
-        snprintf(s_ssid, sizeof(s_ssid), "AAHU-%02X%02X", b[4] & 0xFF, b[5] & 0xFF);
-    }
-}
-
 static void load_wifi_conf(void)
 {
-    compute_default_ssid_from_mac();
+    rpi_aa_identity(s_ssid, sizeof s_ssid);
 
     FILE *f = fopen(AA_WIFI_CONF_PATH, "r");
     if (!f) return;
@@ -129,8 +149,7 @@ static void load_wifi_conf(void)
         *eq = '\0';
         const char *k = line;
         const char *v = eq + 1;
-        if (strcmp(k, "SSID") == 0 && *v)      snprintf(s_ssid, sizeof(s_ssid), "%s", v);
-        else if (strcmp(k, "PSK") == 0 && *v)  snprintf(s_psk, sizeof(s_psk), "%s", v);
+        if (strcmp(k, "PSK") == 0 && *v)  snprintf(s_psk, sizeof(s_psk), "%s", v);
         else if (strcmp(k, "IP") == 0 && *v)   snprintf(s_ip, sizeof(s_ip), "%s", v);
         else if (strcmp(k, "PORT") == 0 && *v) s_port = (uint16_t)atoi(v);
     }
@@ -369,25 +388,46 @@ static void append_opt_bool(DBusMessageIter *dict, const char *key, dbus_bool_t 
  *   0x00 = no scans (paired phone cannot see BT Classic AA in idle/debug)
  *   0x02 = Page Scan only (Connect button: paired phone can connect)
  *   0x03 = Inquiry + Page Scan (Pair button: visible for new pairing) */
-static void hci_set_bredr_scan(uint8_t scan_enable)
+static bool hci_set_bredr_scan(uint8_t wanted, bool changed)
 {
-    struct {
-        sa_family_t hci_family;
-        uint16_t    hci_dev;
-        uint16_t    hci_channel;
-    } addr;
-    int fd = socket(31 /* AF_BLUETOOTH */, SOCK_RAW | SOCK_CLOEXEC, 1 /* BTPROTO_HCI */);
-    if (fd < 0) return;
-    memset(&addr, 0, sizeof(addr));
-    addr.hci_family  = 31; /* AF_BLUETOOTH */
-    addr.hci_dev     = 0;  /* hci0 */
-    addr.hci_channel = 0;  /* HCI_CHANNEL_RAW */
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-        uint8_t cmd[5] = { 0x01, 0x1A, 0x0C, 0x01, scan_enable };
-        ssize_t wr = write(fd, cmd, sizeof(cmd));
-        (void)wr;
+    if (changed) {
+        /* Align kernel scan updates with the button state. Older kernels
+         * lack the parameter, so still verify the controller directly. */
+        FILE *f = fopen("/sys/module/bluetooth/parameters/display_scan", "w");
+        if (f) {
+            fprintf(f, "%u\n", wanted);
+            if (fclose(f)) return false;
+        }
     }
+    struct { sa_family_t family; uint16_t dev, channel; } addr = { AF_BLUETOOTH, 0, 0 };
+    int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, 1);
+    if (fd < 0) return false;
+    /* HCI_FILTER: event packets, Command Complete, Read Scan Enable. */
+    struct { uint32_t type, events[2]; uint16_t opcode; } filter =
+        { 1U << 4, { 1U << 14, 0 }, 0x0c19 };
+    bool ok = false;
+    if (setsockopt(fd, 0, 2, &filter, sizeof filter) ||
+        bind(fd, (struct sockaddr *)&addr, sizeof addr)) goto out;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        const uint8_t read_cmd[] = {1, 0x19, 0x0c, 0};
+        struct pollfd pollfd = { fd, POLLIN, 0 };
+        uint8_t reply[32];
+        if (write(fd, read_cmd, sizeof read_cmd) != sizeof read_cmd ||
+            poll(&pollfd, 1, 300) <= 0 ||
+            read(fd, reply, sizeof reply) < 8 || reply[1] != 0x0e ||
+            reply[4] != 0x19 || reply[5] != 0x0c || reply[6]) break;
+        if (reply[7] == wanted) {
+            ok = true;
+            break;
+        }
+        if (attempt) break;
+        fprintf(stderr, "rpi_aa_bt: Classic scan %02x -> %02x\n", reply[7], wanted);
+        const uint8_t cmd[] = {1, 0x1a, 0x0c, 1, wanted};
+        if (write(fd, cmd, sizeof cmd) != sizeof cmd) break;
+    }
+out:
     close(fd);
+    return ok;
 }
 
 static bool set_adapter_flag(DBusConnection *conn, const char *prop, dbus_bool_t value)
@@ -556,11 +596,12 @@ static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *m
     const char *path = dbus_message_get_path(msg);
     if (!path) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 
-    if (!rpi_aa_manual_window() &&
-        (dbus_message_is_method_call(msg, "org.bluez.Profile1", "NewConnection") ||
-         dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestConfirmation") ||
-         dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestAuthorization") ||
-         dbus_message_is_method_call(msg, "org.bluez.Agent1", "AuthorizeService"))) {
+    bool pairing = rpi_aa_bt_is_pairing();
+    bool manual = rpi_aa_manual_window();
+    if ((!manual && dbus_message_is_method_call(msg, "org.bluez.Profile1", "NewConnection")) ||
+        (!pairing && (dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestConfirmation") ||
+                      dbus_message_is_method_call(msg, "org.bluez.Agent1", "RequestAuthorization"))) ||
+        (!manual && !pairing && dbus_message_is_method_call(msg, "org.bluez.Agent1", "AuthorizeService"))) {
         DBusMessage *reply = dbus_message_new_error(msg, "org.bluez.Error.Rejected",
                                                     "Press Connect on the display first");
         if (reply) {
@@ -584,6 +625,7 @@ static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *m
             }
             fprintf(stderr, "rpi_aa_bt: Profile1.NewConnection dev=%s fd=%d\n", dev ? dev : "?", fd);
             if (fd >= 0) {
+                aa_phone_save(dev);
                 int dup_fd = dup(fd);
                 if (dup_fd >= 0) {
                     pthread_t ctid;
@@ -670,27 +712,28 @@ static DBusHandlerResult on_aa_dbus_message(DBusConnection *conn, DBusMessage *m
 
 /* Find a paired Android phone in BlueZ ObjectManager (skips BLE-only peripherals
  * like JK-BMS / VESC by requiring Paired=true and HFP-AG 0000111f or AA UUID). */
-static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_sz, bool *out_connected)
+static int find_phone(DBusConnection *conn, char *out, size_t out_sz, bool *out_connected, bool forget)
 {
     if (out_connected) *out_connected = false;
     DBusMessage *msg = dbus_message_new_method_call(
         "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
-    if (!msg) return false;
+    if (!msg) return -1;
     DBusError err;
     dbus_error_init(&err);
     DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, 2000, &err);
     dbus_message_unref(msg);
     if (!rep) {
         if (dbus_error_is_set(&err)) dbus_error_free(&err);
-        return false;
+        return -1;
     }
 
-    bool found = false;
+    int found = 0;
+    bool preferred = false;
     DBusMessageIter root, objs;
     if (dbus_message_iter_init(rep, &root) &&
         dbus_message_iter_get_arg_type(&root) == DBUS_TYPE_ARRAY) {
         dbus_message_iter_recurse(&root, &objs);
-        while (!found && dbus_message_iter_get_arg_type(&objs) == DBUS_TYPE_DICT_ENTRY) {
+        while (!preferred && (forget || !found) && dbus_message_iter_get_arg_type(&objs) == DBUS_TYPE_DICT_ENTRY) {
             DBusMessageIter oent, ifaces;
             const char *opath = NULL;
             dbus_message_iter_recurse(&objs, &oent);
@@ -698,7 +741,7 @@ static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_s
             dbus_message_iter_next(&oent);
             dbus_message_iter_recurse(&oent, &ifaces);
 
-            while (!found && dbus_message_iter_get_arg_type(&ifaces) == DBUS_TYPE_DICT_ENTRY) {
+            while (!preferred && (forget || !found) && dbus_message_iter_get_arg_type(&ifaces) == DBUS_TYPE_DICT_ENTRY) {
                 DBusMessageIter ient, props;
                 const char *iname = NULL;
                 dbus_message_iter_recurse(&ifaces, &ient);
@@ -707,7 +750,7 @@ static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_s
                 dbus_message_iter_recurse(&ient, &props);
 
                 if (strcmp(iname, "org.bluez.Device1") == 0 && opath) {
-                    bool paired = false, is_phone = false, is_conn = false;
+                    bool paired = false, is_phone = false, is_conn = false, phone_class = false;
                     while (dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY) {
                         DBusMessageIter pent, pval;
                         const char *pk = NULL;
@@ -724,6 +767,18 @@ static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_s
                             dbus_bool_t b = FALSE;
                             dbus_message_iter_get_basic(&pval, &b);
                             is_conn = (b != FALSE);
+                        } else if (forget && strcmp(pk, "Icon") == 0 && vt == DBUS_TYPE_STRING) {
+                            const char *icon = NULL;
+                            dbus_message_iter_get_basic(&pval, &icon);
+                            phone_class |= icon && strcmp(icon, "phone") == 0;
+                        } else if (forget && strcmp(pk, "Class") == 0 && vt == DBUS_TYPE_UINT32) {
+                            dbus_uint32_t cls = 0;
+                            dbus_message_iter_get_basic(&pval, &cls);
+                            phone_class |= (cls & 0x1f00u) == 0x0200u;
+                        } else if (forget && strcmp(pk, "Appearance") == 0 && vt == DBUS_TYPE_UINT16) {
+                            dbus_uint16_t appearance = 0;
+                            dbus_message_iter_get_basic(&pval, &appearance);
+                            phone_class |= (appearance & 0xffc0u) == 0x0040u;
                         } else if (strcmp(pk, "UUIDs") == 0 && vt == DBUS_TYPE_ARRAY) {
                             DBusMessageIter uit;
                             dbus_message_iter_recurse(&pval, &uit);
@@ -739,10 +794,16 @@ static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_s
                         }
                         dbus_message_iter_next(&props);
                     }
-                    if (paired && is_phone) {
-                        snprintf(out, out_sz, "%s", opath);
-                        if (out_connected) *out_connected = is_conn;
-                        found = true;
+                    bool last = forget && s_last_phone_path[0] &&
+                                strcmp(opath, s_last_phone_path) == 0;
+                    if (paired && (is_phone || phone_class || last) &&
+                        strncmp(opath, "/org/bluez/hci0/dev_", sizeof("/org/bluez/hci0/dev_")-1) == 0) {
+                        if (last || found == 0) {
+                            snprintf(out, out_sz, "%s", opath);
+                            if (out_connected) *out_connected = is_conn;
+                        }
+                        if (last) { preferred = true; found = 1; }
+                        else if (found < 2) found++;
                     }
                 }
                 dbus_message_iter_next(&ifaces);
@@ -752,6 +813,55 @@ static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_s
     }
     dbus_message_unref(rep);
     return found;
+}
+
+static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_sz, bool *out_connected)
+{
+    return find_phone(conn, out, out_sz, out_connected, false) == 1;
+}
+
+static bool remove_phone(DBusConnection *conn, const char *path)
+{
+    DBusMessage *msg = dbus_message_new_method_call("org.bluez", "/org/bluez/hci0",
+                                                   "org.bluez.Adapter1", "RemoveDevice");
+    if (!msg) return false;
+    DBusError err = DBUS_ERROR_INIT;
+    DBusMessage *reply = NULL;
+    if (dbus_message_append_args(msg, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID))
+        reply = dbus_connection_send_with_reply_and_block(conn, msg, 4000, &err);
+    dbus_message_unref(msg);
+    bool ok = reply != NULL;
+    if (reply) dbus_message_unref(reply);
+    if (!ok) fprintf(stderr, "rpi_aa_bt: Forget phone failed: %s\n", err.message ? err.message : "no reply");
+    dbus_error_free(&err);
+    return ok;
+}
+
+static void forget_phone_on_worker(DBusConnection *conn)
+{
+    if (rpi_aa_server_is_connected()) return;
+    rpi_aa_manual_done();
+    s_pair_until_ms = 0;
+    char path[128] = "";
+    int n = find_phone(conn, path, sizeof path, NULL, true);
+    unsigned result;
+    if (n < 0) result = 4;
+    else if (n == 0) result = 2;
+    else if (n > 1) result = 3;
+    else if (remove_phone(conn, path)) {
+        s_last_phone_path[0] = '\0';
+        unlink(AA_LAST_PHONE_FILE);
+        result = 1;
+    } else result = 4;
+    fprintf(stderr, "rpi_aa_bt: Forget phone result=%u\n", result);
+    s_forget_result = result;
+    s_forget_until_ms = rpi_tick_ms() + 15000U;
+    /* Forget and Pair are independent operations. */
+    if (result == 1 || result == 2) {
+        char remaining[128] = "";
+        int nleft = find_phone(conn, remaining, sizeof remaining, NULL, true);
+        if (nleft >= 0) atomic_store(&s_saved_phone_state, nleft);
+    }
 }
 
 static bool aa_dbus_call_device_profile(DBusConnection *conn, const char *path,
@@ -839,21 +949,32 @@ static void *bt_thread(void *arg)
     bool paused = false;
     int pairing = -1;
     int bredr_scan = -1;
+    uint32_t next_scan_check = 0;
+    uint32_t next_phone_check = 0;
     register_pairing_agent(conn);
     while (s_running) {
-        bool active = rpi_aa_server_is_connected();
+        /* Local root-owned requests exercise the exact same UI actions. */
+        if (unlink("/run/vesc-display-aa-pair.request") == 0 && !rpi_aa_bt_is_pairing()) aa_pair_toggle();
+        if (unlink("/run/vesc-display-aa-connect.request") == 0) aa_reconnect_manual();
+        if (unlink("/run/vesc-display-aa-forget.request") == 0) aa_forget_phone();
+        if (atomic_exchange(&s_forget_req, false)) forget_phone_on_worker(conn);
+        uint32_t now = rpi_tick_ms();
+        if ((int32_t)(now - next_phone_check) >= 0) {
+            char saved[128] = "";
+            int n = find_phone(conn, saved, sizeof saved, NULL, true);
+            if (n >= 0) atomic_store(&s_saved_phone_state, n);
+            next_phone_check = now + 1500U;
+        }
+        bool active = rpi_wifi_sta_aa_ready() && rpi_aa_server_is_connected();
         uint32_t pair_until = s_pair_until_ms;
-        bool want_pair = !active && !rpi_wifi_sta_is_enabled() &&
+        bool want_pair = !active &&
                          pair_until != 0 && ((int32_t)(pair_until - rpi_tick_ms()) > 0);
         if (!want_pair && pair_until != 0) s_pair_until_ms = 0;
-        bool manual = rpi_aa_manual_window() || want_pair;
+        bool manual = rpi_aa_manual_window();
+        if (s_reconnect_req && (int32_t)(s_manual_until_ms-rpi_tick_ms()) <= 0) s_reconnect_req = false;
         if (pairing != (int)want_pair) {
-            if (want_pair) {
-                load_wifi_conf();
-                set_adapter_alias(conn, s_ssid);
-            } else {
-                set_adapter_alias(conn, "SuperVESCDisplay");
-            }
+            if (want_pair) load_wifi_conf();
+            set_adapter_alias(conn, s_ssid);
             bool ok1 = set_adapter_flag(conn, "Pairable", want_pair ? TRUE : FALSE);
             bool ok2 = set_adapter_flag(conn, "Discoverable", want_pair ? TRUE : FALSE);
             if (ok1 && ok2) {
@@ -861,15 +982,17 @@ static void *bt_thread(void *arg)
                 bredr_scan = -1; /* re-apply HCI scan mask after BlueZ property change */
                 fprintf(stderr, "rpi_aa_bt: BT Classic advertising/pairing %s (alias=%s)\n",
                         want_pair ? "ON (60s)" : "OFF",
-                        want_pair ? s_ssid : "SuperVESCDisplay");
+                        s_ssid);
             } else {
                 usleep(200000);
             }
         }
-        int want_scan = want_pair ? 0x03 : ((manual || active) ? 0x02 : 0x00);
-        if (bredr_scan != want_scan) {
-            hci_set_bredr_scan((uint8_t)want_scan);
-            bredr_scan = want_scan;
+        /* Accept pages from known phones even when projection is idle. */
+        int want_scan = want_pair ? 0x03 : 0x02;
+        if (bredr_scan != want_scan || (int32_t)(rpi_tick_ms() - next_scan_check) >= 0) {
+            bool ok = hci_set_bredr_scan((uint8_t)want_scan, bredr_scan != want_scan);
+            bredr_scan = ok ? want_scan : -1;
+            next_scan_check = rpi_tick_ms() + 2000U;
         }
         if (!manual && !active) {
             if (prof_ok && unregister_profile(conn, AA_BT_PROFILE_PATH)) prof_ok = false;
@@ -906,17 +1029,9 @@ static void *bt_thread(void *arg)
             s_reconnect_req = false;
             bool was_conn = false;
             char phone_path[128] = "";
-            if (s_last_phone_path[0]) {
-                snprintf(phone_path, sizeof phone_path, "%s", s_last_phone_path);
-                /* Check if BlueZ already has this phone connected */
-                char tmp[128] = "";
-                if (find_paired_phone_path(conn, tmp, sizeof tmp, &was_conn) &&
-                    strcmp(tmp, phone_path) != 0) {
-                    was_conn = false;
-                }
-            } else if (find_paired_phone_path(conn, phone_path, sizeof phone_path, &was_conn)) {
-                snprintf(s_last_phone_path, sizeof s_last_phone_path, "%s", phone_path);
-            }
+            int saved_count = find_phone(conn, phone_path, sizeof phone_path, &was_conn, true);
+            if (saved_count != 1) phone_path[0] = 0;
+            else snprintf(s_last_phone_path, sizeof s_last_phone_path, "%s", phone_path);
 
             if (phone_path[0]) {
                 s_connecting = true;
@@ -929,11 +1044,12 @@ static void *bt_thread(void *arg)
                     set_status("Waiting for phone to connect");
             } else {
                 s_connecting = false;
-                set_status("No paired phone — pair AAHU in Bluetooth");
+                set_status("No paired phone — pair the AAHU device in Bluetooth");
             }
         }
     }
 
+    hci_set_bredr_scan(0x02, true);
     dbus_connection_close(conn);
     dbus_connection_unref(conn);
     return NULL;
@@ -1117,6 +1233,7 @@ static void *bt_thread(void *arg)
 
 void rpi_aa_bt_start(void)
 {
+    aa_phone_load();
     if (s_running) return;
     s_running = true;
     if (pthread_create(&s_tid, NULL, bt_thread, NULL) == 0) {
@@ -1146,7 +1263,12 @@ const char *rpi_aa_bt_ssid(void)
 
 bool rpi_aa_bt_is_connecting(void)
 {
-    return s_connecting;
+    return s_connecting || s_reconnect_req;
+}
+
+int rpi_aa_bt_saved_phone_state(void)
+{
+    return atomic_load(&s_saved_phone_state);
 }
 
 bool rpi_aa_bt_is_pairing(void)
@@ -1158,19 +1280,51 @@ bool rpi_aa_bt_is_pairing(void)
 /* Wired to main/idle_screen.c "Pair" button — toggles AA BT Classic discoverable/pairable for 60s */
 void aa_pair_toggle(void)
 {
-    if (rpi_wifi_sta_is_enabled()) return;
     if (rpi_aa_bt_is_pairing()) {
         s_pair_until_ms = 0;
+        rpi_aa_manual_done();
     } else {
         s_pair_until_ms = rpi_tick_ms() + 60000U;
-        s_manual_until_ms = rpi_tick_ms() + 60000U;
+        s_manual_until_ms = s_pair_until_ms;
+        s_reconnect_req = false;
+        rpi_wifi_sta_request_aa();
     }
 }
 
 /* Wired to main/idle_screen.c "Connect" button */
 void aa_reconnect_manual(void)
 {
-    if (rpi_wifi_sta_is_enabled()) return;
+    if (rpi_aa_server_is_connected()) return;
+    s_pair_until_ms = 0;
     s_manual_until_ms = rpi_tick_ms() + 60000U;
     s_reconnect_req = true;
+    rpi_wifi_sta_request_aa();
+}
+
+/* UI request is asynchronous. Never remove bonds during live projection. */
+bool aa_forget_phone_supported(void)
+{
+#ifdef RPI_HAVE_DBUS
+    return true;
+#else
+    return false;
+#endif
+}
+void aa_forget_phone(void)
+{
+#ifdef RPI_HAVE_DBUS
+    if (!rpi_aa_server_is_connected()) atomic_store(&s_forget_req, true);
+#endif
+}
+const char *rpi_aa_forget_feedback(void)
+{
+    uint32_t until = s_forget_until_ms;
+    if (!until || (int32_t)(until - rpi_tick_ms()) <= 0) return NULL;
+    switch (s_forget_result) {
+    case 1: return "Phone forgotten - forget AAHU on phone too";
+    case 2: return "No saved phone found - pair again";
+    case 3: return "Multiple phones saved - connect desired phone first";
+    case 4: return "Could not forget phone - try again";
+    default: return NULL;
+    }
 }

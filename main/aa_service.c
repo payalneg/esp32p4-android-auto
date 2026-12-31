@@ -870,6 +870,33 @@ bool aa_service_peer_requested_shutdown(void)
     return s_peer_shutdown_reason >= 0;
 }
 
+static volatile int s_active_sock = -1;
+static aa_tls_t    *s_active_tls  = NULL;
+
+void aa_service_request_disconnect(void)
+{
+    ensure_ssl_mutex();
+    int sock = -1;
+    aa_tls_t *tls = NULL;
+    if (pal_mutex_lock(s_ssl_mutex)) {
+        sock = s_active_sock;
+        tls  = s_active_tls;
+        if (sock >= 0) {
+            s_peer_shutdown_reason = 1; /* user-initiated exit */
+        }
+        pal_mutex_unlock(s_ssl_mutex);
+    }
+    if (sock < 0 || !tls) return;
+
+    /* ShutdownRequest { reason = 1 (QUIT) } -> protobuf field 1 varint 1 */
+    uint8_t body[2] = { 0x08, 0x01 };
+    uint8_t cbuf[128];
+    PAL_LOGI(TAG, "local disconnect requested — sending ShutdownRequest (QUIT)");
+    (void)send_encrypted(sock, tls, AA_CHANNEL_CONTROL, AA_MSG_SHUTDOWN_REQ,
+                         body, sizeof(body), cbuf, sizeof(cbuf));
+    shutdown(sock, SHUT_RDWR);
+}
+
 static esp_err_t handle_shutdown_request(int sock, aa_tls_t *tls,
                                          const uint8_t *body, size_t body_len,
                                          uint8_t *cipher_buf, size_t cipher_cap)
@@ -1345,6 +1372,56 @@ static esp_err_t touch_send_event(uint64_t timestamp_us,
                           body, bp, ctx->cipher, TOUCH_CIPHER_SIZE);
 }
 
+esp_err_t aa_service_send_multitouch(uint64_t timestamp_us,
+                                     uint32_t action,
+                                     uint32_t action_index,
+                                     const aa_touch_pt_t *pts,
+                                     size_t count)
+{
+    if (!pts || count == 0) return ESP_ERR_INVALID_ARG;
+    if (count > 4) count = 4;
+
+    ensure_ssl_mutex();
+    int sock = -1;
+    aa_tls_t *tls = NULL;
+    if (pal_mutex_lock(s_ssl_mutex)) {
+        sock = s_active_sock;
+        tls  = s_active_tls;
+        pal_mutex_unlock(s_ssl_mutex);
+    }
+    if (sock < 0 || !tls) return ESP_ERR_INVALID_STATE;
+
+    uint8_t te[96];
+    size_t  tp = 0;
+    for (size_t i = 0; i < count; i++) {
+        int cx = (int)pts[i].x - AA_VIDEO_CONTENT_X;
+        int cy = (int)pts[i].y - AA_VIDEO_CONTENT_Y;
+        if (cx < 0) cx = 0; else if (cx >= AA_VIDEO_CONTENT_W) cx = AA_VIDEO_CONTENT_W - 1;
+        if (cy < 0) cy = 0; else if (cy >= AA_VIDEO_CONTENT_H) cy = AA_VIDEO_CONTENT_H - 1;
+
+        uint8_t loc[16];
+        size_t  lp = 0;
+        pb_w_uint32(loc, sizeof(loc), &lp, 1, (uint32_t)cx);
+        pb_w_uint32(loc, sizeof(loc), &lp, 2, (uint32_t)cy);
+        pb_w_uint32(loc, sizeof(loc), &lp, 3, (uint32_t)pts[i].id);
+        pb_w_submsg(te, sizeof(te), &tp, 1, loc, lp);
+    }
+    if (action_index >= count) action_index = 0;
+    pb_w_uint32(te, sizeof(te), &tp, 2, action_index);
+    pb_w_uint32(te, sizeof(te), &tp, 3, action);
+
+    uint8_t body[128];
+    size_t  bp = 0;
+    pb_w_uint64(body, sizeof(body), &bp, 1, timestamp_us);
+    pb_w_uint32(body, sizeof(body), &bp, 2, 0 /* disp_channel */);
+    pb_w_submsg(body, sizeof(body), &bp, 3, te, tp);
+
+    uint8_t cbuf[TOUCH_CIPHER_SIZE];
+    return send_encrypted(sock, tls, (aa_channel_id_t)1,
+                          AA_MSG_INPUT_EVENT_IND,
+                          body, bp, cbuf, sizeof(cbuf));
+}
+
 /* ---------- Microphone bridge (AV input channel 7) ---------- */
 
 /* gearhead opens the mic with AVInputOpenRequest{open=true} when a voice
@@ -1579,6 +1656,12 @@ esp_err_t aa_service_run(int sock, aa_tls_t *tls)
      * shouldn't carry over half-finished video fragments. */
     recv_partial_reset();
     s_peer_shutdown_reason = -1;
+    ensure_ssl_mutex();
+    if (pal_mutex_lock(s_ssl_mutex)) {
+        s_active_sock = sock;
+        s_active_tls  = tls;
+        pal_mutex_unlock(s_ssl_mutex);
+    }
 
     touch_send_ctx_t touch_ctx = { .sock = sock, .tls = tls, .cipher = tx_cipher };
     if (touch_input_start(touch_send_event, &touch_ctx) != ESP_OK) {
@@ -1748,6 +1831,8 @@ done:
      * caller frees it — see av_ack_callback. */
     ensure_ssl_mutex();
     if (pal_mutex_lock(s_ssl_mutex)) {
+        s_active_sock     = -1;
+        s_active_tls      = NULL;
         s_av_ack_ctx.tls  = NULL;
         s_av_ack_ctx.sock = -1;
         s_mic_ctx.open    = false;

@@ -1,6 +1,7 @@
 #include "dev_settings.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
@@ -29,7 +30,7 @@ static struct {
     uint8_t              controller_id;
     float                battery_capacity;
     battery_calc_mode_t  battery_calc_mode;
-    bool                 show_fps;
+    _Atomic bool         show_fps;
     uint16_t             wheel_diameter_mm;
     uint8_t              motor_poles;
     float                power_max_kw;
@@ -258,7 +259,7 @@ void settings_init(void) {
     s_cache.controller_id     = CONFIG_VESC_CAN_CONTROLLER_ID;
     s_cache.battery_capacity  = 15.0f;
     s_cache.battery_calc_mode = BATTERY_CALC_MODE_DIRECT;
-    s_cache.show_fps          = true;
+    s_cache.show_fps          = false;
     s_cache.wheel_diameter_mm = 200;
     s_cache.motor_poles       = 7;
     s_cache.power_max_kw      = 4.5f;

@@ -1,0 +1,159 @@
+#!/bin/sh
+set -eu
+umask 077
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+sd=/dev/mmcblk0
+boot=/dev/mmcblk0p1
+card=/sys/class/block/mmcblk0
+safe=019efec16dd2fc60b9476ec5ad991edcb5b31f2b34c31ea68a396ad014508f54
+install=b4b82d88fca79f728b1702234661d7b540d2d16350beed3d1ca6d6d1e68152b5
+digest(){ sha256sum | cut -d' ' -f1; }
+status(){ echo "$1" >/run/tf811-status.tmp && mv /run/tf811-status.tmp /run/tf811-status; }
+fail(){ status "$1"; exit 1; }
+check(){ [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ]; }
+grep -q ' 179:2 / / rw.* - ext4 ' /proc/self/mountinfo || fail 'Not booted from SD.'
+grep -q 'root=/dev/mmcblk0p2 ' /proc/cmdline || fail 'Unexpected root.'
+grep -q 'Podofo TF811-MAIN-V1.0 (V837S)' /proc/device-tree/model || fail 'Wrong board.'
+[ "$(cat "$card/size")" = 15218688 ] || fail 'Unexpected card.'
+[ "$(cat "$card"/mmcblk0p*/start | xargs)" = '2048 40960 131072 147456' ] || fail 'SD layout changed.'
+[ "$(cat "$card"/mmcblk0p*/size | xargs)" = '38912 65536 16384 32768' ] || fail 'SD layout changed.'
+if grep -qE 'mtd|mmcblk0p1 ' /proc/mounts; then fail 'Device busy.'; fi
+dt(){ head -c 65536 "$boot" | digest; }
+setdt(){
+ check "$1" "$2" || fail 'Bad device tree.'
+ dd if="$1" of="$boot" bs=65536 count=1 conv=notrunc || fail 'SD write error.'
+ sync
+ [ "$(dt)" = "$2" ] || fail 'SD verify error.'
+}
+if [ "${1:-}" = --protect ]; then
+ if grep -q tf811-env /proc/mtd && [ "$(dt)" = "$install" ]; then
+  setdt /etc/tf811-safe.dt "$safe"
+ fi
+ exit 0
+fi
+cd /run/aa-sd/nor || fail 'Installer missing.'
+mkdir /run/nor-busy || fail 'Busy.'
+trap 'rmdir /run/nor-busy' EXIT
+status 'Checking firmware...'
+[ "$(dd if=$sd bs=65536 skip=2048 count=245 2>/dev/null | digest)" = 462f1aa795e2bbc74665607247fc069444336fb3a9b7fef63c5a6a04a805723f ] || fail 'SD firmware checksum failed.'
+[ "$(cat /dev/mtd0 /dev/mtd1 |digest)" = eeef76d5e7b2b4559ba1b537c0bd41869ba1d9b3e91f9e0557cade62b9362a45 ] || fail 'Bootloader or DTB mismatch.'
+[ "$(dt)" = "$safe" ] || fail 'Check SD boot protection.'
+if grep -q tf811-env /proc/mtd; then
+ check /dev/mtd6 a58fa2148244ec9340c4efcb99ed6198adeca31a0e1deb808e5ef85498402f28 || fail 'Factory data mismatch.'
+ ./writer --check || fail 'Preflight failed.'
+ writable=1
+else
+ [ "$(dd if=/dev/mtd5 bs=65536 skip=2 count=5 2>/dev/null|digest)" = a58fa2148244ec9340c4efcb99ed6198adeca31a0e1deb808e5ef85498402f28 ] || fail 'Factory data mismatch.'
+ writable=0
+fi
+base_hash=50112be849bdb13256f7abf6f424ccef32b66163bf4fbed765b428ac179507dd
+overlay=/vescfs/.tf811/active
+running(){
+ pid=$(pidof vesc-display)
+ case "$pid" in ''|*[!0-9]*) return 1;; esac
+ sha256sum "/proc/$pid/exe" | cut -d' ' -f1
+}
+sd_active(){
+ check /run/aa-sd/vesc-display "$base_hash" || fail 'Wrong SD application base.'
+ [ ! -e /vescfs/.tf811/next ] && [ ! -e /vescfs/.tf811/trial ] || fail 'OTA pending. Wait for startup.'
+ target=$(running) || fail 'No stable dashboard process.'
+ if [ -f "$overlay" ]; then
+   [ "$(head -c 8 "$overlay")" = TF811UP1 ] || fail 'Bad active update.'
+   [ "$(hexdump -v -s 20 -n 32 -e '1/1 "%02x"' "$overlay")" = "$base_hash" ] || fail 'Wrong OTA base.'
+   [ "$(hexdump -v -s 52 -n 32 -e '1/1 "%02x"' "$overlay")" = "$target" ] || fail 'Running build differs from active OTA.'
+   overlay_hash=$(digest <"$overlay")
+ else
+   [ "$target" = "$base_hash" ] || fail 'Unknown running build.'
+   overlay_hash=none
+ fi
+ echo "Current application $target"
+}
+sd_active
+mountpoint=/run/tf811-transfer
+mkdir -p "$mountpoint"
+cleanup(){
+ if grep -q " $mountpoint " /proc/mounts; then umount "$mountpoint"; fi
+ rmdir /run/nor-busy
+}
+trap cleanup EXIT
+check_base(){
+ mount -t squashfs -o ro /dev/mtdblock3 "$mountpoint" || return 1
+ check "$mountpoint/usr/bin/vesc-display" "$base_hash" || { umount "$mountpoint"; return 1; }
+ umount "$mountpoint"
+}
+same_app(){
+ mount -t jffs2 -o ro /dev/mtdblock4 "$mountpoint" || return 1
+ dir="$mountpoint/vescfs/.tf811"
+ ok=1
+ if [ -e "$dir/next" ] || [ -e "$dir/trial" ]; then ok=0; fi
+ if [ "$overlay_hash" = none ]; then
+   [ ! -e "$dir/active" ] || ok=0
+ else
+   check "$dir/active" "$overlay_hash" || ok=0
+ fi
+ umount "$mountpoint" || fail 'Cannot unmount settings.'
+ [ "$ok" = 1 ]
+}
+copy_app(){
+ check_base || fail 'Installed base mismatch. Keep SD inserted.'
+ [ "$target" = "$(running)" ] || fail 'Dashboard changed during transfer.'
+ mount -t jffs2 /dev/mtdblock4 "$mountpoint" || fail 'Cannot mount NOR settings.'
+ dir="$mountpoint/vescfs/.tf811"
+ [ -f "$mountpoint/.initialized" ] && [ -d "$mountpoint/vescfs" ] && [ ! -L "$mountpoint/vescfs" ] && [ ! -L "$dir" ] || fail 'Settings not initialized.'
+ mkdir -p "$dir"
+ if [ "$overlay_hash" != none ]; then
+    check "$overlay" "$overlay_hash" || fail 'Update changed during transfer.'
+    if ! check "$dir/active" "$overlay_hash" 2>/dev/null; then
+      tmp=$(mktemp "$dir/install-XXXXXX") || fail 'Cannot stage update.'
+      cp "$overlay" "$tmp" && check "$tmp" "$overlay_hash" || { rm -f "$tmp"; fail 'Not enough NOR space.'; }
+      sync
+      mv "$tmp" "$dir/active" || fail 'Cannot commit update.'
+    fi
+ else
+    rm -f "$dir/active"
+ fi
+ rm -f "$dir/next" "$dir/trial"
+ sync
+ umount "$mountpoint" || fail 'Settings flush error.'
+ same_app || fail 'Application mismatch after transfer.'
+ echo "Verified SD to NOR $target"
+}
+verify(){
+ [ "$(cat /dev/mtd2 /dev/mtd3|digest)" = 554bb182d4a2fa5cdb94c057cac09c571ce72137e85da893e5f8547f07c269fa ] &&
+ [ "$(head -c 131072 /dev/mtd5|digest)" = 06667e28117215f1848b29d993b0732a316859410aa886655ab53090e9b51caa ]
+}
+status 'Comparing NOR with SD...'
+if verify && check_base && same_app; then status 'Already installed. Verified, no writes.'; exit 0; fi
+[ "${1:-}" != --check ] || { status "Update available. Confirmation required."; exit 0; }
+[ "${1:-}" = --confirmed ] || fail 'Update available. Confirmation required.'
+if [ "$writable" = 0 ]; then
+ check "$boot" db82d84b027b9925792ce52c31b2c47c6ba45b71efd922455525cb36544005db || fail 'Unexpected SD boot partition.'
+ setdt ./installer.dt "$install"
+ status 'Power cycle with SD inserted. Select Install to NOR again to confirm.'
+ exit 3
+fi
+status 'Backing up NOR...'
+dump(){ cat /dev/mtd0 /dev/mtd1 /dev/mtd2 /dev/mtd3 /dev/mtd4 /dev/mtd5 /dev/mtd6; }
+before=$(dump|digest)
+persist=$(cat /dev/mtd4|digest)
+slot=''
+for n in 2304 2560 2816; do
+ h=$(dd if=$sd bs=65536 skip=$n count=256 2>/dev/null|digest)
+ if [ "$h" = "$before" ]; then slot=$n; break; fi
+ if [ "$h" = "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e" ]; then
+  slot=$n
+  dump |dd of=$sd bs=65536 seek=$n conv=notrunc || fail 'Backup write failed.'
+  sync
+  break
+ fi
+done
+[ -n "$slot" ] || fail 'No free SD backup slot.'
+[ "$(dd if=$sd bs=65536 skip=$slot count=256 2>/dev/null|digest)" = "$before" ] || fail 'Backup mismatch.'
+echo "Backup $slot $before"
+./writer --install || fail 'Flash error. Keep SD inserted.'
+sync
+status 'Verifying NOR...'
+verify && check /dev/mtd4 "$persist" || fail 'Verification failed. Keep SD inserted.'
+status 'Copying current app...'
+copy_app
+status 'Verified. Power off and remove SD.'

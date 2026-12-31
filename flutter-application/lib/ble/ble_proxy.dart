@@ -397,7 +397,7 @@ class BleProxy {
     if (onUpload != null) _onOtaUpload[id] = onUpload;
     if (onVerify != null) _onOtaVerify[id] = onVerify;
     try {
-      final r = await _request(IpcCmd.bleOta, {'model': model});
+      final r = await _request(IpcCmd.bleOta, {'model': model}, model=='tf811' ? const Duration(minutes:60) : _kRequestTimeout);
       return (ok: r['ok'] as bool? ?? false, errorKey: r['errorKey'] as String?);
     } catch (_) {
       return (ok: false, errorKey: 'fw.ota.blefail');

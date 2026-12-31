@@ -10,6 +10,7 @@ BR2_ROOTFS_OVERLAY="board/raspberrypi3a-plus/rootfs-overlay"
 BR2_ROOTFS_POST_BUILD_SCRIPT="board/raspberrypi3a-plus/post-build.sh"
 BR2_ROOTFS_POST_IMAGE_SCRIPT="board/raspberrypi3a-plus/post-image.sh"
 BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_PATCH="board/raspberrypi3a-plus/patches/linux"
 BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
 BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,raspberrypi,linux,981620d53e4870a68c1ed61a5fbde4ac2eb3e461)/linux-981620d53e4870a68c1ed61a5fbde4ac2eb3e461.tar.gz"
 BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y

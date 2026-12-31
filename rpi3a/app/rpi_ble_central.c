@@ -12,9 +12,12 @@
  */
 #define _DEFAULT_SOURCE
 #include "rpi_ble_central.h"
+#include "rpi_ble_poll.h"
 #include "rpi_tick.h"
 #include "rpi_vesc.h"
 #include "settings_wrapper.h"
+#include "pal_capabilities.h"
+#include "vesc_can/vesc_lisp_panel.h"
 #include "vesc_can/crc.h"
 
 #include "ble_cadence_client.h"
@@ -27,6 +30,12 @@
 #ifndef RPI_UNIT_TEST
 #include <dbus/dbus.h>
 #include "rpi_ble_ready.h"
+#ifdef TF811_PORT
+#include <bluetooth/bluetooth.h>
+#include <bluetooth/hci.h>
+#include <sys/socket.h>
+#include <sys/ioctl.h>
+#endif
 #endif
 #include <math.h>
 #include <pthread.h>
@@ -112,6 +121,7 @@ typedef struct {
     uint32_t requests;
     uint32_t replies;
     bool     devinfo_sent;
+    vesc_poll_t poll;            /* used only for the VESC peer */
 } ble_peer_t;
 
 static ble_peer_t s_bms;
@@ -532,6 +542,7 @@ static void vesc_ble_feed_bytes(const uint8_t *data, size_t len)
                 pthread_mutex_lock(&s_lock);
                 s_vesc.last_rx_ms = rpi_tick_ms();
                 s_vesc.replies++;
+                vesc_poll_reply(&s_vesc.poll, s_vesc_rx + hdr, plen, s_vesc.last_rx_ms);
                 pthread_mutex_unlock(&s_lock);
                 rpi_vesc_feed_packet(s_vesc_rx + hdr, (int)plen);
             }
@@ -1061,7 +1072,7 @@ static void vesc_ble_poll_values(DBusConnection *conn, const char *chr_path)
         payload[plen++] = settings_wrapper_get_target_vesc_id();
     }
     payload[plen++] = COMM_GET_VALUES_SETUP_SELECTIVE;
-    uint32_t mask = 0x001D7FFFu; /* temp/curr/duty/rpm/speed/vin/batt/ah/wh/tach_abs/fault/batt_wh/odo/uptime */
+    uint32_t mask = VESC_POLL_MASK; /* unchanged telemetry fields; isolate scheduling gain */
     payload[plen++] = (uint8_t)(mask >> 24);
     payload[plen++] = (uint8_t)(mask >> 16);
     payload[plen++] = (uint8_t)(mask >> 8);
@@ -1078,11 +1089,14 @@ static void vesc_ble_poll_values(DBusConnection *conn, const char *chr_path)
     frame[pos++] = (uint8_t)(c & 0xFF);
     frame[pos++] = 3;
 
-    if (dbus_write_chr(conn, chr_path, frame, pos, false)) {
-        pthread_mutex_lock(&s_lock);
-        s_vesc.requests++;
-        pthread_mutex_unlock(&s_lock);
-    }
+    pthread_mutex_lock(&s_lock);
+    vesc_poll_start(&s_vesc.poll, rpi_tick_ms(), mask);
+    pthread_mutex_unlock(&s_lock);
+    bool sent = dbus_write_chr(conn, chr_path, frame, pos, false);
+    pthread_mutex_lock(&s_lock);
+    if (sent) s_vesc.requests++;
+    else vesc_poll_send_failed(&s_vesc.poll, rpi_tick_ms());
+    pthread_mutex_unlock(&s_lock);
 }
 
 /* Only the central worker owns this slot. Dispatch signals through a filter
@@ -1157,6 +1171,90 @@ static void finish_connect(DBusConnection *conn, bool connected)
     }
 }
 
+/* TF811: tune only the outgoing VESC link, never other BLE sensors or
+ * the phone GATT connection. Confirm the actual interval before increasing
+ * read traffic. The monitor socket is temporary and nonblocking. */
+#ifdef TF811_PORT
+static int s_vesc_interval_mon = -1;
+static int s_vesc_interval_handle = -1;
+static uint32_t s_vesc_interval_started;
+static bool s_vesc_interval_fast;
+static unsigned le16u(const uint8_t *p) { return p[0] | ((unsigned)p[1] << 8); }
+static void vesc_interval_reset(void)
+{
+    if (s_vesc_interval_mon >= 0) close(s_vesc_interval_mon);
+    s_vesc_interval_mon = -1;
+    s_vesc_interval_handle = -1;
+    s_vesc_interval_fast = false;
+}
+static void vesc_interval_request(const uint8_t addr[6])
+{
+    vesc_interval_reset();
+    int fd = socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI);
+    if (fd < 0) return;
+    struct hci_conn_list_req *req = calloc(1, sizeof(*req) + 32 * sizeof(struct hci_conn_info));
+    if (!req) { close(fd); return; }
+    req->dev_id = 0;
+    req->conn_num = 32;
+    int handle = -1;
+    if (ioctl(fd, HCIGETCONNLIST, req) == 0) {
+        for (unsigned i = 0; i < req->conn_num; i++)
+            if (req->conn_info[i].out && req->conn_info[i].type == 0x80 &&
+                !memcmp(req->conn_info[i].bdaddr.b, addr, 6)) {
+                handle = req->conn_info[i].handle;
+                break;
+            }
+    }
+    free(req);
+    if (handle < 0) { close(fd); return; }
+    int mon = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_NONBLOCK, BTPROTO_HCI);
+    struct sockaddr_hci ma = {.hci_family=AF_BLUETOOTH, .hci_dev=HCI_DEV_NONE, .hci_channel=HCI_CHANNEL_MONITOR};
+    struct sockaddr_hci ra = {.hci_family=AF_BLUETOOTH, .hci_dev=0, .hci_channel=HCI_CHANNEL_RAW};
+    if (mon < 0 || bind(mon,(void*)&ma,sizeof(ma)) < 0 || bind(fd,(void*)&ra,sizeof(ra)) < 0) {
+        if (mon >= 0) close(mon);
+        close(fd);
+        return;
+    }
+    /* LE Connection Update: 15..20 ms, latency=0, supervision=4000ms.
+     * Command targets the verified active VESC connection handle. */
+    uint8_t cmd[] = {1,0x13,0x20,14, handle&255,handle>>8,12,0,16,0,0,0,0x90,1,0,0,0,0};
+    ssize_t sent = send(fd,cmd,sizeof(cmd),0);
+    close(fd);
+    if (sent != (ssize_t)sizeof(cmd)) { close(mon); return; }
+    s_vesc_interval_mon = mon;
+    s_vesc_interval_handle = handle;
+    s_vesc_interval_started = rpi_tick_ms();
+    fprintf(stderr,"rpi_ble_central: VESC interval request 15-20ms (handle=%d)\n",handle);
+}
+static void vesc_interval_check(uint32_t now)
+{
+    if (s_vesc_interval_mon < 0) return;
+    uint8_t b[2048];
+    for (int i=0;i<64;i++) {
+        ssize_t n=recv(s_vesc_interval_mon,b,sizeof(b),MSG_DONTWAIT);
+        if(n<0)break;
+        if(n<18 || le16u(b)!=3 || le16u(b+2)!=0)continue;
+        uint8_t *e=b+6;
+        if(e[0]==0x3e && e[2]==3 && le16u(e+4)==(unsigned)s_vesc_interval_handle) {
+            unsigned units=le16u(e+6);
+            bool ok=e[3]==0 && units>=6 && units<=16 && le16u(e+8)==0;
+            fprintf(stderr,"rpi_ble_central: VESC interval event status=%u interval=%u.%02u ms latency=%u\n",
+                    e[3], units*5/4, (units*25)%100, le16u(e+8));
+            close(s_vesc_interval_mon); s_vesc_interval_mon=-1;
+            s_vesc_interval_fast=ok;
+            return;
+        }
+    }
+    if(now - s_vesc_interval_started >= 2000U) {
+        fprintf(stderr,"rpi_ble_central: VESC interval not confirmed; keeping normal read rate\n");
+        vesc_interval_reset();
+    }
+}
+#else
+#define vesc_interval_reset() ((void)0)
+#define vesc_interval_check(now) ((void)(now))
+#endif
+
 static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
                          bool is_seen, bool is_connected, bool is_resolved, uint32_t now,
                          bool is_bms, bool allow_connect)
@@ -1184,6 +1282,7 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
         p->last_try_ms = 0; /* retry promptly after an unexpected drop */
         p->fail_streak = 0;
         p->reconnects++;
+        if (p == &s_vesc) { vesc_interval_reset(); memset(&p->poll, 0, sizeof p->poll); }
     } else {
         p->connected = is_connected;
     }
@@ -1235,8 +1334,18 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
             pthread_mutex_lock(&s_lock);
             p->subscribed = true;
             p->devinfo_sent = false;
+            if (p == &s_vesc) memset(&p->poll, 0, sizeof p->poll);
             pthread_mutex_unlock(&s_lock);
             sub = true;
+#ifdef TF811_PORT
+            if (p == &s_vesc && settings_wrapper_get_vesc_link_ble()) {
+                uint8_t addr[6];
+                pthread_mutex_lock(&s_lock);
+                memcpy(addr, p->addr, sizeof(addr));
+                pthread_mutex_unlock(&s_lock);
+                vesc_interval_request(addr);
+            }
+#endif
         } else if (serr[0]) {
             fprintf(stderr, "rpi_ble_central: %s StartNotify failed: %s\n", tag, serr);
         }
@@ -1259,23 +1368,22 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
                 vesc_ble_write_framed(conn, rx, item.data, item.len);
             }
         }
-        uint32_t period = is_bms ? 1000U : 150U;
-        if (now - last_poll >= period) {
+        if (is_bms && now - last_poll >= 1000U) {
             pthread_mutex_lock(&s_lock);
             p->last_poll_ms = now;
-            bool need_info = is_bms && !p->devinfo_sent;
+            bool need_info = !p->devinfo_sent;
             if (need_info) p->devinfo_sent = true;
             pthread_mutex_unlock(&s_lock);
-
-            if (is_bms) {
-                if (need_info) jk_send_cmd(conn, rx, 0x97);
-                jk_send_cmd(conn, rx, 0x96);
-            } else {
-                extern bool vct_busy(void);
-                extern bool vesc_lisp_code_busy(void);
-                if (!vct_busy() && !vesc_lisp_code_busy()) {
-                    vesc_ble_poll_values(conn, rx);
-                }
+            if (need_info) jk_send_cmd(conn, rx, 0x97);
+            jk_send_cmd(conn, rx, 0x96);
+        } else if (p == &s_vesc) {
+            extern bool vct_busy(void);
+            extern bool vesc_lisp_code_busy(void);
+            if (!vct_busy() && !vesc_lisp_code_busy()) {
+                pthread_mutex_lock(&s_lock);
+                bool ready = vesc_poll_ready(&p->poll, rpi_tick_ms());
+                pthread_mutex_unlock(&s_lock);
+                if (ready) vesc_ble_poll_values(conn, rx);
             }
         }
     }
@@ -1309,6 +1417,8 @@ static void *central_thread(void *arg)
     fprintf(stderr, "rpi_ble_central: BlueZ BLE Central worker started\n");
 
     uint32_t last_obj_poll_ms = 0;
+    uint32_t last_vlp_poll_ms = 0;
+    uint32_t last_poll_report_ms = 0, last_poll_completed = 0;
     uint32_t auto_scan_until_ms = 0;
     uint32_t last_auto_scan_ms = 0;
     uint32_t scan_frames = 0;
@@ -1322,18 +1432,47 @@ static void *central_thread(void *arg)
     bool startup_complete = false;
 
     while (s_running) {
-        if (!dbus_connection_read_write_dispatch(conn, 40)) break;
+        pthread_mutex_lock(&s_lock);
+        bool fast_dispatch = !pal_has_wired_vesc() && s_vesc.connected && s_vesc.subscribed;
+        pthread_mutex_unlock(&s_lock);
+        if (!dbus_connection_read_write_dispatch(conn, fast_dispatch ? 10 : 40)) break;
         for (int n = 0; n < 64 && dbus_connection_get_dispatch_status(conn) == DBUS_DISPATCH_DATA_REMAINS; n++)
             dbus_connection_dispatch(conn);
 
         uint32_t now = rpi_tick_ms();
+        vesc_interval_check(now);
+        if (now - last_poll_report_ms >= 5000U) {
+            uint32_t span = now - last_poll_report_ms;
+            pthread_mutex_lock(&s_lock);
+            vesc_poll_t report = s_vesc.poll;
+            bool report_connected = s_vesc.connected && s_vesc.subscribed;
+            pthread_mutex_unlock(&s_lock);
+            if (report_connected && report.completed && report.completed >= last_poll_completed)
+                fprintf(stderr, "rpi_ble_poll: %.1f Hz, mean RTT %.1f ms, max %u ms, timeouts %u, write failures %u\n",
+                    (double)(report.completed-last_poll_completed)*1000.0/span,
+                    (double)report.rtt_total_ms/report.completed, report.rtt_max_ms,
+                    report.timeouts, report.write_failures);
+            last_poll_completed = report.completed;
+            last_poll_report_ms = now;
+        }
 
         pthread_mutex_lock(&s_lock);
         if (s_scan_mask != 0 && now >= s_scan_deadline_ms) {
             s_scan_mask = 0;
         }
         bool user_disc = (s_scan_mask != 0);
+        bool vlp_ready = s_vesc.connected && s_vesc.subscribed;
         pthread_mutex_unlock(&s_lock);
+
+        /* The BLE-only profile has no CAN/USB worker. Preserve the normal
+         * LISP drawer polling cadence; requests enqueue outside s_lock. */
+        if (!pal_has_wired_vesc() && vlp_ready &&
+            settings_wrapper_get_vesc_link_ble() &&
+            now - last_vlp_poll_ms >= 220U) {
+            last_vlp_poll_ms = now;
+            vesc_lisp_panel_dash_loop();
+            vesc_lisp_panel_poll_loop();
+        }
 
         bool auto_disc = (!user_disc && auto_scan_until_ms != 0 && now < auto_scan_until_ms);
             bool auto_scan_just_ended = false;
@@ -1471,7 +1610,7 @@ static void *central_thread(void *arg)
                 if (service_peer(conn, &s_spd,  "SPEED",  spd_s,  spd_c,  spd_r,  now, false, can_conn)) can_conn = false;
             }
         } else {
-            /* Fast 150ms VESC BLE polling when already connected & subscribed */
+            /* Response-driven VESC BLE polling when connected & subscribed */
             pthread_mutex_lock(&s_lock);
             bool poll_vesc = s_vesc.connected && s_vesc.subscribed;
             bool poll_bms = s_bms.connected && s_bms.subscribed;
@@ -1483,6 +1622,7 @@ static void *central_thread(void *arg)
         }
     }
 
+    vesc_interval_reset();
     if (pending.call) {
         dbus_pending_call_cancel(pending.call);
         dbus_pending_call_unref(pending.call);

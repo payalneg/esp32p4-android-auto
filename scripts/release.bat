@@ -1,11 +1,13 @@
 @echo off
-:: Windows counterpart of scripts/release.sh — bump versions, build every board,
+:: Windows counterpart of scripts/release.sh вЂ” bump versions, build every board,
 :: bundle the firmwares into the APK, and stage versioned artifacts in release\.
 ::
 :: Usage:
 ::   scripts\release.bat                 bump both patch versions
 ::   scripts\release.bat 1.4.0           explicit firmware version
 ::   scripts\release.bat 1.4.0 0.4.0     explicit firmware + app version
+::   scripts\release.bat --linux-only    SD + OTA, no version bump, APK or Telegram
+::   scripts\release.bat --check-tf811   verify signed dashboard, no release
 setlocal enabledelayedexpansion
 set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
@@ -21,30 +23,12 @@ cd /d "%ROOT%" || exit /b 1
 set BOARDS=waveshare waveshare-rev3 jc4880 jc4880-rev3
 
 :: ---------------------------------------------------------------------------
-:: Run from the right branch, at the right path.
-::
-:: A release commits to the tree it was started in, and this repository is used
-:: through several git worktrees (main checkout, feature worktrees) and, on this
-:: machine, through a junction (C:\Users\<user>\work -> D:\work). Both mistakes
-:: are silent: the artifacts are cut from that branch/path and nothing in the
-:: output says so -- and building through the junction is what leaves CMake and
-:: Flutter caches pointing at a foreign path (stale no-op builds, "too many
-:: @-files" from gcc, an APK that ships without the firmware assets).
-::
-:: So: find the worktree that has RELEASE_BRANCH checked out (default:
-:: release-branch.txt, else the branch of this checkout) and re-execute this
-:: script there, at the path git has recorded for it.
-::
-::   set RELEASE_BRANCH=feat/other    release another branch
-::   set RELEASE_NO_REDIRECT=1        stay here even if the branch/path differs
-:: ---------------------------------------------------------------------------
-set "TARGET_BRANCH=%RELEASE_BRANCH%"
-if not defined TARGET_BRANCH if exist "%ROOT%\release-branch.txt" (
-    for /f "usebackq tokens=*" %%i in ("%ROOT%\release-branch.txt") do if not defined TARGET_BRANCH set "TARGET_BRANCH=%%i"
-)
+:: Build the current checkout; only normalize the path for Windows tools.
+:: RELEASE_NO_REDIRECT=1 keeps the invocation path.
 set "CUR_BRANCH="
 for /f "tokens=*" %%b in ('git -C "%ROOT%" rev-parse --abbrev-ref HEAD 2^>nul') do set "CUR_BRANCH=%%b"
-if not defined TARGET_BRANCH set "TARGET_BRANCH=%CUR_BRANCH%"
+set "TARGET_BRANCH=%CUR_BRANCH%"
+if not defined TARGET_BRANCH set "TARGET_BRANCH=HEAD"
 
 set "TARGET_DIR="
 set "WTDIR="
@@ -57,16 +41,6 @@ if defined TARGET_DIR set "TARGET_DIR=!TARGET_DIR:/=\!"
 if defined TARGET_DIR if not exist "!TARGET_DIR!\scripts\release.bat" (
     echo release: !TARGET_DIR! is on "%TARGET_BRANCH%" but has no scripts\release.bat 1>&2
     echo release: that branch predates the Windows release flow -- merge/cherry-pick it first 1>&2
-    exit /b 1
-)
-
-:: A different branch is never released by proxy: that would cut artifacts from
-:: a branch nobody asked for. Redirect is only about the path (junction/typo).
-if /i not "%CUR_BRANCH%"=="%TARGET_BRANCH%" (
-    echo release: this checkout is "%CUR_BRANCH%" but releases come from "%TARGET_BRANCH%" 1>&2
-    if defined TARGET_DIR echo release: switch this worktree to it, or run the release there: 1>&2
-    if defined TARGET_DIR echo     cd /d "!TARGET_DIR!" 1>&2
-    if not defined TARGET_DIR echo release: no worktree has that branch checked out -- check it out first 1>&2
     exit /b 1
 )
 
@@ -88,6 +62,23 @@ if defined RELEASE_GUARD_ONLY (
     for %%I in ("%ROOT%") do set "HERE=%%~fI"
     echo release: branch "%TARGET_BRANCH%" at !HERE! -- guard only, nothing built
     exit /b 0
+)
+
+:: Capture Python before ESP-IDF replaces the environment. TF811 has its
+:: own signed build sequence; never relabel it with the ESP firmware version.
+set "TF_PY="
+for /f "delims=" %%P in ('python -c "import sys; print(sys.executable)"') do set "TF_PY=%%P"
+if not defined TF_PY exit /b 1
+if /i "%~1"=="--check-tf811" (
+    "%TF_PY%" scripts\stage_tf811.py check
+    exit /b !errorlevel!
+)
+set "TF811_PACKAGE=%ROOT%\build_linux\current.tf811"
+"%TF_PY%" scripts\linux_release.py check
+if errorlevel 1 exit /b 1
+if /i "%~1"=="--linux-only" (
+    "%TF_PY%" scripts\linux_release.py build "_%TARGET_BRANCH:/=_%"
+    exit /b !errorlevel!
 )
 
 call "%ROOT%\scripts\app_env.bat" release
@@ -162,18 +153,10 @@ if not defined FW_VER (
 set "BRANCH_SLUG=_%TARGET_BRANCH:/=_%"
 if /i "%BRANCH_SLUG%"=="_HEAD" set "BRANCH_SLUG=_detached"
 
-:: Build Raspberry Pi 3A+ binary (AArch64) via WSL FIRST (fast ~10s, single WSL
-:: call while WSL is warm, so a WSL error never wastes 10 min of ESP32 builds).
-set "RPI3A_BIN="
-if not exist "rpi3a\scripts\build.sh" goto skip_rpi3a_build
-echo ==^> build rpi3a (AArch64 via WSL)
-wsl -d Ubuntu -- bash -c "set -e; ./rpi3a/scripts/build.sh; mkdir -p build_rpi3a; cp -f ~/pi-vesc-display-build/bin/vesc-display build_rpi3a/vesc-display"
-if !errorlevel! neq 0 exit /b !errorlevel!
-if exist "build_rpi3a\vesc-display" (
-    set "RPI3A_BIN=build_rpi3a\vesc-display"
-    python -c "import gzip, shutil; shutil.copyfileobj(open('build_rpi3a/vesc-display','rb'), gzip.open('build_rpi3a/vesc-display.gz','wb',compresslevel=9))"
-)
-:skip_rpi3a_build
+:: Build both Linux dashboards, signed update and SD cards before ESP builds.
+"%TF_PY%" scripts\linux_release.py build "%BRANCH_SLUG%"
+if errorlevel 1 exit /b 1
+set "RPI3A_BIN=build_rpi3a\vesc-display"
 
 for %%B in (%BOARDS%) do (
     echo ==^> build %%B: reconfigure + build
@@ -192,6 +175,9 @@ if defined RPI3A_BIN if exist "build_rpi3a\vesc-display.gz" if exist "flutter-ap
     echo stage_firmware_asset: bundled rpi3a
 )
 
+"%TF_PY%" scripts\stage_tf811.py stage
+if errorlevel 1 exit /b 1
+
 :: Deliberately a plain build: NO --with-key. Release APKs land in release\,
 :: which IS tracked by git, so a key baked in here would be committed and live in
 :: the history for ever. Personal builds with an embedded key come from
@@ -209,7 +195,7 @@ if not exist "%APK%" (
 :: Belt and braces, mirroring release.sh: if .env holds a key, make sure neither
 :: it nor its masked form is inside the APK about to be staged into a TRACKED
 :: directory. This catches a stale build\ left over from a --with-key build.
-:: The APK is a zip, so the check has to run over the DECOMPRESSED entries —
+:: The APK is a zip, so the check has to run over the DECOMPRESSED entries вЂ”
 :: grepping the .apk itself finds nothing even when the key IS in there.
 if exist .env (
     set LEAK_KEY=
@@ -234,6 +220,10 @@ if exist .env (
 
 echo ==^> staging release artifacts
 if not exist release mkdir release
+"%TF_PY%" scripts\linux_release.py verify "%APK%"
+if errorlevel 1 exit /b 1
+"%TF_PY%" scripts\stage_tf811.py release "%APK%" "%BRANCH_SLUG%"
+if errorlevel 1 exit /b 1
 del /q release\esp32p4_android_auto-*.bin 2>nul
 del /q release\vesc-display-rpi3a-*.bin release\vesc-display-rpi3a-*.bin.gz 2>nul
 del /q release\aa_bridge-*.apk release\vesc-display-bridge-*.apk 2>nul

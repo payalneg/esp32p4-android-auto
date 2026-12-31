@@ -16,6 +16,9 @@ void  pal_free(void *ptr);
 /* Free bytes remaining in external/large RAM pool. */
 size_t pal_free_ext_bytes(void);
 
+/* Available RAM/8-bit heap in bytes; SIZE_MAX when unavailable. */
+size_t pal_available_ram_bytes(void);
+
 /* Data cache maintenance for DMA framebuffers (no-op on cache-coherent Linux). */
 size_t pal_cache_line_size(void);
 void   pal_cache_wb(void *ptr, size_t size);

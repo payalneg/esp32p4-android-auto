@@ -1,0 +1,48 @@
+Bluetooth: separate LE radio address and gate Classic scans on the display
+
+--- a/net/bluetooth/hci_sync.c
++++ b/net/bluetooth/hci_sync.c
+@@ -20,6 +20,18 @@
+ #include "aosp.h"
+ #include "leds.h"
+ 
++/* Single-radio display: expose Classic only during a UI request. */
++static unsigned int display_scan;
++module_param(display_scan, uint, 0600);
++MODULE_PARM_DESC(display_scan, "hci0 Classic scan mask: idle=0, connect=2, pair=3");
++
++static bool display_dual_address(struct hci_dev *hdev)
++{
++	return hdev->id == 0 && hci_dev_test_flag(hdev, HCI_BREDR_ENABLED) &&
++		bacmp(&hdev->bdaddr, BDADDR_ANY) &&
++		bacmp(&hdev->static_addr, BDADDR_ANY);
++}
++
+ static void hci_cmd_sync_complete(struct hci_dev *hdev, u8 result, u16 opcode,
+ 				  struct sk_buff *skb)
+ {
+@@ -1175,7 +1187,12 @@
+ 	 * and a static address has been configured, then use that
+ 	 * address instead of the public BR/EDR address.
+ 	 */
+-	if (hci_dev_test_flag(hdev, HCI_FORCE_STATIC_ADDR) ||
++	/* Keep the public host identity for BlueZ ATT socket routing.
++	 * Select the configured static address only on the LE air interface.
++	 * Privacy and non-connectable NRPA handling above take precedence.
++	 */
++	if (display_dual_address(hdev) ||
++	    hci_dev_test_flag(hdev, HCI_FORCE_STATIC_ADDR) ||
+ 	    !bacmp(&hdev->bdaddr, BDADDR_ANY) ||
+ 	    (!hci_dev_test_flag(hdev, HCI_BREDR_ENABLED) &&
+ 	     bacmp(&hdev->static_addr, BDADDR_ANY))) {
+@@ -3766,6 +3783,10 @@
+ 	if (hci_dev_test_flag(hdev, HCI_DISCOVERABLE))
+ 		scan |= SCAN_INQUIRY;
+ 
++	/* Do not reopen Page Scan for a disconnected bonded phone. */
++	if (display_dual_address(hdev))
++		scan = READ_ONCE(display_scan) & (SCAN_PAGE | SCAN_INQUIRY);
++
+ 	if (test_bit(HCI_PSCAN, &hdev->flags) == !!(scan & SCAN_PAGE) &&
+ 	    test_bit(HCI_ISCAN, &hdev->flags) == !!(scan & SCAN_INQUIRY))
+ 		return 0;

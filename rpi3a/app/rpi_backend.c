@@ -109,6 +109,7 @@ void vesc_ui_init(void) { }
 #include "rpi_vesc.h"
 #include "rpi_tick.h"
 #include "settings_wrapper.h"
+#include "pal_capabilities.h"
 #include "vesc_can/buffer.h"
 #include "vesc_can/crc.h"
 #include <errno.h>
@@ -803,7 +804,9 @@ static void vlp_send_req(uint8_t msg, uint8_t ctrl_id, float value, bool has_act
     buf[ind++] = VLP_MAGIC0;
     buf[ind++] = VLP_MAGIC1;
     buf[ind++] = msg;
-    buf[ind++] = settings_wrapper_get_controller_id();
+    /* 255 asks LISP to return the response on the original transport.
+     * A board without local CAN cannot receive an addressed CAN reply. */
+    buf[ind++] = pal_has_cap(PAL_CAP_CAN) ? settings_wrapper_get_controller_id() : 255;
     if (has_action) {
         buf[ind++] = ctrl_id;
         buffer_append_float32(buf, value, VLP_SCALE, &ind);

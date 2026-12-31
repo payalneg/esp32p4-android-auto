@@ -18,8 +18,11 @@ static lv_obj_t *s_btn_row;
 static lv_obj_t *s_connect_btn;
 static lv_obj_t *s_pair_btn;
 static lv_obj_t *s_pair_lbl;
+static lv_obj_t *s_forget_btn;
 
 __attribute__((weak)) void aa_pair_toggle(void) { }
+__attribute__((weak)) bool aa_forget_phone_supported(void) { return false; }
+__attribute__((weak)) void aa_forget_phone(void) { }
 static lv_obj_t *s_info;
 static char      s_line1[40];
 static char      s_line2[80];
@@ -48,6 +51,12 @@ static void pair_btn_cb(lv_event_t *e)
     (void)e;
     PAL_LOGI(TAG, "Pair button tapped — toggling AA BT discoverable/advertising");
     aa_pair_toggle();
+}
+
+static void forget_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    aa_forget_phone();
 }
 
 esp_err_t idle_screen_init(void)
@@ -115,6 +124,19 @@ esp_err_t idle_screen_init(void)
     lv_label_set_text(s_pair_lbl, "Pair");
     lv_obj_set_style_text_color(s_pair_lbl, lv_color_white(), 0);
     lv_obj_center(s_pair_lbl);
+
+    if (aa_forget_phone_supported()) {
+        s_forget_btn = lv_btn_create(s_btn_row);
+        lv_obj_set_style_pad_hor(s_forget_btn, 20, 0);
+        lv_obj_set_style_pad_ver(s_forget_btn, 14, 0);
+        lv_obj_set_style_bg_color(s_forget_btn, lv_color_hex(0x743c30), 0);
+        lv_obj_set_style_radius(s_forget_btn, 8, 0);
+        lv_obj_add_event_cb(s_forget_btn, forget_btn_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *forget_lbl = lv_label_create(s_forget_btn);
+        lv_label_set_text(forget_lbl, "Forget phone");
+        lv_obj_set_style_text_color(forget_lbl, lv_color_white(), 0);
+        lv_obj_center(forget_lbl);
+    }
 
     pal_ui_unlock();
     s_initialized = true;
@@ -198,11 +220,29 @@ void idle_screen_hide(void)
 
 void idle_screen_set_connect_visible(bool visible)
 {
+    idle_screen_set_buttons(visible, visible);
+}
+
+void idle_screen_set_buttons(bool connect_visible, bool pair_visible)
+{
+    idle_screen_set_buttons_ex(connect_visible, pair_visible, pair_visible);
+}
+
+void idle_screen_set_buttons_ex(bool connect_visible, bool pair_visible, bool forget_visible)
+{
     if (!s_initialized) {
         return;
     }
     if (pal_ui_lock(200)) {
-        if (visible) {
+        if (connect_visible) lv_obj_clear_flag(s_connect_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_connect_btn, LV_OBJ_FLAG_HIDDEN);
+        if (pair_visible) lv_obj_clear_flag(s_pair_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_pair_btn, LV_OBJ_FLAG_HIDDEN);
+        if (s_forget_btn) {
+            if (forget_visible) lv_obj_clear_flag(s_forget_btn, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(s_forget_btn, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (connect_visible || pair_visible || (s_forget_btn && forget_visible)) {
             lv_obj_clear_flag(s_btn_row, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(s_btn_row, LV_OBJ_FLAG_HIDDEN);

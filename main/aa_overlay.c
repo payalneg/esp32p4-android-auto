@@ -1,4 +1,5 @@
 #include "aa_overlay.h"
+#include "debug_overlay.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -330,6 +331,13 @@ void aa_overlay_draw(uint16_t *fb)
     if (!fb) return;
 
     s_flip = display_flip_active();
+    char fps[DEBUG_OVERLAY_LINE_LEN], ram[DEBUG_OVERLAY_LINE_LEN];
+    if (debug_overlay_video_text(fps, ram)) {
+        const lv_font_t *font = &lv_font_montserrat_14;
+        fill_user_rect(fb, DEBUG_OVERLAY_X, DEBUG_OVERLAY_Y, DEBUG_OVERLAY_W, DEBUG_OVERLAY_H, COLOR_OUTLINE, DEBUG_OVERLAY_ALPHA);
+        draw_text_with_halo(fb, font, DEBUG_OVERLAY_X + DEBUG_OVERLAY_PAD, DEBUG_OVERLAY_Y + DEBUG_OVERLAY_PAD, fps);
+        draw_text_with_halo(fb, font, DEBUG_OVERLAY_X + DEBUG_OVERLAY_PAD, DEBUG_OVERLAY_Y + DEBUG_OVERLAY_PAD + font->line_height, ram);
+    }
 
     /* Read VESC RT data directly. The cockpit_get_*() cache used to feed
      * this overlay is updated from an lv_timer, which freezes whenever the

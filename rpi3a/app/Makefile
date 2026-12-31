@@ -53,26 +53,8 @@ CFLAGS += $(EXTRA_CFLAGS)
 
 LDFLAGS := -lm -lpthread -lpng -lz
 
-# Auto-detect mbedTLS and FFmpeg in Buildroot staging sysroot for full Android Auto support.
-SYSROOT := $(shell $(CC) -print-sysroot 2>/dev/null)
-HAVE_MBEDTLS := $(shell [ -f "$(SYSROOT)/usr/include/mbedtls/ssl.h" ] && echo 1 || echo 0)
-HAVE_FFMPEG  := $(shell [ -f "$(SYSROOT)/usr/include/libavcodec/avcodec.h" ] && echo 1 || echo 0)
-HAVE_DBUS    := $(shell [ -f "$(SYSROOT)/usr/include/dbus-1.0/dbus/dbus.h" ] && echo 1 || echo 0)
-
-ifeq ($(HAVE_MBEDTLS),1)
-CFLAGS  += -DRPI_HAVE_MBEDTLS=1
-LDFLAGS += -Wl,--export-dynamic-symbol=mbedtls_x509_get_time -lmbedtls -lmbedx509 -lmbedcrypto
-endif
-
-ifeq ($(HAVE_FFMPEG),1)
-CFLAGS  += -DRPI_HAVE_FFMPEG=1
-LDFLAGS += -lavcodec -lavutil
-endif
-
-ifeq ($(HAVE_DBUS),1)
-CFLAGS  += -DRPI_HAVE_DBUS=1 -I$(SYSROOT)/usr/include/dbus-1.0 -I$(SYSROOT)/usr/lib/dbus-1.0/include
-LDFLAGS += -ldbus-1
-endif
+# One feature configuration for all Linux board profiles.
+include $(REPO_ROOT)/components/pal/linux/linux-aa.mk
 
 # LVGL 8.3.10 core
 include $(LVGL_DIR)/$(LVGL_DIR_NAME)/lvgl.mk
@@ -122,6 +104,7 @@ $(THEMES_AUTO): $(PRJ_DIR)/generated/gui_guider.h $(GENTHEME_TOOL)
 	@mkdir -p $(dir $@)
 	@python3 $(GENTHEME_TOOL) --header $< --out $@
 
+$(OBJ_DIR)/rpi_http.o $(OBJ_DIR)/rpi_ble_gatt.o: $(wildcard $(REPO_ROOT)/version.txt)
 $(OBJ_DIR)/dashboard_themes_auto.o: $(THEMES_AUTO)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@

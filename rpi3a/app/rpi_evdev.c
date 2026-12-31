@@ -1,10 +1,16 @@
 #include "rpi_evdev.h"
+#include "rpi_aa_overlay.h"
+#include "rpi_aa_server.h"
 #include "rpi_fbdev.h"
 #include "rpi_tick.h"
 #include "touch_input.h"
 
+#include "rpi_carplay.h"
 extern touch_mode_t rpi_touch_get_mode(void);
 extern void rpi_touch_forward_to_aa(uint16_t x, uint16_t y, bool pressed);
+extern void rpi_touch_forward_mt_to_aa(const uint16_t *xs, const uint16_t *ys,
+                                       const uint8_t *ids, int count);
+extern void rpi_video_refresh_overlay(void);
 
 #include <dirent.h>
 #include <errno.h>
@@ -17,6 +23,15 @@ extern void rpi_touch_forward_to_aa(uint16_t x, uint16_t y, bool pressed);
 #include <unistd.h>
 
 #define MAX_MT_SLOTS 10
+#ifdef TF811_PORT
+#include "pal_touch_test.h"
+static bool diag_active;
+static int diag_x,diag_y,diag_sx[MAX_MT_SLOTS],diag_sy[MAX_MT_SLOTS];
+void pal_touch_test_set(bool on){diag_active=on;}
+void pal_touch_test_raw(int *x,int *y){*x=diag_x;*y=diag_y;}
+#else
+#define diag_active false
+#endif
 
 static int  s_fd = -1;
 static char s_dev_path[300];
@@ -111,6 +126,18 @@ static bool open_evdev(const char *path)
         s_has_abs_y = true;
     }
 
+#if defined(TF811_PORT)
+    /* The panel is landscape in evdev, while fbdev rotates the 800x480
+       canvas into the center of 480x854. Both ABS_X and MT share this
+       interval. Existing clamping also preserves edge swipe gestures. */
+    if (s_has_abs_x && s_has_abs_y && s_max_x - s_min_x == 853 &&
+        s_max_y - s_min_y == 479 && LV_HOR_RES_MAX == 800 && LV_VER_RES_MAX == 480) {
+        const int32_t pad = (s_max_x - s_min_x + 1 - LV_HOR_RES_MAX) / 2;
+        s_min_x += pad;
+        s_max_x = s_min_x + LV_HOR_RES_MAX - 1;
+        fprintf(stderr, "rpi_evdev: centered touch viewport x=%d..%d\n", s_min_x, s_max_x);
+    }
+#endif
     s_fd = fd;
     fprintf(stderr, "rpi_evdev: opened %s (x=%d..%d, y=%d..%d)\n",
             path, s_min_x, s_max_x, s_min_y, s_max_y);
@@ -160,6 +187,7 @@ void rpi_evdev_deinit(void)
 static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
     (void)drv;
+    data->continue_reading = false;
 
     if (s_fd < 0) {
         uint32_t now = rpi_tick_ms();
@@ -210,6 +238,10 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             case ABS_MT_POSITION_X:
                 s_using_mt = true;
                 if (s_cur_slot >= 0 && s_cur_slot < MAX_MT_SLOTS) {
+
+#ifdef TF811_PORT
+                    diag_sx[s_cur_slot] = ev.value;
+#endif
                     s_slot_x[s_cur_slot] = s_has_abs_x
                         ? scale_coord(ev.value, s_min_x, s_max_x, LV_HOR_RES_MAX - 1)
                         : ev.value;
@@ -218,6 +250,10 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             case ABS_MT_POSITION_Y:
                 s_using_mt = true;
                 if (s_cur_slot >= 0 && s_cur_slot < MAX_MT_SLOTS) {
+
+#ifdef TF811_PORT
+                    diag_sy[s_cur_slot] = ev.value;
+#endif
                     s_slot_y[s_cur_slot] = s_has_abs_y
                         ? scale_coord(ev.value, s_min_y, s_max_y, LV_VER_RES_MAX - 1)
                         : ev.value;
@@ -225,6 +261,10 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                 break;
             case ABS_X:
                 if (!s_using_mt) {
+
+#ifdef TF811_PORT
+                    diag_x = ev.value;
+#endif
                     s_x = s_has_abs_x
                         ? scale_coord(ev.value, s_min_x, s_max_x, LV_HOR_RES_MAX - 1)
                         : ev.value;
@@ -232,6 +272,10 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                 break;
             case ABS_Y:
                 if (!s_using_mt) {
+
+#ifdef TF811_PORT
+                    diag_y = ev.value;
+#endif
                     s_y = s_has_abs_y
                         ? scale_coord(ev.value, s_min_y, s_max_y, LV_VER_RES_MAX - 1)
                         : ev.value;
@@ -254,7 +298,7 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                         if (primary < 0) primary = i;
                     }
                 }
-                if (active_count >= 3) {
+                if (active_count >= 3 && !diag_active) {
                     bool was_pressed = s_pressed;
                     s_pressed = false;
                     uint32_t now = rpi_tick_ms();
@@ -262,8 +306,8 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                         s_three_finger_fired = true;
                         s_last_3f_ms = now;
                         if (was_pressed && rpi_touch_get_mode() == TOUCH_MODE_AA) {
-                            /* Release any initial single-finger press before leaving AA */
-                            rpi_touch_forward_to_aa((uint16_t)s_x, (uint16_t)s_y, false);
+                            /* Release any active pointers before leaving AA */
+                            rpi_touch_forward_mt_to_aa(NULL, NULL, NULL, 0);
                         }
                         if (s_three_finger_cb) {
                             s_three_finger_cb();
@@ -277,9 +321,20 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                     s_pressed = false;
                 } else if (primary >= 0) {
                     s_x = s_slot_x[primary];
+#ifdef TF811_PORT
+                    diag_x = diag_sx[primary];diag_y = diag_sy[primary];
+#endif
                     s_y = s_slot_y[primary];
                     s_pressed = true;
                 }
+            }
+            /* In projection mode every SYN_REPORT is a complete sample.
+             * Draining through RELEASE here used to erase short PRESS events
+             * if decoding delayed the LVGL poll. Let LVGL immediately request
+             * the next queued report after forwarding this one. */
+            if (diag_active || rpi_carplay_is_connected() || rpi_touch_get_mode() == TOUCH_MODE_AA) {
+                data->continue_reading = true;
+                break;
             }
         }
     }
@@ -291,8 +346,137 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
         out_y = (LV_VER_RES_MAX - 1) - out_y;
     }
 
+    if (diag_active) {
+        data->point.x = out_x;
+        data->point.y = out_y;
+        data->state = s_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+        return;
+    }
+    if (rpi_carplay_is_connected()) {
+        rpi_carplay_touch(out_x,out_y,s_pressed);
+        data->state=LV_INDEV_STATE_RELEASED;
+        return;
+    }
     if (rpi_touch_get_mode() == TOUCH_MODE_AA) {
-        rpi_touch_forward_to_aa((uint16_t)out_x, (uint16_t)out_y, s_pressed);
+        /* Top-edge swipe down in AA mode reveals the quick action bar
+         * ("Dashboard" / "Disconnect AA") for 4.5s without needing the phone. */
+        static bool    aa_prev_pressed  = false;
+        static bool    top_candidate    = false;
+        static bool    top_swallowed    = false;
+        static int32_t top_start_y      = 0;
+        static bool    bar_was_visible  = false;
+        static bool    bar_tap_active   = false;
+        static int32_t bar_tap_x        = 0;
+        static int32_t bar_tap_y        = 0;
+
+        static bool dim_drag;
+        static int press_hit;
+        bool bar_vis = rpi_aa_overlay_bar_visible();
+        if (bar_was_visible && !bar_vis) rpi_video_refresh_overlay();
+        bar_was_visible = bar_vis;
+        if (bar_vis || dim_drag || bar_tap_active) {
+            if (s_pressed && !aa_prev_pressed) {
+                dim_drag = rpi_aa_overlay_dim_drag(out_x, out_y, true);
+                bar_tap_active = !dim_drag;
+                press_hit = rpi_aa_overlay_bar_hit(out_x, out_y);
+                bar_tap_x = out_x;
+                bar_tap_y = out_y;
+            }
+            if (dim_drag) {
+                if (s_pressed && aa_prev_pressed)
+                    rpi_aa_overlay_dim_drag(out_x, out_y, false);
+                rpi_aa_overlay_show_bar(4500U);
+                if (!aa_prev_pressed || !s_pressed || out_x != bar_tap_x)
+                    rpi_video_refresh_overlay();
+                bar_tap_x = out_x;
+                if (!s_pressed) dim_drag = false;
+            } else if (s_pressed && bar_tap_active) {
+                bar_tap_x = out_x;
+                bar_tap_y = out_y;
+            } else if (!s_pressed && bar_tap_active) {
+                bar_tap_active = false;
+                int hit = rpi_aa_overlay_bar_hit(bar_tap_x, bar_tap_y);
+                if (hit != press_hit) hit = 0;
+                rpi_aa_overlay_hide_bar();
+                bar_was_visible = false;
+                if (hit == 1) {
+                    /* Dashboard (keep AA running in background) */
+                    if (s_three_finger_cb) s_three_finger_cb();
+                } else if (hit == 2) {
+                    /* Disconnect AA cleanly (ShutdownRequest + close + switch to dashboard) */
+                    rpi_aa_server_disconnect();
+                    if (s_three_finger_cb) s_three_finger_cb();
+                } else {
+                    rpi_video_refresh_overlay();
+                }
+            }
+            aa_prev_pressed = s_pressed;
+            data->point.x = (lv_coord_t)out_x;
+            data->point.y = (lv_coord_t)out_y;
+            data->state   = LV_INDEV_STATE_RELEASED;
+            return;
+        }
+
+        bool was_top_cand = top_candidate;
+        bool was_swallowed = top_swallowed;
+
+        /* Collect up to 2 active fingers (flipped if needed) for AA multitouch */
+        uint16_t mt_x[2], mt_y[2];
+        uint8_t  mt_id[2];
+        int      mt_cnt = 0;
+        bool     flip = rpi_fbdev_get_flip();
+        if (s_using_mt && !s_three_finger_fired) {
+            for (int i = 0; i < MAX_MT_SLOTS && mt_cnt < 2; i++) {
+                if (!s_slot_active[i]) continue;
+                int32_t px = s_slot_x[i];
+                int32_t py = s_slot_y[i];
+                if (flip) {
+                    px = (LV_HOR_RES_MAX - 1) - px;
+                    py = (LV_VER_RES_MAX - 1) - py;
+                }
+                mt_x[mt_cnt]  = (uint16_t)px;
+                mt_y[mt_cnt]  = (uint16_t)py;
+                mt_id[mt_cnt] = (uint8_t)i;
+                mt_cnt++;
+            }
+        } else if (s_pressed) {
+            mt_x[0] = (uint16_t)out_x;
+            mt_y[0] = (uint16_t)out_y;
+            mt_id[0] = 0;
+            mt_cnt = 1;
+        }
+
+        if (mt_cnt == 1 && !aa_prev_pressed) {
+            top_candidate = (mt_y[0] < 48);
+            top_swallowed = false;
+            top_start_y   = mt_y[0];
+        } else if (mt_cnt >= 2) {
+            /* Two-finger pinch/zoom cancels top-edge swipe candidate */
+            top_candidate = false;
+        } else if (mt_cnt == 1 && top_candidate && !top_swallowed &&
+                   ((int32_t)mt_y[0] - top_start_y) >= 55) {
+            top_swallowed = true;
+            rpi_touch_forward_mt_to_aa(NULL, NULL, NULL, 0);
+            rpi_aa_overlay_show_bar(4500U);
+            bar_was_visible = true;
+            rpi_video_refresh_overlay();
+        } else if (mt_cnt == 0) {
+            top_candidate = false;
+            top_swallowed = false;
+        }
+        aa_prev_pressed = (mt_cnt > 0);
+
+        if (!top_swallowed && !was_swallowed) {
+            if (!top_candidate && !was_top_cand) {
+                rpi_touch_forward_mt_to_aa(mt_x, mt_y, mt_id, mt_cnt);
+            } else if (mt_cnt == 0 && was_top_cand) {
+                /* Quick single tap near top edge that wasn't a downward swipe */
+                uint16_t tx = (uint16_t)out_x, ty = (uint16_t)out_y;
+                uint8_t  tid = 0;
+                rpi_touch_forward_mt_to_aa(&tx, &ty, &tid, 1);
+                rpi_touch_forward_mt_to_aa(NULL, NULL, NULL, 0);
+            }
+        }
         data->point.x = (lv_coord_t)out_x;
         data->point.y = (lv_coord_t)out_y;
         data->state   = LV_INDEV_STATE_RELEASED;

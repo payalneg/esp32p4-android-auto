@@ -73,7 +73,7 @@ class FirmwareUpdater {
   /// BOARD_MODEL_ID (main/board.h) and the staged asset names
   /// (scripts/stage_firmware_asset.sh). Drives the manual firmware picker.
   static const boards = <String>[
-    'waveshare', 'waveshare-rev3', 'jc4880', 'jc4880-rev3', 'rpi3a',
+    'waveshare', 'waveshare-rev3', 'jc4880', 'jc4880-rev3', 'rpi3a', 'tf811',
   ];
 
   /// Human-readable product name for a board slug (untranslated — these are
@@ -88,6 +88,7 @@ class FirmwareUpdater {
         return 'Guition JC4880P443C (P4 v1.x)';
       case 'jc4880-rev3':
         return 'Guition JC4880P443C (P4 v3.x)';
+      case 'tf811': return 'TF811 (Allwinner Linux)';
       case 'rpi3a':
         return 'Raspberry Pi (Linux)';
       case 's3touch4':
@@ -105,6 +106,7 @@ class FirmwareUpdater {
     if (!boards.contains(m)) {
       throw ArgumentError.value(model, 'model', 'Unsupported firmware profile');
     }
+    if (m == 'tf811') return 'assets/firmware/vesc-display-tf811.tf811';
     if (m == 'rpi3a') {
       return 'assets/firmware/vesc-display-rpi3a.bin.gz';
     }
@@ -121,7 +123,65 @@ class FirmwareUpdater {
   /// runs in the task isolate that owns the link, so it loads the image itself.
   static Future<Uint8List> imageFor(String? model) async {
     final data = await rootBundle.load(assetFor(model));
-    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final image = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    if (model == 'tf811') tfBuild(image);
+    return image;
+  }
+
+  // The head unit verifies the signature and both ELF hashes before activation.
+  static int tfBuild(Uint8List image) {
+    final h = ByteData.sublistView(image);
+    if (image.length < 150 || image.length > 524288 ||
+        ascii.decode(image.sublist(0,8)) != 'TF811UP1' ||
+        h.getUint32(12, Endian.little) < 64 ||
+        h.getUint32(12, Endian.little) > 4194304 ||
+        h.getUint32(16, Endian.little) + 84 + 80 < image.length ||
+        h.getUint32(16, Endian.little) + 84 + 64 > image.length ||
+        h.getUint32(8, Endian.little) == 0) {
+      throw const FormatException('Invalid TF811 package');
+    }
+    return h.getUint32(8, Endian.little);
+  }
+
+  static Future<String> tfVersion() async =>
+      'TF811-${tfBuild(await imageFor("tf811"))}';
+
+  static Future<int?> tfProbe(String host) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final req = await client.getUrl(Uri.parse('http://$host/info'));
+      req.followRedirects = false;
+      final res = await req.close().timeout(const Duration(seconds: 2));
+      if (res.statusCode != 200) return null;
+      final info = jsonDecode(await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 2)));
+      if (info['board']=='tf811' && info['platform']=='linux-armv7') return info['build'] as int;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force:true);
+    }
+    return null;
+  }
+
+  Future<void> _confirmBuild(int build, {String? host, String? remote}) async {
+    _emit(UpdatePhase.verifying, progress:1, messageKey:'fw.ota.verifying.device');
+    await Future<void>.delayed(const Duration(seconds:8));
+    final timer = Stopwatch()..start();
+    while (timer.elapsed.inSeconds < 60) {
+      if (host != null) {
+        if (await tfProbe(host) == build) return;
+      } else {
+        final ble = BleProxy.instance;
+        if (remote != null && ble.savedRemoteId == remote) {
+          try {
+            final info = await ble.readOtaInfo().timeout(const Duration(seconds:3));
+            if (info?.model=='tf811' && info?.version=='TF811-$build' && ble.savedRemoteId == remote) return;
+          } catch (_) { /* reconnecting */ }
+        }
+      }
+      await Future<void>.delayed(const Duration(seconds:2));
+    }
+    throw TimeoutException('TF811-$build not confirmed');
   }
 
   /// The first 0x20000 bytes of a merged image: 0xFF padding up to the
@@ -150,6 +210,7 @@ class FirmwareUpdater {
   /// image; falls back to the application-only OTA image when the APK was
   /// staged without the merged head.
   static Future<UsbFirmwareImage> usbImageFor(String? model) async {
+    if (model == 'tf811') throw UnsupportedError('TF811 requires OTA');
     final app = await imageFor(model);
     try {
       final head = await rootBundle.load(headAssetFor(model));
@@ -243,15 +304,24 @@ class FirmwareUpdater {
   Future<bool> run({String host = defaultHost, String? model}) async {
     final url = 'http://$host/ota';
     try {
-      final bytes = (await rootBundle.load(assetFor(model))).buffer.asUint8List();
+      final bytes = await imageFor(model);
+      final tf = model=='tf811';
+      if (tf) {
+        final current = await tfProbe(host);
+        if (current == null || current >= tfBuild(bytes)) {
+          _emit(UpdatePhase.error, messageKey:'fw.ota.rejected');
+          return false;
+        }
+      }
       _emit(UpdatePhase.uploading, progress: 0,
           messageKey: 'fw.ota.uploading.wifi',
           args: {'size': (bytes.length / 1024).round().toString()});
-      final ok = await _post(url, bytes);
+      final ok = await _post(url, bytes, tf);
       if (!ok) {
         _emit(UpdatePhase.error, messageKey: 'fw.ota.rejected');
         return false;
       }
+      if (tf) await _confirmBuild(tfBuild(bytes),host:host);
       _emit(UpdatePhase.done, messageKey: 'fw.done');
       return true;
     } catch (e) {
@@ -273,6 +343,7 @@ class FirmwareUpdater {
       // The flash runs in the background isolate that owns the BLE link: it
       // loads the bundled image, hashes it and streams it. We just relay its
       // progress / verify / result over the port.
+      final remote = BleProxy.instance.savedRemoteId;
       final res = await BleProxy.instance.bleOta(
         model,
         onUpload: (f) => _emit(UpdatePhase.uploading, progress: f),
@@ -283,6 +354,7 @@ class FirmwareUpdater {
         _emit(UpdatePhase.error, messageKey: res.errorKey ?? 'fw.ota.blefail');
         return false;
       }
+      if (model=='tf811') await _confirmBuild(tfBuild(await imageFor(model)),remote:remote);
       _emit(UpdatePhase.done, messageKey: 'fw.done');
       return true;
     } catch (e) {
@@ -291,11 +363,12 @@ class FirmwareUpdater {
     }
   }
 
-  Future<bool> _post(String url, List<int> bytes) async {
+  Future<bool> _post(String url, List<int> bytes, bool tf) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     try {
       final req = await client.postUrl(Uri.parse(url));
+      req.followRedirects = false;
       req.headers.contentType = ContentType('application', 'octet-stream');
       req.contentLength = bytes.length;
 
@@ -313,7 +386,7 @@ class FirmwareUpdater {
       final resp = await req.close().timeout(const Duration(seconds: 60));
       final body = await resp.transform(utf8.decoder).join();
       return resp.statusCode == 200 &&
-          body.toLowerCase().contains('rebooting');
+          (tf ? body.contains('Signed package accepted') : body.toLowerCase().contains('rebooting'));
     } finally {
       client.close(force: true);
     }

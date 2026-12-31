@@ -28,6 +28,7 @@ echo "Checking hci0 firmware and powering on Bluetooth/BLE..."
 pi 'dmesg | grep -i -e BCM4345 -e hci0 | tail -n 12
 bluetoothctl power on || true
 bluetoothctl system-alias SuperVESC-AA || true
-bluetoothctl pairable on || true
+bluetoothctl pairable off || true
+bluetoothctl discoverable-timeout 0 || true
 bluetoothctl discoverable on || true
 bluetoothctl show || true'

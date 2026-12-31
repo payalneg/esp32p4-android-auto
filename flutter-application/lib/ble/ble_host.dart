@@ -194,7 +194,7 @@ class BleTaskHandler extends TaskHandler {
       return;
     }
     final info = await _ble.readOtaInfo();
-    if (info == null || gen != _fwOfferGen) return;
+    if (info == null || info.model == "tf811" || gen != _fwOfferGen) return;
     if (_ble.currentState != BleConnState.connected) return;
 
     final model = info.model ?? FirmwareUpdater.defaultModel;
@@ -699,6 +699,13 @@ class BleTaskHandler extends TaskHandler {
     _otaInProgress = true;
     try {
       final image = await FirmwareUpdater.imageFor(model);
+      if (model=='tf811') {
+        final info = await _ble.readOtaInfo();
+        final current = int.tryParse(RegExp(r'^TF811-([0-9]+)$').firstMatch(info?.version ?? '')?.group(1) ?? '');
+        if (info?.model!='tf811' || current==null || current<4 || current>=FirmwareUpdater.tfBuild(image)) {
+          throw StateError('Wrong TF811 profile or version');
+        }
+      }
       final digest = Uint8List.fromList(sha256.convert(image).bytes);
       // Progress fires once per BLE chunk — ~9 000 times per image. Each
       // IPC hop to the UI isolate is a platform-channel message and a
@@ -709,6 +716,7 @@ class BleTaskHandler extends TaskHandler {
       final res = await _ble.bleOta(
         image,
         digest,
+        tf811: model=='tf811',
         onUpload: (f) {
           final now = DateTime.now();
           if (f < 1.0 &&

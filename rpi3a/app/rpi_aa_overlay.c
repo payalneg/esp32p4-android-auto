@@ -1,10 +1,14 @@
+#include <string.h>
 #include "rpi_aa_overlay.h"
+#include "debug_overlay.h"
 #include "rpi_fbdev.h"
+#include "rpi_tick.h"
 #include "rpi_vesc.h"
 #include "settings_wrapper.h"
 #include "lvgl/lvgl.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,6 +47,7 @@ typedef struct {
     uint32_t h;
     uint32_t stride;
     bool     flip;
+    aa_overlay_backup_t *backup;
 } ovl_ctx_t;
 
 static inline void blend_pixel(const ovl_ctx_t *c, int ux, int uy,
@@ -53,7 +58,20 @@ static inline void blend_pixel(const ovl_ctx_t *c, int ux, int uy,
 
     uint32_t ox = c->flip ? (c->w - 1U - (uint32_t)ux) : (uint32_t)ux;
     uint32_t oy = c->flip ? (c->h - 1U - (uint32_t)uy) : (uint32_t)uy;
+    /* Keep backup indexed in 800-wide linear blocks even for CW output. */
+    if (c->backup && c->backup->portrait) {
+        uint32_t pos = ox*480u + (479u-oy);
+        ox = pos%800u; oy = pos/800u;
+    }
     uint32_t *dst = (uint32_t *)(c->fb + oy * c->stride) + ox;
+    if (c->backup) {
+        unsigned block = ox / 32;
+        uint32_t bit = 1u << block;
+        if (!(c->backup->mask[oy] & bit)) {
+            memcpy(&c->backup->saved[oy][block*32], dst-(ox%32), 32*sizeof(*dst));
+            c->backup->mask[oy] |= bit;
+        }
+    }
 
     if (alpha == 255) {
         *dst = 0xFF000000U | rgb;
@@ -227,11 +245,110 @@ static void draw_battery_icon(const ovl_ctx_t *c, int x, int y, int pct)
     fill_rect(c, x + BATT_W, tip_y, BATT_TIP_W, BATT_TIP_H, COL_TEXT, GLOBAL_ALPHA);
 }
 
-void rpi_aa_overlay_draw(uint8_t *fb, uint32_t fb_w, uint32_t fb_h, uint32_t stride)
+/* Top-swipe quick action bar geometry (800x480 logical coords) */
+#define TOP_BAR_H       78
+#define BTN_Y0          12
+#define BTN_H           54
+#define BTN_DASH_X0     12
+#define BTN_DASH_W      180
+#define BTN_DISC_X0     578
+#define BTN_DISC_W      210
+#define DIM_LEFT        229
+#define DIM_RIGHT       541
+#define DIM_MIN         5
+
+/* Called only from the input thread. A drag stays captured outside the track. */
+bool rpi_aa_overlay_dim_drag(int x, int y, bool begin)
+{
+    if (begin && (x < DIM_LEFT-20 || x > DIM_RIGHT+20 || y < 0 || y >= TOP_BAR_H))
+        return false;
+    if (x < DIM_LEFT) x = DIM_LEFT;
+    if (x > DIM_RIGHT) x = DIM_RIGHT;
+    int span = DIM_RIGHT - DIM_LEFT;
+    int pct = DIM_MIN + ((x-DIM_LEFT)*(100-DIM_MIN) + span/2)/span;
+    if (pct != settings_wrapper_get_brightness())
+        settings_wrapper_set_brightness((uint8_t)pct);
+    return true;
+}
+
+static _Atomic uint32_t s_bar_until_ms = 0;
+
+void rpi_aa_overlay_show_bar(uint32_t duration_ms)
+{
+    uint32_t until = rpi_tick_ms() + duration_ms;
+    s_bar_until_ms = until ? until : 1;
+}
+
+void rpi_aa_overlay_hide_bar(void)
+{
+    s_bar_until_ms = 0;
+}
+
+bool rpi_aa_overlay_bar_visible(void)
+{
+    uint32_t until = s_bar_until_ms;
+    if (until == 0) return false;
+    if ((int32_t)(until - rpi_tick_ms()) <= 0) {
+        s_bar_until_ms = 0;
+        return false;
+    }
+    return true;
+}
+
+int rpi_aa_overlay_bar_hit(uint16_t x, uint16_t y)
+{
+    if (!rpi_aa_overlay_bar_visible()) return 0;
+    if (y >= BTN_Y0 && y < BTN_Y0 + BTN_H) {
+        if (x >= BTN_DASH_X0 && x < BTN_DASH_X0 + BTN_DASH_W) return 1;
+        if (x >= BTN_DISC_X0 && x < BTN_DISC_X0 + BTN_DISC_W) return 2;
+    }
+    return 0;
+}
+
+static void draw_action_button(const ovl_ctx_t *c, int x, int y, int w, int h,
+                               uint32_t bg_rgb, const char *label)
+{
+    /* Subtle 1px border + solid button fill */
+    fill_rect(c, x - 1, y - 1, w + 2, h + 2, 0xD0DCE8u, 200);
+    fill_rect(c, x, y, w, h, bg_rgb, 240);
+
+    const lv_font_t *f = &lv_font_montserrat_22;
+    int tw = measure_text(f, label);
+    int tx = x + (w - tw) / 2;
+    int ty = y + (h - (int)f->line_height) / 2;
+    draw_text_with_halo(c, f, tx, ty, label);
+}
+
+static void draw_top_action_bar(const ovl_ctx_t *c)
+{
+    if (!rpi_aa_overlay_bar_visible()) return;
+    fill_rect(c, 0, 0, USER_W, TOP_BAR_H, 0x0B0F17u, 220);
+    fill_rect(c, 0, TOP_BAR_H - 2, USER_W, 2, 0x334155u, 220);
+    draw_action_button(c, BTN_DASH_X0, BTN_Y0, BTN_DASH_W, BTN_H, 0x1F6FEBu, "Dashboard");
+    draw_action_button(c, BTN_DISC_X0, BTN_Y0, BTN_DISC_W, BTN_H, 0xDC2626u, "Disconnect AA");
+    int pct = settings_wrapper_get_brightness();
+    if (pct < DIM_MIN) pct = DIM_MIN;
+    if (pct > 100) pct = 100;
+    int x = DIM_LEFT + ((pct-DIM_MIN)*(DIM_RIGHT-DIM_LEFT)+47)/(100-DIM_MIN);
+    char value[8];
+    snprintf(value, sizeof value, "%d%%", pct);
+    const lv_font_t *font = &lv_font_montserrat_22;
+    draw_text_with_halo(c, font, DIM_LEFT, 5, "Brightness");
+    draw_text_with_halo(c, font, DIM_RIGHT-measure_text(font,value), 5, value);
+    fill_rect(c, DIM_LEFT, 48, DIM_RIGHT-DIM_LEFT, 8, 0x475569u, 255);
+    fill_rect(c, DIM_LEFT, 48, x-DIM_LEFT, 8, 0x38BDF8u, 255);
+    for (int dy=-13; dy<=13; ++dy) {
+        int dx = (int)sqrtf((float)(169-dy*dy));
+        fill_rect(c, x-dx, 52+dy, 2*dx+1, 1, 0xF8FAFCu, 255);
+    }
+}
+
+static void draw_impl(uint8_t *fb, uint32_t fb_w, uint32_t fb_h, uint32_t stride, aa_overlay_backup_t *backup)
 {
     if (!fb || fb_w < USER_W || fb_h < USER_H) return;
 
     ovl_ctx_t ctx = {
+        .backup = backup,
         .fb = fb, .w = fb_w, .h = fb_h, .stride = stride,
         .flip = rpi_fbdev_get_flip()
     };
@@ -296,5 +413,36 @@ void rpi_aa_overlay_draw(uint8_t *fb, uint32_t fb_w, uint32_t fb_h, uint32_t str
     if (batt_valid) {
         xt += 1;
         draw_text_with_halo(&ctx, sml, xt, sml_top, "%");
+    }
+
+    draw_top_action_bar(&ctx);
+    char fps[DEBUG_OVERLAY_LINE_LEN], ram[DEBUG_OVERLAY_LINE_LEN];
+    if (debug_overlay_video_text(fps, ram)) {
+        int y = DEBUG_OVERLAY_Y + (rpi_aa_overlay_bar_visible() ? TOP_BAR_H : 0);
+        const lv_font_t *font = &lv_font_montserrat_14;
+        fill_rect(&ctx, DEBUG_OVERLAY_X, y, DEBUG_OVERLAY_W, DEBUG_OVERLAY_H, 0, DEBUG_OVERLAY_ALPHA);
+        draw_text_with_halo(&ctx, font, DEBUG_OVERLAY_X + DEBUG_OVERLAY_PAD, y + DEBUG_OVERLAY_PAD, fps);
+        draw_text_with_halo(&ctx, font, DEBUG_OVERLAY_X + DEBUG_OVERLAY_PAD, y + DEBUG_OVERLAY_PAD + font->line_height, ram);
+    }
+}
+
+void rpi_aa_overlay_draw(uint8_t *fb, uint32_t fb_w, uint32_t fb_h, uint32_t stride)
+{
+    draw_impl(fb, fb_w, fb_h, stride, NULL);
+}
+
+void rpi_aa_overlay_save_draw(uint32_t *pixels, aa_overlay_backup_t *backup)
+{
+    memset(backup->mask, 0, sizeof backup->mask);
+    draw_impl((uint8_t*)pixels, 800, 480, 3200, backup);
+}
+
+void rpi_aa_overlay_restore(uint32_t *pixels, const aa_overlay_backup_t *backup)
+{
+    for (unsigned y=0; y<480; y++) {
+        for (unsigned bits=backup->mask[y]; bits; bits &= bits-1) {
+            unsigned x=32u*__builtin_ctz(bits);
+            memcpy(pixels+y*800+x, &backup->saved[y][x], 32*sizeof(*pixels));
+        }
     }
 }

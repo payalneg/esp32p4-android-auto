@@ -131,9 +131,7 @@ case "$1" in
         # Background Bluetooth Classic + BLE bring-up (starts immediately in parallel with Wi-Fi)
         (
             if [ -x /usr/bin/bluetoothctl ]; then
-                # Derive a stable public BDADDR for BT Classic (AA) from wlan0 MAC (last byte ^ 0x01),
-                # and a separate LE Static Random address (top two bits = 11) for BLE (SuperVESCDisplay)
-                # so Android sees BLE and Android Auto Classic as two completely separate devices.
+                # Share one public address between Classic and BLE (wlan0 MAC, last byte ^ 1).
                 BDADDR="B8:27:EB:F0:1D:74"
                 if [ -r /sys/class/net/wlan0/address ]; then
                     WMAC="$(cat /sys/class/net/wlan0/address)"
@@ -142,11 +140,6 @@ case "$1" in
                     NEXT="$(printf '%02X' $(( (0x$LAST ^ 1) & 0xFF )))"
                     BDADDR="$(echo "${PREFIX}:${NEXT}" | tr 'a-f' 'A-F')"
                 fi
-                B0="$(echo "$BDADDR" | cut -d: -f1)"
-                REST="$(echo "$BDADDR" | cut -d: -f2-6)"
-                LE_B0="$(printf '%02X' $(( (0x$B0 | 0xC0) & 0xFF )))"
-                LE_ADDR="${LE_B0}:${REST}"
-
                 # Wait up to 30s for BCM4345C0.hcd / BCM43430A1.hcd patch upload to finish
                 # and for bluetoothd to register the configured controller.
                 i=0
@@ -160,12 +153,13 @@ case "$1" in
                 done
 
                 bluetoothctl mgmt.power off >/dev/null 2>&1 || true
-                bluetoothctl mgmt.static-addr "$LE_ADDR" >/dev/null 2>&1 || true
+                bluetoothctl mgmt.static-addr 00:00:00:00:00:00 >/dev/null 2>&1 || true
                 bluetoothctl mgmt.power on >/dev/null 2>&1 || true
                 bluetoothctl system-alias "SuperVESCDisplay" >/dev/null 2>&1 || true
                 bluetoothctl pairable off >/dev/null 2>&1 || true
                 bluetoothctl discoverable-timeout 0 >/dev/null 2>&1 || true
                 bluetoothctl discoverable off >/dev/null 2>&1 || true
+                bluetoothctl mgmt.connectable on >/dev/null 2>&1 || true
             fi
         ) &
         echo "OK"

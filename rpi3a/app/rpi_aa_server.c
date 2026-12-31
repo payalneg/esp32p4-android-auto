@@ -1,9 +1,12 @@
 #define _DEFAULT_SOURCE
 #include "rpi_aa_server.h"
+#include "rpi_aa_bt.h"
 #include "aa_frame.h"
 #include "aa_proto.h"
 #include "rpi_fbdev.h"
 #include "touch_input.h"
+#include "projection_owner.h"
+#include "rpi_h264_session.h"
 
 #ifdef RPI_HAVE_MBEDTLS
 #include "aa_handshake.h"
@@ -49,10 +52,15 @@ static void handle_client(int cfd)
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
 #ifdef RPI_HAVE_MBEDTLS
+    if (!projection_try_acquire(PROJECTION_ANDROID_AUTO)) {
+        close(cfd);
+        return;
+    }
     set_status("Phone connected on :5288 — running AAP/TLS handshake...");
     aa_tls_t tls;
     esp_err_t err = aa_handshake_run(cfd, &tls);
     if (err != ESP_OK) {
+        projection_release(PROJECTION_ANDROID_AUTO);
         set_status("AAP/TLS handshake failed — listening on :5288");
         close(cfd);
         return;
@@ -60,14 +68,20 @@ static void handle_client(int cfd)
 
     set_status("Android Auto session active (TLS + H.264)");
     s_session_active = true;
+    rpi_aa_manual_done();
     rpi_fbdev_set_video_active(true);
     touch_input_set_mode(TOUCH_MODE_AA);
 
     aa_service_run(cfd, &tls);
 
+    if (aa_service_peer_requested_shutdown()) {
+        rpi_aa_manual_done();
+    }
     s_session_active = false;
     touch_input_set_mode(TOUCH_MODE_LVGL);
     rpi_fbdev_set_video_active(false);
+    rpi_h264_reset_session();
+    projection_release(PROJECTION_ANDROID_AUTO);
     aa_tls_deinit(&tls);
     close(cfd);
     set_status("Session ended — listening on TCP :5288");
@@ -149,7 +163,8 @@ static void *aa_listen_thread(void *arg)
 
         int cfd = accept(lfd, NULL, NULL);
         if (cfd >= 0) {
-            handle_client(cfd);
+            if (rpi_aa_manual_window()) handle_client(cfd);
+            else close(cfd);
         }
     }
 
@@ -174,6 +189,14 @@ void rpi_aa_server_stop(void)
         pthread_join(s_tid, NULL);
         s_started = false;
     }
+}
+
+void rpi_aa_server_disconnect(void)
+{
+    rpi_aa_manual_done();
+#ifdef RPI_HAVE_MBEDTLS
+    aa_service_request_disconnect();
+#endif
 }
 
 const char *rpi_aa_server_status(void)

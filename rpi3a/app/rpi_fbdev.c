@@ -1,3 +1,4 @@
+#include "debug_overlay.h"
 #include "rpi_fbdev.h"
 #include "nav_screen.h"
 
@@ -198,6 +199,7 @@ static void fbdev_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t
 
     if (lv_disp_flush_is_last(drv)) {
         s_frame_count++;
+        debug_overlay_note_ui_frame();
     }
     lv_disp_flush_ready(drv);
     if (nav_screen_active()) {
@@ -233,6 +235,20 @@ uint8_t *rpi_fbdev_get_mem(uint32_t *out_w, uint32_t *out_h, uint32_t *out_strid
     if (out_h) *out_h = s_yres;
     if (out_stride) *out_stride = s_line_len;
     return s_fb_mem;
+}
+
+bool rpi_fbdev_present_video(const uint32_t *pixels, uint32_t w, uint32_t h)
+{
+    if (!pixels || !s_fb_mem || !w || !h || !s_xres || !s_yres || !s_video_active ||
+        s_line_len < (uint64_t)s_xres*4 || (uint64_t)s_line_len*s_yres > s_fb_size) return false;
+    for (uint32_t y=0; y<s_yres; ++y) {
+        if (!s_video_active) return false;
+        uint32_t *dst=(uint32_t *)(s_fb_mem+(size_t)y*s_line_len);
+        const uint32_t *src=pixels+(size_t)((uint64_t)y*h/s_yres)*w;
+        if (w == s_xres) memcpy(dst,src,w*4u);
+        else for (uint32_t x=0; x<s_xres; ++x) dst[x]=src[(uint64_t)x*w/s_xres];
+    }
+    return true;
 }
 
 void rpi_fbdev_set_video_active(bool active)

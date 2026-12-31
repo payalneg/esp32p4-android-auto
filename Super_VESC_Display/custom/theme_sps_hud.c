@@ -1114,11 +1114,6 @@ static lv_obj_t *sps_create(void)
     lv_label_set_long_mode(s.nav_lbl, LV_LABEL_LONG_DOT);
     lv_obj_add_flag(s.nav_box, LV_OBJ_FLAG_HIDDEN);
 
-    /* Optional FPS readout (top-right corner of center stage, shown when Settings -> Show FPS is ON) */
-    s.fps_lbl = mk_lbl(scr, "", &lv_font_Orbitron_SemiBold_12, SPS_MUTED,
-                       520, 84, 82, LV_TEXT_ALIGN_RIGHT);
-    lv_obj_add_flag(s.fps_lbl, LV_OBJ_FLAG_HIDDEN);
-
     /* Invisible brightness drag slider over the center speed stage (toggled by Settings) */
     s.bright_slider = lv_slider_create(scr);
     lv_obj_set_pos(s.bright_slider, 198, 86);

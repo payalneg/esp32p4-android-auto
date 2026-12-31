@@ -1,0 +1,342 @@
+--- a/rpi3a/app/main.c
++++ b/rpi3a/app/main.c
+@@ -81,8 +81,12 @@
+ }
+ #endif
+ 
++extern int tf_start811(void);
++extern void tf_restart811(void);
++extern void http_start811(void);
+ int main(int argc, char **argv)
+ {
++    tf_start811();
+     (void)argc;
+     (void)argv;
+ 
+@@ -165,12 +169,11 @@
+     fprintf(stderr, "vesc-display (%s): UI initialized (%d themes, active=%u)\n",
+             rpi_get_board_model(), dashboard_theme_count(), saved_theme);
+ 
++    http_start811();
+     bool boot_confirmed = false;
+     while (s_running && !rpi_ota_restart_requested()) {
+         if (!boot_confirmed && rpi_tick_ms() >= 5000U) {
+-            #ifndef TF811_PORT
+             rpi_ota_confirm_boot();
+-            #endif
+             boot_confirmed = true;
+         }
+         uint32_t wait_ms = lv_timer_handler();
+@@ -204,6 +207,7 @@
+ #endif
+     rpi_evdev_deinit();
+     rpi_fbdev_deinit();
++    if(exit_code==42) tf_restart811();
+     return exit_code;
+ }
+ 
+--- a/rpi3a/app/rpi_ota.c
++++ b/rpi3a/app/rpi_ota.c
+@@ -24,7 +24,7 @@
+ #define BIN_PREV_PATH "/usr/bin/vesc-display.prev"
+ #define PENDING_FLAG  "/vescfs/.ota_pending"
+ 
+-#define OTA_MAX_SIZE  (16U * 1024U * 1024U)
++#define OTA_MAX_SIZE  524288U
+ 
+ /* BLE OTA wire protocol (mirrors main/ble_ota.c & flutter ble_ota.dart) */
+ #define OTA_OP_BEGIN     0x01
+@@ -66,221 +66,7 @@
+     if (out && sz > 0) snprintf(out, sz, "%s", msg ? msg : "unknown error");
+ }
+ 
+-void rpi_ota_confirm_boot(void)
+-{
+-    if (access(PENDING_FLAG, F_OK) == 0) {
+-        unlink(PENDING_FLAG);
+-        fprintf(stderr, "rpi_ota: boot confirmed (cleared %s)\n", PENDING_FLAG);
+-    }
+-}
+-
+-bool rpi_ota_restart_requested(void)
+-{
+-    return s_restart_req;
+-}
+-
+-bool rpi_ota_has_previous(void)
+-{
+-    return access(BIN_PREV_PATH, X_OK) == 0;
+-}
+-
+-static bool is_valid_aarch64_elf(const uint8_t *b, size_t n)
+-{
+-    if (!b || n < 64) return false;
+-    /* \x7fELF, EI_CLASS=2 (64-bit), EI_DATA=1 (LE), e_machine=183 (EM_AARCH64) */
+-    if (b[0] != 0x7F || b[1] != 'E' || b[2] != 'L' || b[3] != 'F') return false;
+-    if (b[4] != 2 || b[5] != 1) return false;
+-    uint16_t mach = (uint16_t)(b[18] | ((uint16_t)b[19] << 8));
+-    return mach == 183;
+-}
+-
+-static int copy_file_atomic(const char *src, const char *dst)
+-{
+-    int in = open(src, O_RDONLY);
+-    if (in < 0) return -1;
+-    char tmp[128];
+-    snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+-    int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+-    if (out < 0) { close(in); return -1; }
+-    uint8_t buf[16384];
+-    ssize_t r;
+-    int rc = 0;
+-    while ((r = read(in, buf, sizeof buf)) > 0) {
+-        ssize_t off = 0;
+-        while (off < r) {
+-            ssize_t w = write(out, buf + off, (size_t)(r - off));
+-            if (w <= 0) { rc = -1; break; }
+-            off += w;
+-        }
+-        if (rc < 0) break;
+-    }
+-    if (r < 0) rc = -1;
+-    fsync(out);
+-    close(out);
+-    close(in);
+-    if (rc == 0) {
+-        chmod(tmp, 0755);
+-        if (rename(tmp, dst) != 0) rc = -1;
+-    }
+-    if (rc != 0) unlink(tmp);
+-    return rc;
+-}
+-
+-static uint8_t *maybe_gunzip(const uint8_t *in, size_t in_len, size_t *out_len)
+-{
+-    if (in_len < 2 || in[0] != 0x1F || in[1] != 0x8B) {
+-        return NULL;
+-    }
+-    z_stream strm;
+-    memset(&strm, 0, sizeof strm);
+-    if (inflateInit2(&strm, 16 + MAX_WBITS) != Z_OK) return NULL;
+-
+-    size_t cap = in_len * 3;
+-    if (cap < 256 * 1024) cap = 256 * 1024;
+-    if (cap > OTA_MAX_SIZE) cap = OTA_MAX_SIZE;
+-    uint8_t *out = (uint8_t *)malloc(cap);
+-    if (!out) { inflateEnd(&strm); return NULL; }
+-
+-    strm.next_in = (Bytef *)in;
+-    strm.avail_in = (uInt)in_len;
+-    size_t total = 0;
+-
+-    int ret = Z_OK;
+-    while (ret != Z_STREAM_END) {
+-        if (total == cap) {
+-            if (cap >= OTA_MAX_SIZE) { ret = Z_MEM_ERROR; break; }
+-            size_t ncap = cap * 2;
+-            if (ncap > OTA_MAX_SIZE) ncap = OTA_MAX_SIZE;
+-            uint8_t *nb = (uint8_t *)realloc(out, ncap);
+-            if (!nb) { ret = Z_MEM_ERROR; break; }
+-            out = nb;
+-            cap = ncap;
+-        }
+-        strm.next_out = out + total;
+-        strm.avail_out = (uInt)(cap - total);
+-        ret = inflate(&strm, Z_NO_FLUSH);
+-        if (ret != Z_OK && ret != Z_STREAM_END) break;
+-        total = cap - strm.avail_out;
+-    }
+-    inflateEnd(&strm);
+-    if (ret != Z_STREAM_END) {
+-        free(out);
+-        return NULL;
+-    }
+-    *out_len = total;
+-    return out;
+-}
+-
+-int rpi_ota_install_buffer(const uint8_t *buf, size_t len,
+-                           const uint8_t *expected_sha256,
+-                           char *err_msg, size_t err_sz)
+-{
+-    if (!buf || len < 64 || len > OTA_MAX_SIZE) {
+-        set_err(err_msg, err_sz, "invalid firmware size");
+-        return OTA_ERR_SIZE;
+-    }
+-
+-#ifdef RPI_HAVE_MBEDTLS
+-    if (expected_sha256) {
+-        uint8_t got[32];
+-        mbedtls_sha256(buf, len, got, 0);
+-        if (memcmp(got, expected_sha256, 32) != 0) {
+-            set_err(err_msg, err_sz, "SHA-256 mismatch");
+-            return OTA_ERR_SHA;
+-        }
+-    }
+-#else
+-    (void)expected_sha256;
+-#endif
+-
+-    size_t elf_len = len;
+-    const uint8_t *elf_buf = buf;
+-    uint8_t *unzipped = maybe_gunzip(buf, len, &elf_len);
+-    if (unzipped) {
+-        elf_buf = unzipped;
+-        fprintf(stderr, "rpi_ota: decompressed gzip %zu -> %zu bytes\n", len, elf_len);
+-    }
+-
+-    if (!is_valid_aarch64_elf(elf_buf, elf_len)) {
+-        free(unzipped);
+-        set_err(err_msg, err_sz, "not a valid AArch64 Linux binary (ELF)");
+-        return OTA_ERR_END;
+-    }
+-
+-    int fd = open(BIN_NEW_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+-    if (fd < 0) {
+-        free(unzipped);
+-        set_err(err_msg, err_sz, "cannot write " BIN_NEW_PATH);
+-        return OTA_ERR_WRITE;
+-    }
+-    size_t off = 0;
+-    while (off < elf_len) {
+-        ssize_t w = write(fd, elf_buf + off, elf_len - off);
+-        if (w <= 0) {
+-            close(fd);
+-            unlink(BIN_NEW_PATH);
+-            free(unzipped);
+-            set_err(err_msg, err_sz, "write error (disk full?)");
+-            return OTA_ERR_WRITE;
+-        }
+-        off += (size_t)w;
+-    }
+-    fsync(fd);
+-    close(fd);
+-    chmod(BIN_NEW_PATH, 0755);
+-    free(unzipped);
+-
+-    /* Backup current binary to .prev for A/B rollback */
+-    if (access(BIN_PATH, F_OK) == 0) {
+-        if (copy_file_atomic(BIN_PATH, BIN_PREV_PATH) != 0) {
+-            fprintf(stderr, "rpi_ota: warning: failed to backup %s -> %s\n", BIN_PATH, BIN_PREV_PATH);
+-        }
+-    }
+-
+-    /* Mark pending OTA so S90vesc-display auto-rolls back if new binary crashes on boot */
+-    FILE *pf = fopen(PENDING_FLAG, "w");
+-    if (pf) {
+-        fprintf(pf, "pending\n");
+-        fflush(pf);
+-        fsync(fileno(pf));
+-        fclose(pf);
+-    }
+-
+-    if (rename(BIN_NEW_PATH, BIN_PATH) != 0) {
+-        unlink(BIN_NEW_PATH);
+-        unlink(PENDING_FLAG);
+-        set_err(err_msg, err_sz, "atomic rename failed");
+-        return OTA_ERR_BOOT;
+-    }
+-    sync();
+-
+-    fprintf(stderr, "rpi_ota: installed new %s (%zu bytes), scheduling restart\n", BIN_PATH, elf_len);
+-    s_restart_req = true;
+-    return 0;
+-}
+-
+-int rpi_ota_rollback(char *err_msg, size_t err_sz)
+-{
+-    if (!rpi_ota_has_previous()) {
+-        set_err(err_msg, err_sz, "no previous firmware backup");
+-        return OTA_ERR_NO_PART;
+-    }
+-    if (copy_file_atomic(BIN_PREV_PATH, BIN_NEW_PATH) != 0) {
+-        set_err(err_msg, err_sz, "failed to stage previous firmware");
+-        return OTA_ERR_WRITE;
+-    }
+-    if (rename(BIN_NEW_PATH, BIN_PATH) != 0) {
+-        unlink(BIN_NEW_PATH);
+-        set_err(err_msg, err_sz, "failed to swap previous firmware");
+-        return OTA_ERR_BOOT;
+-    }
+-    unlink(PENDING_FLAG);
+-    sync();
+-    fprintf(stderr, "rpi_ota: rolled back to %s, scheduling restart\n", BIN_PREV_PATH);
+-    s_restart_req = true;
+-    return 0;
+-}
+-
++#include "tf811_ota.inc"
+ /* ---------------- BLE OTA wire protocol ---------------- */
+ 
+ static void ble_notify(uint8_t st, uint32_t detail)
+@@ -327,6 +113,21 @@
+     if (!data || len == 0) return;
+     uint8_t op = data[0];
+ 
++    /* Offset-checked ATT writes with response. A lost ACK can be retried. */
++    if(op==4 && len>5) {
++        uint32_t off=le811(data+1);
++        pthread_mutex_lock(&s_lock);
++        uint32_t pos=s_ble_recv;
++        bool active=s_ble_active;
++        pthread_mutex_unlock(&s_lock);
++        if(!active){ble_notify(OTA_ST_ERROR,OTA_ERR_PROTO);return;}
++        if(off==pos) rpi_ota_ble_data_write(data+5,len-5);
++        pthread_mutex_lock(&s_lock);
++        pos=s_ble_recv;
++        pthread_mutex_unlock(&s_lock);
++        if(pos%8192==0 || off+len-5!=pos)ble_notify(OTA_ST_PROGRESS,pos);
++        return;
++    }
+     if (op == OTA_OP_BEGIN) {
+         if (len < OTA_BEGIN_LEN) {
+             ble_notify(OTA_ST_ERROR, OTA_ERR_PROTO);
+--- a/rpi3a/app/rpi_ble_gatt.c
++++ b/rpi3a/app/rpi_ble_gatt.c
+@@ -1,3 +1,5 @@
++#include <ifaddrs.h>
++#include <arpa/inet.h>
+ #define _DEFAULT_SOURCE
+ #include "rpi_ble_gatt.h"
+ #include "rpi_aa_identity.h"
+@@ -860,32 +862,15 @@
+             int len = 1;
+             if (strcmp(path, APP_ROOT "/svc1/chr4") == 0) {
+                 /* NB_OTA_INFO (0006): "<ip>\n<port>\n<ssid>\n<password>\n<version>\n<board-model>" */
+-                char ssid[64] = "AAHU-RPI3";
+-                char pass[64] = "12345678";
+-                FILE *f = fopen("/etc/vesc-display/aa-wifi.conf", "r");
+-                if (f) {
+-                    char line[128];
+-                    while (fgets(line, sizeof(line), f)) {
+-                        size_t l = strlen(line);
+-                        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+-                        if (strncmp(line, "SSID=", 5) == 0 && line[5]) {
+-                            snprintf(ssid, sizeof(ssid), "%s", line + 5);
+-                        } else if (strncmp(line, "PASS=", 5) == 0 && line[5]) {
+-                            snprintf(pass, sizeof(pass), "%s", line + 5);
+-                        } else if (strncmp(line, "PASSWORD=", 9) == 0 && line[9]) {
+-                            snprintf(pass, sizeof(pass), "%s", line + 9);
+-                        }
+-                    }
+-                    fclose(f);
++                char ip[16]="0.0.0.0";
++                struct ifaddrs *ifs=NULL;
++                if(getifaddrs(&ifs)==0){
++                  for(struct ifaddrs *it=ifs; it; it=it->ifa_next)
++                    if(it->ifa_addr && it->ifa_addr->sa_family==AF_INET && !strcmp(it->ifa_name,"wlan0"))
++                      inet_ntop(AF_INET,&((struct sockaddr_in*)it->ifa_addr)->sin_addr,ip,sizeof ip);
++                  freeifaddrs(ifs);
+                 }
+-                const char *ver =
+-#ifdef RPI_APP_VERSION
+-                    RPI_APP_VERSION;
+-#else
+-                    "1.4.4-rpi3a";
+-#endif
+-                int n = snprintf((char *)buf, sizeof(buf), "192.168.4.1\n80\n%s\n%s\n%s\nrpi3a",
+-                                 ssid, pass, ver);
++                int n=snprintf((char*)buf,sizeof buf,"%s\n80\n\n\nTF811-%d\ntf811",ip,TF_BUILD);
+                 len = (n > 0 && n < (int)sizeof(buf)) ? n : (int)sizeof(buf) - 1;
+             } else if (strcmp(path, APP_ROOT "/svc1/chr11") == 0) {
+                 /* NB_BATTERY (000D): [ver=1, flags, soc, rsv, u16 v*100, u16 ah*100] */

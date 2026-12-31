@@ -128,7 +128,10 @@ idf_component_register(
         "${SVD_ROOT}/custom"
     REQUIRES
         lvgl__lvgl
+    PRIV_INCLUDE_DIRS
+        "../pal/include"
     PRIV_REQUIRES
+          pal
         esp_timer
         esp_partition
         dev_settings

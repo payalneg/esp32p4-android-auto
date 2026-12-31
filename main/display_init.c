@@ -1,5 +1,6 @@
 #include "boot_guard.h"
 #include "display_init.h"
+#include "debug_overlay.h"
 
 #include "sdkconfig.h"
 
@@ -59,6 +60,7 @@ static void display_monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px
 {
     (void)drv;
     s_flush_seq++;
+    debug_overlay_note_ui_frame();
 #if CONFIG_NAV_ENABLE
     nav_screen_refresh_complete();
 #endif

@@ -13,7 +13,7 @@ pkg_check_modules(PKG_LIBDRM REQUIRED libdrm)
 
 add_executable (gui_guider ${SOURCES})
 target_link_libraries (gui_guider PUBLIC lvgl lv_drivers ${PKG_WAYLAND_LIBRARIES} ${PKG_LIBDRM_LIBRARIES})
-target_include_directories(gui_guider PRIVATE generated custom generated/guider_customer_fonts generated/guider_fonts generated/images)
+target_include_directories(gui_guider PRIVATE generated custom generated/guider_customer_fonts generated/guider_fonts generated/images ../components/pal/include)
 
 install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/gui_guider DESTINATION bin)
 

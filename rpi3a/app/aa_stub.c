@@ -20,6 +20,7 @@ static lv_obj_t *s_aa_screen = NULL;
 static bool      s_in_aa_mode = false;
 static bool      s_in_nav_mode = false;
 static int       s_last_state = -1;
+static int       s_last_saved = -2;
 static char      s_last_detail[160] = "";
 
 static void sync_idle_screen_cb(lv_timer_t *t)
@@ -28,28 +29,37 @@ static void sync_idle_screen_cb(lv_timer_t *t)
     bool aa_live   = rpi_aa_server_is_connected();
     bool bt_conn   = rpi_aa_bt_is_connecting();
     bool bt_pair   = rpi_aa_bt_is_pairing();
-    bool wifi_dbg  = rpi_wifi_sta_is_enabled();
+    bool wifi_dbg  = !rpi_wifi_sta_aa_ready();
+    int saved = rpi_aa_bt_saved_phone_state();
+    bool has_phone = saved > 0;
 
     idle_screen_state_t st = aa_live ? IDLE_STATE_CONNECTED
-                           : ((bt_conn || bt_pair) && !wifi_dbg) ? IDLE_STATE_CONNECTING
+                           : (bt_conn || bt_pair) ? IDLE_STATE_CONNECTING
                                                                  : IDLE_STATE_DISCONNECTED;
+    char pair_detail[160];
+    snprintf(pair_detail, sizeof pair_detail, "Bluetooth visible - pair %s on your phone", rpi_aa_bt_ssid());
+    const char *forget_feedback = rpi_aa_forget_feedback();
     const char *detail = aa_live  ? "Android Auto projection active"
-                       : wifi_dbg ? "Disabled in Wi-Fi Debug mode — turn OFF in Settings"
-                       : bt_pair  ? "Bluetooth visible — pair AAHU on your phone"
-                       : bt_conn  ? rpi_aa_bt_status()
+                       : forget_feedback ? forget_feedback
+                       : (wifi_dbg && (bt_conn || bt_pair)) ? "Switching Wi-Fi to Android Auto..."
+                       : bt_pair  ? pair_detail
+                       : saved < 0 ? "Checking saved phone..."
+                       : wifi_dbg ? "Bluetooth pairing available • Android Auto disabled"
+                       : (bt_conn || rpi_aa_manual_window()) ? rpi_aa_bt_status()
                                   : "Waiting for phone";
 
-    idle_screen_set_pair_active(bt_pair && !aa_live && !wifi_dbg);
+    idle_screen_set_pair_active(bt_pair && !aa_live);
 
-    if ((int)st != s_last_state || strcmp(detail, s_last_detail) != 0) {
+    if ((int)st != s_last_state || saved != s_last_saved || strcmp(detail, s_last_detail) != 0) {
+        s_last_saved = saved;
         s_last_state = (int)st;
         snprintf(s_last_detail, sizeof(s_last_detail), "%s", detail);
         idle_screen_set_state(st, detail);
-        idle_screen_set_connect_visible(!aa_live && !wifi_dbg);
+        idle_screen_set_buttons_ex(!aa_live && has_phone, !aa_live && saved == 0, !aa_live && has_phone);
 
         char info[96];
         if (wifi_dbg) {
-            snprintf(info, sizeof(info), "Wi-Fi Client (Debug) ON  •  AA Wireless unavailable");
+            snprintf(info, sizeof(info), "Wi-Fi Client (Debug) ON  •  Connect or Pair to switch to AA");
         } else {
             snprintf(info, sizeof(info), "%s  •  192.168.4.1:5288", rpi_aa_bt_ssid());
         }
@@ -82,7 +92,7 @@ void aa_stub_init(void)
     idle_screen_init();
     idle_screen_set_state(IDLE_STATE_DISCONNECTED, "Waiting for phone");
     idle_screen_set_info("AAHU  •  192.168.4.1:5288");
-    idle_screen_set_connect_visible(true);
+    idle_screen_set_buttons_ex(false, false, false);
     idle_screen_show("Disconnected", "Waiting for phone");
 
     if (prev && prev != s_aa_screen) {

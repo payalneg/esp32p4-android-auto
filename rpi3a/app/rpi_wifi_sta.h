@@ -26,6 +26,10 @@ void rpi_wifi_sta_get_status(char *out, size_t cap);
 
 /* Returns true when Wi-Fi Client (Debug) mode is enabled (AA SoftAP is inactive). */
 bool rpi_wifi_sta_is_enabled(void);
+/* Switch to projection AP, preserving saved client credentials. */
+void rpi_wifi_sta_request_aa(void);
+/* True only after AP setup finishes and its network is ready. */
+bool rpi_wifi_sta_aa_ready(void);
 
 /* Asynchronous Wi-Fi AP scan via wpa_supplicant / wpa_cli. */
 void rpi_wifi_sta_start_scan(void);

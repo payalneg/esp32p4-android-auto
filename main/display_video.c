@@ -1,5 +1,7 @@
 #include "boot_guard.h"
 #include "display_video.h"
+#include "debug_overlay.h"
+#include "settings_wrapper.h"
 
 #include <string.h>
 #include <stdint.h>
@@ -126,11 +128,9 @@ static struct {
  * panel layout the landscape bottom bar is a narrow column strip, so walk its
  * rows and invalidate the few lines each one covers. The old code invalidated
  * the whole 768 KB frame here (12k cache lines) for every video frame. */
-static void invalidate_overlay_strip(void *fb)
+static void invalidate_overlay_rect(void *fb, int c0, int c1, int r0, int r1)
 {
     if (!fb) return;
-    int c0, c1, r0, r1;
-    aa_overlay_visible_panel_rect(&c0, &c1, &r0, &r1);
     if (c0 < 0) c0 = 0;
     if (c1 >= PANEL_NATIVE_W) c1 = PANEL_NATIVE_W - 1;
     if (r0 < 0) r0 = 0;
@@ -173,6 +173,25 @@ static void discard_fb_cache(void)
                             ESP_CACHE_MSYNC_FLAG_DIR_M2C |
                             ESP_CACHE_MSYNC_FLAG_INVALIDATE);
         }
+    }
+}
+
+static void invalidate_overlay_strip(void *fb)
+{
+    int c0, c1, r0, r1;
+    aa_overlay_visible_panel_rect(&c0, &c1, &r0, &r1);
+    invalidate_overlay_rect(fb, c0, c1, r0, r1);
+    if (settings_wrapper_get_show_fps()) {
+        if (display_flip_active()) {
+            c0 = DEBUG_OVERLAY_Y; c1 = DEBUG_OVERLAY_Y + DEBUG_OVERLAY_H - 1;
+            r0 = PANEL_NATIVE_H - DEBUG_OVERLAY_X - DEBUG_OVERLAY_W;
+            r1 = PANEL_NATIVE_H - 1 - DEBUG_OVERLAY_X;
+        } else {
+            c0 = PANEL_NATIVE_W - DEBUG_OVERLAY_Y - DEBUG_OVERLAY_H;
+            c1 = PANEL_NATIVE_W - 1 - DEBUG_OVERLAY_Y;
+            r0 = DEBUG_OVERLAY_X; r1 = DEBUG_OVERLAY_X + DEBUG_OVERLAY_W - 1;
+        }
+        invalidate_overlay_rect(fb, c0, c1, r0, r1);
     }
 }
 
@@ -732,6 +751,7 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
 
         /* imgfx column repurposed as the YUV→RGB+transpose loop time;
          * ppa is unused (zero); hud is overlay+flush; draw is panel call. */
+        if (err == ESP_OK) debug_overlay_note_video_frame();
         s_aa_stats.frames++;
         s_aa_stats.imgfx_us   += (uint64_t)(t_yuv_end     - t0);
         s_aa_stats.ppa_us     += 0;
@@ -856,6 +876,7 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
         }
         int64_t t_draw_end = esp_timer_get_time();
 
+        if (err == ESP_OK) debug_overlay_note_video_frame();
         s_aa_stats.frames++;
         s_aa_stats.imgfx_us   += (uint64_t)(t_imgfx_end   - t0);
         s_aa_stats.ppa_us     += (uint64_t)(t_ppa_end     - t_imgfx_end);
@@ -945,6 +966,7 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
         }
         int64_t t_draw_end = esp_timer_get_time();
 
+        if (err == ESP_OK) debug_overlay_note_video_frame();
         s_aa_stats.frames++;
         s_aa_stats.imgfx_us   += (uint64_t)(t_shuffle_end - t0);
         s_aa_stats.ppa_us     += (uint64_t)(t_ppa_end     - t_shuffle_end);
@@ -1171,6 +1193,7 @@ esp_err_t display_video_show_yuv420(const uint8_t *yuv,
         /* Reuse the existing log columns: imgfx slot now reports the
          * input cache flush, ppa is the actual PPA call, hud is overlay
          * + cache cycles, draw is panel_draw_bitmap. */
+        if (err == ESP_OK) debug_overlay_note_video_frame();
         s_aa_stats.frames++;
         s_aa_stats.imgfx_us   += (uint64_t)(t_flush_end   - t0);
         s_aa_stats.ppa_us     += (uint64_t)(t_ppa_end     - t_flush_end);
@@ -1459,7 +1482,8 @@ static void disp_present(const disp_item_t *it)
     }
     int64_t t_draw_end = esp_timer_get_time();
 
-    s_aa_stats.frames++;
+    if (err == ESP_OK) debug_overlay_note_video_frame();
+        s_aa_stats.frames++;
     s_aa_stats.ppa_us     += (uint64_t)(t_ppa_end     - t0);
     s_aa_stats.overlay_us += (uint64_t)(t_overlay_end - t_ppa_end);
     s_aa_stats.draw_us    += (uint64_t)(t_draw_end    - t_overlay_end);

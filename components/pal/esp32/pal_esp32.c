@@ -94,6 +94,11 @@ size_t pal_free_ext_bytes(void)
     return heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
 }
 
+size_t pal_available_ram_bytes(void)
+{
+    return heap_caps_get_free_size(MALLOC_CAP_8BIT);
+}
+
 size_t pal_cache_line_size(void)
 {
     size_t align = 64;
