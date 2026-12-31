@@ -95,9 +95,13 @@ class Coordinator {
     // rendered natively. Prefer it over the launcher icon so the head
     // unit shows the actual turn arrow; fall back to the app icon
     // otherwise.
-    final iconHash = (n.iconPng != null && n.iconPng!.isNotEmpty)
-        ? await _ensureNotifIcon(n.iconPng!)
-        : await _ensureIcon(n.package);
+    final png = n.iconPng;
+    final hasIcon = png != null && png.isNotEmpty;
+    final fast = _ble.priorityText;
+    final cached = hasIcon ? fnv1a32(png) : _packageToIconHash[n.package];
+    final iconHash = fast
+        ? (cached != null && _pushedHashes.contains(cached) ? cached : 0)
+        : hasIcon ? await _ensureNotifIcon(png) : await _ensureIcon(n.package);
     await _ble.sendNotification(NotificationMsg(
       id: n.id,
       package: n.package,
@@ -109,6 +113,14 @@ class Coordinator {
       removed: n.removed,
       category: n.category,
     ));
+    // Never hold the toast behind its first icon or behind an album cover.
+    if (fast && iconHash == 0 && !n.removed && _ble.isConnected) {
+      if (hasIcon) {
+        await _ensureNotifIcon(png);
+      } else {
+        await _ensureIcon(n.package);
+      }
+    }
   }
 
   Future<int> _ensureIcon(String package) async {

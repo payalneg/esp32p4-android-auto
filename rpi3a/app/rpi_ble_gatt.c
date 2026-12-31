@@ -309,12 +309,18 @@ static void ui_ble_timer_cb(lv_timer_t *t)
 #define PDU_TYPE_CMD     5
 #define REASM_MAX_BODY   (192 * 1024)
 
-static uint8_t  s_reasm_buf[REASM_MAX_BODY];
-static uint8_t  s_reasm_type = 0;
-static uint16_t s_reasm_seq = 0;
-static uint32_t s_reasm_expected = 0;
-static uint32_t s_reasm_got = 0;
-static bool     s_reasm_active = false;
+/* Notifications must not wait behind multi-second artwork. Two bounded
+ * reassembly slots; v1 senders using a single stream are still valid. */
+struct nb_rx {
+    uint8_t *buf;
+    uint32_t cap, expected, got;
+    uint16_t seq;
+    uint8_t type;
+    bool active;
+};
+static uint8_t s_bulk[REASM_MAX_BODY], s_urgent[16384];
+static struct nb_rx s_body = {.buf=s_bulk, .cap=sizeof s_bulk};
+static struct nb_rx s_text = {.buf=s_urgent, .cap=sizeof s_urgent};
 
 static uint16_t rd_u16_le(const uint8_t *p)
 {
@@ -487,40 +493,31 @@ static void feed_nb_in(const uint8_t *chunk, size_t chunk_len)
     const uint8_t *payload = chunk + CHUNK_HDR_LEN;
     size_t plen = chunk_len - CHUNK_HDR_LEN;
 
+    struct nb_rx *rx = type == PDU_TYPE_NOTIF ? &s_text : &s_body;
     if (flags & CHUNK_FLAG_START) {
-        if (total > REASM_MAX_BODY) {
-            s_reasm_active = false;
-            return;
-        }
-        s_reasm_type     = type;
-        s_reasm_seq      = seq;
-        s_reasm_expected = total;
-        s_reasm_got      = 0;
-        s_reasm_active   = true;
-    } else if (!s_reasm_active || s_reasm_type != type || s_reasm_seq != seq) {
-        s_reasm_active = false;
+        rx->active = total <= rx->cap;
+        rx->type = type;
+        rx->seq = seq;
+        rx->expected = total;
+        rx->got = 0;
+    }
+    if (!rx->active || rx->type != type || rx->seq != seq) return;
+    if (plen > rx->expected - rx->got) {
+        rx->active = false;
         return;
     }
-
-    if (s_reasm_got + plen > REASM_MAX_BODY) {
-        s_reasm_active = false;
-        return;
-    }
-    memcpy(s_reasm_buf + s_reasm_got, payload, plen);
-    s_reasm_got += (uint32_t)plen;
-
+    memcpy(rx->buf + rx->got, payload, plen);
+    rx->got += (uint32_t)plen;
     if (!(flags & CHUNK_FLAG_END)) return;
-
-    if (type == PDU_TYPE_MEDIA) {
-        handle_media_pdu(s_reasm_buf, s_reasm_got);
-    } else if (type == PDU_TYPE_NOTIF) {
-        handle_notif_pdu(s_reasm_buf, s_reasm_got);
-    } else if (type == PDU_TYPE_ICON || type == PDU_TYPE_ART) {
-        handle_icon_pdu(s_reasm_buf, s_reasm_got);
-    } else {
-        fprintf(stderr, "rpi_ble: NB_IN PDU type=%u len=%u\n", type, s_reasm_got);
+    rx->active = false;
+    if (rx->got != rx->expected) {
+        fprintf(stderr, "rpi_ble: incomplete type=%u seq=%u %u/%u\n",
+                type, seq, rx->got, rx->expected);
+        return;
     }
-    s_reasm_active = false;
+    if (type == PDU_TYPE_MEDIA) handle_media_pdu(rx->buf, rx->got);
+    else if (type == PDU_TYPE_NOTIF) handle_notif_pdu(rx->buf, rx->got);
+    else if (type == PDU_TYPE_ICON || type == PDU_TYPE_ART) handle_icon_pdu(rx->buf, rx->got);
 }
 
 /* ---------- GATT Table Definition ---------- */

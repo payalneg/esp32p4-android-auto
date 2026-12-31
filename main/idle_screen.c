@@ -39,6 +39,13 @@ static void apply_cached(void)
     lv_label_set_text(s_info, s_info_txt);
 }
 
+static void (*info_clicked)(void);
+static void info_cb(lv_event_t *event) {
+    (void)event;
+    if (info_clicked) info_clicked();
+}
+void idle_screen_on_info(void (*cb)(void)) { info_clicked=cb; }
+
 static void connect_btn_cb(lv_event_t *e)
 {
     (void)e;
@@ -91,6 +98,9 @@ esp_err_t idle_screen_init(void)
     /* AP / IP / port reference line — dimmer than the step detail above. */
     s_info = lv_label_create(s_root);
     lv_label_set_text(s_info, "");
+    lv_obj_add_flag(s_info, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(s_info, 10);
+    lv_obj_add_event_cb(s_info, info_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_set_style_text_color(s_info, lv_color_hex(0x606060), 0);
 
     /* Horizontal row holding "Connect" + "Pair" buttons below the subtitle. */

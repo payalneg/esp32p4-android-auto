@@ -95,6 +95,15 @@ static volatile bool s_connecting = false;
 void aa_reconnect_manual(void);
 static _Atomic bool s_reconnect_req = false;
 static _Atomic bool s_forget_req = false;
+static pthread_mutex_t phone_lock = PTHREAD_MUTEX_INITIALIZER;
+static char selected_path[128], forget_path[128], phone_caption[80];
+static _Atomic bool next_phone;
+void rpi_aa_next_phone(void) { atomic_store(&next_phone,true); }
+void rpi_aa_phone_caption(char *buf, unsigned len) {
+    pthread_mutex_lock(&phone_lock);
+    snprintf(buf,len,"%s",phone_caption);
+    pthread_mutex_unlock(&phone_lock);
+}
 static _Atomic int s_saved_phone_state = -1;
 static _Atomic unsigned s_forget_result = 0;
 static _Atomic uint32_t s_forget_until_ms = 0;
@@ -728,12 +737,13 @@ static int find_phone(DBusConnection *conn, char *out, size_t out_sz, bool *out_
     }
 
     int found = 0;
-    bool preferred = false;
+    struct { char path[128], name[40]; bool connected; } phones[16];
+    int selected = -1, last = -1;
     DBusMessageIter root, objs;
     if (dbus_message_iter_init(rep, &root) &&
         dbus_message_iter_get_arg_type(&root) == DBUS_TYPE_ARRAY) {
         dbus_message_iter_recurse(&root, &objs);
-        while (!preferred && (forget || !found) && dbus_message_iter_get_arg_type(&objs) == DBUS_TYPE_DICT_ENTRY) {
+        while (dbus_message_iter_get_arg_type(&objs) == DBUS_TYPE_DICT_ENTRY) {
             DBusMessageIter oent, ifaces;
             const char *opath = NULL;
             dbus_message_iter_recurse(&objs, &oent);
@@ -741,7 +751,7 @@ static int find_phone(DBusConnection *conn, char *out, size_t out_sz, bool *out_
             dbus_message_iter_next(&oent);
             dbus_message_iter_recurse(&oent, &ifaces);
 
-            while (!preferred && (forget || !found) && dbus_message_iter_get_arg_type(&ifaces) == DBUS_TYPE_DICT_ENTRY) {
+            while (dbus_message_iter_get_arg_type(&ifaces) == DBUS_TYPE_DICT_ENTRY) {
                 DBusMessageIter ient, props;
                 const char *iname = NULL;
                 dbus_message_iter_recurse(&ifaces, &ient);
@@ -751,6 +761,8 @@ static int find_phone(DBusConnection *conn, char *out, size_t out_sz, bool *out_
 
                 if (strcmp(iname, "org.bluez.Device1") == 0 && opath) {
                     bool paired = false, is_phone = false, is_conn = false, phone_class = false;
+                    const char *name = NULL;
+                    bool computer = false;
                     while (dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY) {
                         DBusMessageIter pent, pval;
                         const char *pk = NULL;
@@ -759,7 +771,9 @@ static int find_phone(DBusConnection *conn, char *out, size_t out_sz, bool *out_
                         dbus_message_iter_next(&pent);
                         dbus_message_iter_recurse(&pent, &pval);
                         int vt = dbus_message_iter_get_arg_type(&pval);
-                        if (strcmp(pk, "Paired") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                        if (strcmp(pk,"Name")==0 && vt==DBUS_TYPE_STRING) {
+                            dbus_message_iter_get_basic(&pval,&name);
+                        } else if (strcmp(pk, "Paired") == 0 && vt == DBUS_TYPE_BOOLEAN) {
                             dbus_bool_t b = FALSE;
                             dbus_message_iter_get_basic(&pval, &b);
                             paired = (b != FALSE);
@@ -774,6 +788,7 @@ static int find_phone(DBusConnection *conn, char *out, size_t out_sz, bool *out_
                         } else if (forget && strcmp(pk, "Class") == 0 && vt == DBUS_TYPE_UINT32) {
                             dbus_uint32_t cls = 0;
                             dbus_message_iter_get_basic(&pval, &cls);
+                            computer = (cls & 0x1f00u) == 0x0100u;
                             phone_class |= (cls & 0x1f00u) == 0x0200u;
                         } else if (forget && strcmp(pk, "Appearance") == 0 && vt == DBUS_TYPE_UINT16) {
                             dbus_uint16_t appearance = 0;
@@ -794,16 +809,15 @@ static int find_phone(DBusConnection *conn, char *out, size_t out_sz, bool *out_
                         }
                         dbus_message_iter_next(&props);
                     }
-                    bool last = forget && s_last_phone_path[0] &&
-                                strcmp(opath, s_last_phone_path) == 0;
-                    if (paired && (is_phone || phone_class || last) &&
-                        strncmp(opath, "/org/bluez/hci0/dev_", sizeof("/org/bluez/hci0/dev_")-1) == 0) {
-                        if (last || found == 0) {
-                            snprintf(out, out_sz, "%s", opath);
-                            if (out_connected) *out_connected = is_conn;
-                        }
-                        if (last) { preferred = true; found = 1; }
-                        else if (found < 2) found++;
+                    if (paired && !computer && (is_phone || phone_class) &&
+                        aa_phone_path_valid(opath) && found < 16) {
+                        if (!strcmp(opath,s_last_phone_path)) last=found;
+                        snprintf(phones[found].path,128,"%s",opath);
+                        snprintf(phones[found].name,40,"%.30s",name ? name : "Phone");
+                        for(char *q=phones[found].name; *q; ++q)
+                            if ((unsigned char)*q < 32 || (unsigned char)*q > 126) *q='?';
+                        phones[found].connected=is_conn;
+                        found++;
                     }
                 }
                 dbus_message_iter_next(&ifaces);
@@ -812,7 +826,23 @@ static int find_phone(DBusConnection *conn, char *out, size_t out_sz, bool *out_
         }
     }
     dbus_message_unref(rep);
-    return found;
+    pthread_mutex_lock(&phone_lock);
+    for(int i=0;i<found;i++) if(!strcmp(phones[i].path,selected_path)) selected=i;
+    if(found==1) selected=0;
+    else if(selected<0) selected=last;
+    if(atomic_exchange(&next_phone,false) && found>1) selected=(selected+1)%found;
+    selected_path[0]=phone_caption[0]=0;
+    if(selected>=0) {
+        snprintf(selected_path,sizeof selected_path,"%s",phones[selected].path);
+        snprintf(out,out_sz,"%s",selected_path);
+        if(out_connected) *out_connected=phones[selected].connected;
+        snprintf(phone_caption,sizeof phone_caption,"%s [%s]%s",phones[selected].name,
+                 selected_path+strlen(selected_path)-5,found>1 ? "  - tap to change" : "");
+    } else if(found>1) {
+        snprintf(phone_caption,sizeof phone_caption,"%d saved phones - tap to select",found);
+    }
+    pthread_mutex_unlock(&phone_lock);
+    return selected>=0 ? 1 : found;
 }
 
 static bool find_paired_phone_path(DBusConnection *conn, char *out, size_t out_sz, bool *out_connected)
@@ -845,9 +875,14 @@ static void forget_phone_on_worker(DBusConnection *conn)
     char path[128] = "";
     int n = find_phone(conn, path, sizeof path, NULL, true);
     unsigned result;
+    char requested[128];
+    pthread_mutex_lock(&phone_lock);
+    snprintf(requested, sizeof requested,"%s",forget_path);
+    pthread_mutex_unlock(&phone_lock);
     if (n < 0) result = 4;
     else if (n == 0) result = 2;
     else if (n > 1) result = 3;
+    else if (strcmp(path,requested)!=0) result = 4;
     else if (remove_phone(conn, path)) {
         s_last_phone_path[0] = '\0';
         unlink(AA_LAST_PHONE_FILE);
@@ -962,7 +997,7 @@ static void *bt_thread(void *arg)
         if ((int32_t)(now - next_phone_check) >= 0) {
             char saved[128] = "";
             int n = find_phone(conn, saved, sizeof saved, NULL, true);
-            if (n >= 0) atomic_store(&s_saved_phone_state, n);
+            atomic_store(&s_saved_phone_state, n);
             next_phone_check = now + 1500U;
         }
         bool active = rpi_wifi_sta_aa_ready() && rpi_aa_server_is_connected();
@@ -1313,7 +1348,13 @@ bool aa_forget_phone_supported(void)
 void aa_forget_phone(void)
 {
 #ifdef RPI_HAVE_DBUS
-    if (!rpi_aa_server_is_connected()) atomic_store(&s_forget_req, true);
+    if (rpi_aa_server_is_connected()) return;
+    pthread_mutex_lock(&phone_lock);
+    if (selected_path[0] && !s_forget_req) {
+        snprintf(forget_path,sizeof forget_path,"%s",selected_path);
+        atomic_store(&s_forget_req,true);
+    }
+    pthread_mutex_unlock(&phone_lock);
 #endif
 }
 const char *rpi_aa_forget_feedback(void)
@@ -1323,7 +1364,7 @@ const char *rpi_aa_forget_feedback(void)
     switch (s_forget_result) {
     case 1: return "Phone forgotten - forget AAHU on phone too";
     case 2: return "No saved phone found - pair again";
-    case 3: return "Multiple phones saved - connect desired phone first";
+    case 3: return "Tap the phone name to select";
     case 4: return "Could not forget phone - try again";
     default: return NULL;
     }

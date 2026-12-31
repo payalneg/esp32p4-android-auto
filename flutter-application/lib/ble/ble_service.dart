@@ -25,6 +25,7 @@ import 'messages.dart';
 import 'protocol.dart';
 import 'reconnect_backoff.dart';
 import 'link_guard.dart';
+import 'bridge_lanes.dart';
 import '../log/app_log.dart';
 import 'uuids.dart';
 
@@ -42,7 +43,33 @@ class BleService {
   final _guard = LinkGuard();
   bool _smallFrames = false;
   int _epoch = 0;
-  Future<void> _outgoing = Future<void>.value();
+  BridgeLanes _lanes = BridgeLanes();
+  bool _priorityText = false;
+  bool get priorityText => _priorityText;
+
+  final _repairClock = Stopwatch();
+  bool _repairing = false;
+
+  // A dashboard restart can leave Android connected to removed GATT handles.
+  // Never interpret app/plugin errors as ATT errors or clear the user's bond.
+  bool _repairStale(Object error, int epoch) {
+    if (error is! FlutterBluePlusException ||
+        error.platform != ErrorPlatform.android ||
+        (error.code != 1 && error.code != 0x12) ||
+        epoch != _epoch || _userInitiatedDisconnect || _guard.paused ||
+        _savedRemoteId == null || _device?.remoteId.str != _savedRemoteId ||
+        _firstHandshake != null || _repairing ||
+        (_repairClock.isRunning && _repairClock.elapsed.inSeconds < 120)) {
+      return false;
+    }
+    _repairing = true;
+    _repairClock..reset()..start();
+    AppLog.i('ble', 'Invalid ATT handle: refreshing services once');
+    unawaited(restart().catchError((Object e) {
+      AppLog.i('ble', 'GATT refresh failed: ${e.runtimeType}');
+    }).whenComplete(() { _repairing = false; }));
+    return true;
+  }
 
   void _pauseRetry() {
     _userInitiatedDisconnect = true;
@@ -379,11 +406,16 @@ class BleService {
       }
     }
     _smallFrames = false;
+    _priorityText = false;
     if (_otaInfo != null) {
       try {
-        final model = OtaInfo.parse(await _otaInfo!.read())?.model;
+        final info = OtaInfo.parse(await _otaInfo!.read());
+        final model = info?.model;
         checkLink();
         _smallFrames = model == 'tf811';
+        final build = int.tryParse(info?.version.split('-').last ?? '') ?? 0;
+        _priorityText = _smallFrames && build >= 12;
+        AppLog.i('ble','priority text: $_priorityText, board: $model');
         _guard.linux = _smallFrames || model == 'rpi3a';
       } catch (_) {
         checkLink();
@@ -446,6 +478,7 @@ class BleService {
       return;
     }
     _batteryReading = true;
+    final epoch = _epoch;
     try {
       final reading = BikeBattery.parse(await ch.read());
       if (reading == null || reading.percent == null) {
@@ -477,7 +510,8 @@ class BleService {
         final p = await SharedPreferences.getInstance();
         await current.saveTo(p);
       }
-    } catch (_) {
+    } catch (e) {
+      _repairStale(e, epoch);
       // The next tick retries. The previous reading stays on screen, marked
       // by its age; a transient GATT error is not worth clearing it.
     } finally {
@@ -766,7 +800,7 @@ class BleService {
     } else if (s == BluetoothConnectionState.disconnected) {
       _epoch++;
       _handshaking = false;
-      _outgoing = Future<void>.value();
+      _lanes = BridgeLanes();
       if (!_userInitiatedDisconnect && _guard.down()) _pauseRetry();
       _clockTimer?.cancel();
       _clockTimer = null;
@@ -815,6 +849,7 @@ class BleService {
           _firstHandshake?.complete();
           return;
         } catch (e) {
+          if (_repairStale(e, epoch)) return;
           lastErr = e;
           await Future.delayed(Duration(milliseconds: 300 * (attempt + 1)));
         }
@@ -911,6 +946,7 @@ class BleService {
     final id = _savedRemoteId;
     if (id == null) return;
     _epoch++;
+    _lanes = BridgeLanes();
     _guard.reset();
     _userInitiatedDisconnect = false;
     _handshaking = false;
@@ -1037,9 +1073,15 @@ class BleService {
   Future<void> _send(PduType type, Uint8List body) {
     if (!isConnected) return Future<void>.value();
     final epoch = _epoch;
-    // The head unit only holds one partially reassembled message.
-    return _outgoing = _outgoing.then((_) async {
-      if (_epoch == epoch) await _sendOne(type, body, epoch);
+    final urgent = _priorityText && type == PduType.notification;
+    final timer = Stopwatch()..start();
+    return _lanes.add(urgent, () async {
+      if (_epoch != epoch) return;
+      final queued = timer.elapsedMilliseconds;
+      await _sendOne(type, body, epoch);
+      if (urgent || queued > 2000) {
+        AppLog.i('ble','type=${type.code} bytes=${body.length} queued=${queued}ms total=${timer.elapsedMilliseconds}ms');
+      }
     }).catchError((Object error) {
       AppLog.i('ble', 'outbound failed: ${error.runtimeType}');
     });
@@ -1059,8 +1101,12 @@ class BleService {
         try {
           // First two tries: fast write-without-response. After that
           // switch to acknowledged writes which the stack can pace.
+          if (_priorityText && type != PduType.notification && _lanes.waiting) {
+            await _lanes.yieldToText();
+          }
           if (epoch != _epoch || !isConnected || ch != _inbound) return;
-          final pace = _smallFrames && (index % 4 == 0 || index == chunks.length);
+          final stride = _priorityText && type == PduType.albumArt ? 8 : 4;
+          final pace = _smallFrames && (index % stride == 0 || index == chunks.length);
           final wor = !pace && attempt < 2;
           await ch.write(c, withoutResponse: wor);
           break;
@@ -1075,8 +1121,8 @@ class BleService {
           }
           attempt++;
           await Future.delayed(Duration(milliseconds: 20 * attempt));
-        } catch (_) {
-          // Anything else (link gone, channel missing) — bail silently.
+        } catch (e) {
+          _repairStale(e, epoch);
           return;
         }
       }

@@ -31,7 +31,11 @@ static void sync_idle_screen_cb(lv_timer_t *t)
     bool bt_pair   = rpi_aa_bt_is_pairing();
     bool wifi_dbg  = !rpi_wifi_sta_aa_ready();
     int saved = rpi_aa_bt_saved_phone_state();
-    bool has_phone = saved > 0;
+    bool has_phone = saved == 1;
+    static char previous[80];
+    char phone[80];
+    rpi_aa_phone_caption(phone,sizeof phone);
+    idle_screen_on_info(!aa_live ? rpi_aa_next_phone : NULL);
 
     idle_screen_state_t st = aa_live ? IDLE_STATE_CONNECTED
                            : (bt_conn || bt_pair) ? IDLE_STATE_CONNECTING
@@ -50,7 +54,8 @@ static void sync_idle_screen_cb(lv_timer_t *t)
 
     idle_screen_set_pair_active(bt_pair && !aa_live);
 
-    if ((int)st != s_last_state || saved != s_last_saved || strcmp(detail, s_last_detail) != 0) {
+    if (strcmp(phone,previous) || (int)st != s_last_state || saved != s_last_saved || strcmp(detail, s_last_detail) != 0) {
+        snprintf(previous,sizeof previous,"%s",phone);
         s_last_saved = saved;
         s_last_state = (int)st;
         snprintf(s_last_detail, sizeof(s_last_detail), "%s", detail);
@@ -63,7 +68,7 @@ static void sync_idle_screen_cb(lv_timer_t *t)
         } else {
             snprintf(info, sizeof(info), "%s  •  192.168.4.1:5288", rpi_aa_bt_ssid());
         }
-        idle_screen_set_info(info);
+        idle_screen_set_info(!aa_live && saved>0 && phone[0] ? phone : info);
     }
 
     /* If AA session dropped while user is viewing AA, show idle_screen immediately */
