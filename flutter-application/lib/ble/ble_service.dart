@@ -24,6 +24,8 @@ import 'fw_prompt.dart';
 import 'messages.dart';
 import 'protocol.dart';
 import 'reconnect_backoff.dart';
+import 'link_guard.dart';
+import '../log/app_log.dart';
 import 'uuids.dart';
 
 enum BleConnState { idle, scanning, connecting, connected, disconnected }
@@ -37,6 +39,21 @@ class BleService {
   final _stateCtrl = StreamController<BleConnState>.broadcast();
   final _cmdCtrl = StreamController<InboundCommand>.broadcast();
   final _encoder = ChunkedEncoder();
+  final _guard = LinkGuard();
+  bool _smallFrames = false;
+  int _epoch = 0;
+  Future<void> _outgoing = Future<void>.value();
+
+  void _pauseRetry() {
+    _userInitiatedDisconnect = true;
+    _linkWatchdog?.cancel();
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _linkWatchdog = null;
+    AppLog.i('ble', 'Repeated short links: paused until Restart BLE');
+    final dev = _device;
+    if (dev != null) unawaited(dev.disconnect().catchError((_) {}));
+  }
   final _decoder = ChunkedDecoder();
   final _fg = ForegroundBridge();
 
@@ -151,7 +168,7 @@ class BleService {
   bool _attaching = false;
 
   Future<void> _attachKnownDevice(String remoteId) async {
-    if (_attaching) return;
+    if (_attaching || _guard.paused || remoteId != _savedRemoteId) return;
     _attaching = true;
     try {
       await _attachOnce(remoteId);
@@ -230,6 +247,7 @@ class BleService {
   /// head unit.
   Future<void> connect(BluetoothDevice device) async {
     await _teardown();
+    _guard.reset();
     _device = device;
     _userInitiatedDisconnect = false;
     _setState(BleConnState.connecting);
@@ -288,7 +306,12 @@ class BleService {
     return Future.value();
   }
 
-  Future<void> _completeHandshake(BluetoothDevice device) async {
+  Future<void> _completeHandshake(BluetoothDevice device, int epoch) async {
+    void checkLink() {
+      if (_epoch != epoch || _userInitiatedDisconnect || _device != device) {
+        throw StateError('stale BLE handshake');
+      }
+    }
     try {
       // 512 matches the head unit's preferred MTU: a whole LISP read chunk
       // (~415 B framed) then arrives in one notification instead of two.
@@ -297,6 +320,7 @@ class BleService {
       await device.requestMtu(512);
     } catch (_) {}
     final services = await device.discoverServices();
+    checkLink();
     final svc = services.firstWhere(
       (s) => s.uuid.toString().toLowerCase() == NotifBridgeUuids.service,
       orElse: () => throw StateError('NotifBridge service not found'),
@@ -354,10 +378,23 @@ class BleService {
         if (u == NusUuids.tx) _nusTx = c;
       }
     }
+    _smallFrames = false;
+    if (_otaInfo != null) {
+      try {
+        final model = OtaInfo.parse(await _otaInfo!.read())?.model;
+        checkLink();
+        _smallFrames = model == 'tf811';
+        _guard.linux = _smallFrames || model == 'rpi3a';
+      } catch (_) {
+        checkLink();
+      }
+    }
     await _outbound!.setNotifyValue(true);
+    checkLink();
     await _outSub?.cancel();
     _outSub = _outbound!.onValueReceived.listen(_onOutbound);
     await _startFwPrompt();
+    checkLink();
     _setState(BleConnState.connected);
     _startClock();
     _startBatteryPolling();
@@ -723,8 +760,14 @@ class BleService {
     if (s == BluetoothConnectionState.connected && _device != null) {
       // The OS-level ACL link just came up (first connect or an autoConnect
       // reconnect). Run the GATT handshake on top of it.
+      if (_userInitiatedDisconnect || _guard.paused || _handshaking || isConnected) return;
+      _guard.up();
       _handleLinkUp(_device!);
     } else if (s == BluetoothConnectionState.disconnected) {
+      _epoch++;
+      _handshaking = false;
+      _outgoing = Future<void>.value();
+      if (!_userInitiatedDisconnect && _guard.down()) _pauseRetry();
       _clockTimer?.cancel();
       _clockTimer = null;
       _stopBatteryPolling();
@@ -760,12 +803,13 @@ class BleService {
     // Ignore duplicate `connected` events / overlapping attempts.
     if (_handshaking) return;
     _handshaking = true;
+    final epoch = _epoch;
     try {
       Object? lastErr;
       for (var attempt = 0; attempt < 3; attempt++) {
-        if (_userInitiatedDisconnect) return;
+        if (_userInitiatedDisconnect || epoch != _epoch) return;
         try {
-          await _completeHandshake(device);
+          await _completeHandshake(device, epoch);
           _reconnectAttempt = 0; // success — reset the backoff
           _fg.start();
           _firstHandshake?.complete();
@@ -775,6 +819,7 @@ class BleService {
           await Future.delayed(Duration(milliseconds: 300 * (attempt + 1)));
         }
       }
+      if (_userInitiatedDisconnect || epoch != _epoch) return;
       // Handshake won't complete on this link.
       _setState(BleConnState.disconnected);
       final fh = _firstHandshake;
@@ -786,9 +831,13 @@ class BleService {
       }
       // Background auto-reconnect: drop the link and reconnect cleanly so
       // Android re-runs service discovery (autoConnect alone won't).
-      _scheduleForceReconnect();
+      if (_guard.linux && _reconnectAttempt >= 2) {
+        _pauseRetry();
+      } else {
+        _scheduleForceReconnect();
+      }
     } finally {
-      _handshaking = false;
+      if (_epoch == epoch) _handshaking = false;
     }
   }
 
@@ -861,6 +910,8 @@ class BleService {
   Future<void> restart() async {
     final id = _savedRemoteId;
     if (id == null) return;
+    _epoch++;
+    _guard.reset();
     _userInitiatedDisconnect = false;
     _handshaking = false;
     _reconnectTimer?.cancel();
@@ -890,6 +941,8 @@ class BleService {
   }
 
   Future<void> _teardown() async {
+    _epoch++;
+    _guard.reset();
     _idleBackoff.reset();
     _linkWatchdog?.cancel();
     _linkWatchdog = null;
@@ -981,18 +1034,34 @@ class BleService {
   /// Retry with a short backoff handles the transient pressure; falling
   /// back to `withoutResponse:false` after a couple of fails forces the
   /// stack to wait for ACKs, slower but unbreakable.
-  Future<void> _send(PduType type, Uint8List body) async {
+  Future<void> _send(PduType type, Uint8List body) {
+    if (!isConnected) return Future<void>.value();
+    final epoch = _epoch;
+    // The head unit only holds one partially reassembled message.
+    return _outgoing = _outgoing.then((_) async {
+      if (_epoch == epoch) await _sendOne(type, body, epoch);
+    }).catchError((Object error) {
+      AppLog.i('ble', 'outbound failed: ${error.runtimeType}');
+    });
+  }
+
+  Future<void> _sendOne(PduType type, Uint8List body, int epoch) async {
     if (_state != BleConnState.connected) return;
     final ch = _inbound;
     if (ch == null) return;
-    final chunks = _encoder.encode(type, body);
+    final limit = _smallFrames ? LinkGuard.payload : kMaxChunkPayload;
+    final chunks = _encoder.encode(type, body, payloadLimit: limit);
+    var index = 0;
     for (final c in chunks) {
+      index++;
       var attempt = 0;
       while (true) {
         try {
           // First two tries: fast write-without-response. After that
           // switch to acknowledged writes which the stack can pace.
-          final wor = attempt < 2;
+          if (epoch != _epoch || !isConnected || ch != _inbound) return;
+          final pace = _smallFrames && (index % 4 == 0 || index == chunks.length);
+          final wor = !pace && attempt < 2;
           await ch.write(c, withoutResponse: wor);
           break;
         } on PlatformException catch (e) {

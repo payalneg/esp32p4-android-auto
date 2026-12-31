@@ -44,7 +44,9 @@ class ChunkedEncoder {
   int _seq = 0;
 
   /// Slice a complete PDU body into BLE-sized chunks (already including header).
-  List<Uint8List> encode(PduType type, Uint8List body) {
+  List<Uint8List> encode(PduType type, Uint8List body,
+      {int payloadLimit = kMaxChunkPayload}) {
+    RangeError.checkValueInInterval(payloadLimit, 1, kMaxChunkPayload);
     final seq = _seq++ & 0xffff;
     final total = body.length;
     if (total == 0) {
@@ -54,7 +56,7 @@ class ChunkedEncoder {
     int off = 0;
     while (off < total) {
       final remaining = total - off;
-      final take = remaining > kMaxChunkPayload ? kMaxChunkPayload : remaining;
+      final take = remaining > payloadLimit ? payloadLimit : remaining;
       final isFirst = off == 0;
       final isLast = (off + take) == total;
       int flags = 0;
