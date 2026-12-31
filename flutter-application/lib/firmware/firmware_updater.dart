@@ -184,6 +184,7 @@ class FirmwareUpdater {
     await Future<void>.delayed(const Duration(seconds:8));
     final timer = Stopwatch()..start();
     while (timer.elapsed.inSeconds < 60) {
+      if (_ctrl.isClosed) return;
       if (host != null) {
         if (await tfProbe(host) == build) return;
       } else {

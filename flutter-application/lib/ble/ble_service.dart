@@ -47,8 +47,11 @@ class BleService {
   BridgeLanes _lanes = BridgeLanes();
   bool _priorityText = false;
   bool _priorityMedia = false;
+  bool _otaActive = false;
+  bool _restarting = false;
   bool get priorityText => _priorityText;
   bool get priorityMedia => _priorityMedia;
+  bool get smallFrames => _smallFrames;
 
   final _repairClock = Stopwatch();
   bool _repairing = false;
@@ -412,19 +415,15 @@ class BleService {
     _priorityText = false;
     _priorityMedia = false;
     if (_otaInfo != null) {
-      try {
-        final info = OtaInfo.parse(await _otaInfo!.read());
-        final model = info?.model;
-        checkLink();
-        _smallFrames = model == 'tf811';
-        final build = info?.tfBuild ?? 0;
-        _priorityText = _smallFrames && build >= 12;
-        _priorityMedia = _smallFrames && build >= 18;
-        AppLog.i('ble','priority text: $_priorityText, media: $_priorityMedia, board: $model, build: $build');
-        _guard.linux = _smallFrames || model == 'rpi3a';
-      } catch (_) {
-        checkLink();
-      }
+      final info = OtaInfo.parse(await _otaInfo!.read());
+      final model = info?.model;
+      checkLink();
+      _smallFrames = model == 'tf811';
+      final build = info?.tfBuild ?? 0;
+      _priorityText = _smallFrames && build >= 12;
+      _priorityMedia = _smallFrames && build >= 18;
+      AppLog.i('ble','priority text: $_priorityText, media: $_priorityMedia, board: $model, build: $build');
+      _guard.linux = _smallFrames || model == 'rpi3a';
     }
     await _outbound!.setNotifyValue(true);
     checkLink();
@@ -450,7 +449,7 @@ class BleService {
 
   Future<void> _pushTime() async {
     final ch = _time;
-    if (ch == null || _state != BleConnState.connected) return;
+    if (ch == null || _state != BleConnState.connected || _otaActive) return;
     final now = DateTime.now();
     try {
       await ch.write([now.hour, now.minute], withoutResponse: true);
@@ -479,7 +478,7 @@ class BleService {
 
   Future<void> _readBattery() async {
     final ch = _batteryChar;
-    if (ch == null || _state != BleConnState.connected || _batteryReading) {
+    if (ch == null || _state != BleConnState.connected || _batteryReading || _otaActive) {
       return;
     }
     _batteryReading = true;
@@ -663,13 +662,9 @@ class BleService {
     // step without re-listening to a single-subscription stream.
     final events = StreamController<({int status, int detail})>.broadcast();
     StreamSubscription<List<int>>? sub;
+    int? midUploadError;
+    _otaActive = true;
     try {
-      // A 4.4 MB image is thousands of serialized ATT writes, one per
-      // connection event: at Android's default ~45 ms interval that is a
-      // 10-minute transfer, at high priority (7.5-15 ms) a couple of minutes.
-      // The firmware asks for the fast interval from its side too (a
-      // peripheral request the phone may ignore); asking here as well makes
-      // it stick on Androids that only honour the app's own priority.
       await setLinkSpeed(fast: true);
       await ctrl.setNotifyValue(true);
       sub = ctrl.onValueReceived.listen((raw) {
@@ -677,6 +672,7 @@ class BleService {
         final bd = ByteData.sublistView(Uint8List.fromList(raw));
         final status = bd.getUint8(0);
         final detail = raw.length >= 5 ? bd.getUint32(1, Endian.little) : 0;
+        if (status == BleOta.stError) midUploadError = detail;
         events.add((status: status, detail: detail));
       });
 
@@ -687,23 +683,18 @@ class BleService {
           .firstWhere((e) =>
               e.status == BleOta.stReady || e.status == BleOta.stError)
           .timeout(const Duration(seconds: 10));
+      unawaited(readyF.catchError((_) => (status: BleOta.stError, detail: 0)));
       final begin = Uint8List(1 + 4 + 32);
       begin[0] = BleOta.opBegin;
       ByteData.sublistView(begin, 1, 5).setUint32(0, image.length, Endian.little);
       begin.setRange(5, 37, digest);
-      await ctrl.write(begin, withoutResponse: false);
+      await _writeOtaCtrl(ctrl, begin);
 
       final ready = await readyF;
       if (ready.status != BleOta.stReady) {
         return (ok: false, errorKey: BleOta.errKey(ready.detail));
       }
 
-      // Stream the image. READY's detail is the largest DATA write the
-      // firmware's flatten buffer takes (509 on current firmware; 0 from
-      // older builds whose buffer only fits 244) — use the biggest chunk both
-      // that and the negotiated MTU allow. Fewer, larger writes matter: every
-      // write is a platform round trip plus one ATT packet per connection
-      // event, so 509-byte chunks halve the transfer time versus 244.
       final maxChunk = ready.detail > 0 ? ready.detail : 244;
       final mtu = _device?.mtuNow ?? 247;
       final chunkSize = tf811 ? 15 : (mtu - 3).clamp(20, maxChunk);
@@ -714,6 +705,9 @@ class BleService {
         if (_state != BleConnState.connected) {
           return (ok: false, errorKey: 'fw.ota.err.linklost');
         }
+        if (midUploadError != null) {
+          return (ok: false, errorKey: BleOta.errKey(midUploadError!));
+        }
         final end = (off + chunkSize) < total ? off + chunkSize : total;
         if (tf811) {
           // Single legacy ATT packet: opcode, absolute offset, 15 bytes.
@@ -722,11 +716,14 @@ class BleService {
                   e.status == BleOta.stError ||
                   (e.status == BleOta.stProgress && e.detail == total))
               : null;
+          if (received != null) {
+            unawaited(received.catchError((_) => (status: BleOta.stError, detail: 0)));
+          }
           final pkt = Uint8List(5 + end - off);
           pkt[0] = 4;
           ByteData.sublistView(pkt).setUint32(1, off, Endian.little);
           pkt.setRange(5, pkt.length, image, off);
-          await ctrl.write(pkt, withoutResponse: false);
+          await _writeOtaCtrl(ctrl, pkt);
           if (received != null) {
             final ack = await received.timeout(const Duration(seconds: 25));
             if (ack.status == BleOta.stError) {
@@ -747,7 +744,8 @@ class BleService {
           .firstWhere((e) =>
               e.status == BleOta.stDone || e.status == BleOta.stError)
           .timeout(const Duration(seconds: 120));
-      await ctrl.write(Uint8List.fromList([BleOta.opEnd]), withoutResponse: false);
+      unawaited(doneF.catchError((_) => (status: BleOta.stError, detail: 0)));
+      await _writeOtaCtrl(ctrl, Uint8List.fromList([BleOta.opEnd]));
 
       final done = await doneF;
       if (done.status == BleOta.stDone) return (ok: true, errorKey: null);
@@ -762,11 +760,28 @@ class BleService {
     } catch (_) {
       return (ok: false, errorKey: 'fw.ota.blefail');
     } finally {
+      _otaActive = false;
       await sub?.cancel();
       await events.close();
       // On success the head unit reboots and the link drops anyway; on
       // failure hand the radio back to normal duty.
       await setLinkSpeed(fast: false);
+    }
+  }
+
+  Future<void> _writeOtaCtrl(BluetoothCharacteristic ctrl, Uint8List pkt) async {
+    var attempt = 0;
+    while (true) {
+      try {
+        await _lanes.write(() => ctrl.write(pkt, withoutResponse: false));
+        return;
+      } on PlatformException catch (e) {
+        final msg = (e.message ?? '').toLowerCase();
+        final busy = msg.contains('busy') || msg.contains('201');
+        if (!busy || attempt >= 6) rethrow;
+        attempt++;
+        await Future.delayed(Duration(milliseconds: 15 * attempt));
+      }
     }
   }
 
@@ -949,40 +964,50 @@ class BleService {
   /// so discovery re-runs, then re-attach. No-op if no device is paired.
   Future<void> restart() async {
     final id = _savedRemoteId;
-    if (id == null) return;
-    _epoch++;
-    _lanes = BridgeLanes();
-    _guard.reset();
-    _userInitiatedDisconnect = false;
-    _handshaking = false;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = null;
-    _reconnectAttempt = 0;
-    _idleBackoff.reset();
-    _linkWatchdog?.cancel();
-    _linkWatchdog = null;
-    _clockTimer?.cancel();
-    await _outSub?.cancel();
-    _outSub = null;
-    await _connSub?.cancel();
-    _connSub = null;
-    _setState(BleConnState.connecting);
-    final dev = _device;
-    if (dev != null && Platform.isAndroid) {
-      try {
-        await dev.clearGattCache();
-      } catch (_) {}
-    }
+    if (id == null || _restarting) return;
+    _restarting = true;
     try {
-      await dev?.disconnect();
-    } catch (_) {}
-    // Let the OS tear the ACL link fully down before re-arming autoConnect.
-    await Future.delayed(const Duration(milliseconds: 500));
-    unawaited(_attachKnownDevice(id));
+      _epoch++;
+      _lanes = BridgeLanes();
+      _guard.reset();
+      _userInitiatedDisconnect = false;
+      _handshaking = false;
+      _reconnectTimer?.cancel();
+      _reconnectTimer = null;
+      _reconnectAttempt = 0;
+      _idleBackoff.reset();
+      _linkWatchdog?.cancel();
+      _linkWatchdog = null;
+      _clockTimer?.cancel();
+      _clockTimer = null;
+      _stopBatteryPolling();
+      _markBatteryStale();
+      await _stopFwPrompt();
+      await _outSub?.cancel();
+      _outSub = null;
+      await _connSub?.cancel();
+      _connSub = null;
+      _setState(BleConnState.connecting);
+      final dev = _device;
+      if (dev != null && Platform.isAndroid) {
+        try {
+          await dev.clearGattCache();
+        } catch (_) {}
+      }
+      try {
+        await dev?.disconnect();
+      } catch (_) {}
+      // Let the OS tear the ACL link fully down before re-arming autoConnect.
+      await Future.delayed(const Duration(milliseconds: 500));
+      unawaited(_attachKnownDevice(id));
+    } finally {
+      _restarting = false;
+    }
   }
 
   Future<void> _teardown() async {
     _epoch++;
+    _lanes = BridgeLanes();
     _guard.reset();
     _idleBackoff.reset();
     _linkWatchdog?.cancel();
@@ -1080,14 +1105,14 @@ class BleService {
       (_priorityMedia && type == PduType.media);
 
   Future<bool> _send(PduType type, Uint8List body) async {
-    if (!isConnected) return false;
+    if (!isConnected || _otaActive) return false;
     final epoch = _epoch;
     final urgent = _isUrgent(type);
     final timer = Stopwatch()..start();
     var ok = false;
     try {
       await _lanes.add(urgent, () async {
-        if (_epoch != epoch) return;
+        if (_epoch != epoch || _otaActive) return;
         final queued = timer.elapsedMilliseconds;
         ok = await _sendOne(type, body, epoch);
         if (urgent || queued > 2000) {
@@ -1102,11 +1127,12 @@ class BleService {
   }
 
   Future<bool> transferArt(IconMsg art, bool Function() current) async {
+    if (_otaActive) return false;
     final epoch = _epoch;
     var ok = false;
     await _lanes.add(false, () async {
-      if (epoch == _epoch && current()) {
-        final fast = _priorityText;
+      if (epoch == _epoch && current() && !_otaActive) {
+        final fast = _smallFrames;
         final bytes = fast ? compactCover(art.png) : art.png;
         final payload = IconMsg(hash: art.hash, png: bytes).encode();
         if (fast) await setLinkSpeed(fast: true);
@@ -1120,7 +1146,7 @@ class BleService {
             ok = false;
           }
         } finally {
-          if (fast && epoch == _epoch) await setLinkSpeed(fast: false);
+          if (fast && epoch == _epoch && !_otaActive) await setLinkSpeed(fast: false);
         }
       }
     });
@@ -1128,7 +1154,7 @@ class BleService {
   }
 
   Future<bool> _sendOne(PduType type, Uint8List body, int epoch, [bool Function()? current]) async {
-    if (_state != BleConnState.connected) return false;
+    if (_state != BleConnState.connected || _otaActive) return false;
     final ch = _inbound;
     if (ch == null) return false;
     final urgent = _isUrgent(type);
@@ -1146,11 +1172,11 @@ class BleService {
             await _lanes.yieldToText();
           }
           if (current != null && !current()) return false;
-          if (epoch != _epoch || !isConnected || ch != _inbound) return false;
+          if (epoch != _epoch || !isConnected || ch != _inbound || _otaActive) return false;
           final stride = _priorityText && type == PduType.albumArt ? 8 : 4;
           final pace = _smallFrames && (index % stride == 0 || index == chunks.length);
           final wor = !pace && attempt < 2;
-          await ch.write(c, withoutResponse: wor);
+          await _lanes.write(() => ch.write(c, withoutResponse: wor));
           break;
         } on PlatformException catch (e) {
           final msg = (e.message ?? '').toLowerCase();

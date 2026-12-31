@@ -734,7 +734,7 @@ class BleTaskHandler extends TaskHandler {
       );
       _reply(id, {'ok': res.ok, 'errorKey': res.errorKey});
     } catch (e) {
-      _reply(id, {'ok': false, 'errorKey': 'fw.ota.bleerror'});
+      _reply(id, {'ok': false, 'errorKey': 'fw.ota.blefail'});
     } finally {
       _otaInProgress = false;
     }

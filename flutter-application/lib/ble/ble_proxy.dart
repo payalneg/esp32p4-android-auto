@@ -332,6 +332,7 @@ class BleProxy {
     FlutterForegroundTask.sendDataToTask({'cmd': cmd, 'id': id, ...?args});
     return c.future.timeout(timeout, onTimeout: () {
       _pending.remove(id);
+      _forget(id);
       throw TimeoutException('IPC request $cmd timed out', timeout);
     });
   }
@@ -401,6 +402,8 @@ class BleProxy {
       return (ok: r['ok'] as bool? ?? false, errorKey: r['errorKey'] as String?);
     } catch (_) {
       return (ok: false, errorKey: 'fw.ota.blefail');
+    } finally {
+      _forget(id);
     }
   }
 

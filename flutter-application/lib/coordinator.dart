@@ -48,7 +48,7 @@ class Coordinator {
     (m, hash) => _ble.sendMedia(_track(m, hash)),
     (hash, bytes, current) => _ble.transferArt(
       IconMsg(hash: hash, png: bytes), current),
-    () => _ble.priorityText,
+    () => _ble.smallFrames,
   );
 
   StreamSubscription? _stateSub;

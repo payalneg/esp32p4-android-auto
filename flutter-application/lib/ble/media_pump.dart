@@ -29,6 +29,7 @@ class MediaPump {
   bool _textBusy = false, _textPending = false;
   bool _artBusy = false, _artPending = false;
   int _textRetries = 0;
+  int _artRetries = 0;
   Timer? _retryTimer;
 
   static bool _sameVisible(MediaSnapshot? a, MediaSnapshot b) =>
@@ -47,6 +48,7 @@ class MediaPump {
     _lastSentSnap = null;
     _lastSentHash = -1;
     _textRetries = 0;
+    _artRetries = 0;
     _retryTimer?.cancel();
     _retryTimer = null;
     if (online && _latest != null) {
@@ -57,8 +59,10 @@ class MediaPump {
 
   void update(MediaSnapshot m) {
     if (!m.albumArtUnchanged || _latest?.sourceApp != m.sourceApp) {
+      final prevHash = _hash;
       _bytes = m.albumArtPng;
       _hash = (_bytes?.isNotEmpty ?? false) ? fnv1a32(_bytes!) : 0;
+      if (_hash != prevHash) _artRetries = 0;
     }
     _latest = m;
     if (!_online) return;
@@ -72,13 +76,14 @@ class MediaPump {
       _retryTimer = null;
       _drainText();
     }
-    if (_hash != 0 && _sent != _hash) {
+    if (_hash != 0 && _sent != _hash && _artRetries < 3) {
       _drainArt();
     }
   }
 
   void request(int hash) {
     if (_hash == 0 || (hash != 0 && hash != _hash)) return;
+    _artRetries = 0;
     if (_sent == _hash) {
       _sent = 0;
       if (_online) _drainArt();
@@ -102,7 +107,8 @@ class MediaPump {
         } catch (_) {
           ok = false;
         }
-        if (!_online || epoch != _epoch) break;
+        if (!_online) break;
+        if (epoch != _epoch) continue;
         if (ok) {
           _lastSentSnap = m;
           _lastSentHash = artHash;
@@ -143,7 +149,10 @@ class MediaPump {
         if (!current()) continue;
         if (ok) {
           _sent = hash;
+          _artRetries = 0;
           _drainText();
+        } else {
+          _artRetries++;
         }
       }
     } finally {

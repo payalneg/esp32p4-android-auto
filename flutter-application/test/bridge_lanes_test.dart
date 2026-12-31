@@ -43,4 +43,43 @@ void main() {
     await q.add(true, () async {});
     expect(q.waiting, isFalse);
   });
+  test('write() serializes urgent and bulk GATT writes without overlap', () async {
+    final q = BridgeLanes();
+    var active = 0;
+    var maxActive = 0;
+    final gate = Completer<void>();
+    final order = <String>[];
+
+    final bulk = q.add(false, () async {
+      await q.write(() async {
+        active++;
+        if (active > maxActive) maxActive = active;
+        order.add('bulk1');
+        await gate.future;
+        active--;
+      });
+      await q.yieldToText();
+      await q.write(() async {
+        order.add('bulk2');
+      });
+    });
+
+    await Future<void>.delayed(Duration.zero);
+    final urgent = q.add(true, () async {
+      await q.write(() async {
+        active++;
+        if (active > maxActive) maxActive = active;
+        order.add('urgent');
+        active--;
+      });
+    });
+
+    await Future<void>.delayed(Duration.zero);
+    expect(maxActive, 1);
+    expect(order, ['bulk1']);
+    gate.complete();
+    await Future.wait([bulk, urgent]);
+    expect(maxActive, 1);
+    expect(order, ['bulk1', 'urgent', 'bulk2']);
+  });
 }

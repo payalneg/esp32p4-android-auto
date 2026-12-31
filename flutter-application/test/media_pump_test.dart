@@ -152,4 +152,29 @@ void main() {
     expect(artCount, 3);
     expect(seen, [false, true, false, true]);
   });
+
+  test('fast reconnect during in-flight sendText replays paused track', () async {
+    final firstWrite = Completer<bool>();
+    final sent = <String>[];
+    var calls = 0;
+    final p = MediaPump(
+      (m, h) async {
+        calls++;
+        if (calls == 1) return firstWrite.future;
+        sent.add('${m.title}:${m.isPlaying}');
+        return true;
+      },
+      (h, b, current) async => true,
+      () => true,
+    );
+    p.link(true);
+    p.update(snap('pausedSong', null, playing: false));
+    await Future<void>.delayed(Duration.zero);
+    // Reconnect while first sendText is still awaiting.
+    p.link(false);
+    p.link(true);
+    firstWrite.complete(false);
+    await Future<void>.delayed(Duration.zero);
+    expect(sent, ['pausedSong:false']);
+  });
 }
