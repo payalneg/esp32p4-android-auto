@@ -24,12 +24,14 @@
 #endif
 static atomic_ulong restart_at;
 static atomic_int installing;
+static bool s_is_overlay;
 static const char *base811(void){
  return access("/run/aa-sd/vesc-display",X_OK)==0?"/run/aa-sd/vesc-display":"/usr/bin/vesc-display";
 }
 static unsigned long now811(void){
  struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
- return (unsigned long)t.tv_sec*1000+t.tv_nsec/1000000;
+ unsigned long ms=(unsigned long)t.tv_sec*1000UL+(unsigned long)(t.tv_nsec/1000000L);
+ return ms?ms:1UL;
 }
 static uint32_t le811(const unsigned char *p){uint32_t x;memcpy(&x,p,4);return x;}
 static int hash811(const unsigned char *b,size_t n,const unsigned char *want){
@@ -95,24 +97,34 @@ static int unpack811(const char *file){
  }
  close(fd);return rc;
 }
+static uint32_t pkg_seq811(const char *file){
+ int fd=open(file,O_RDONLY|O_NOFOLLOW);if(fd<0)return 0;
+ unsigned char h[12];ssize_t r=read(fd,h,sizeof h);close(fd);
+ if(r!=(ssize_t)sizeof h||memcmp(h,"TF811UP1",8))return 0;
+ return le811(h+8);
+}
 static void marker811(void){
- if(getenv("TF811_OVERLAY")){int fd=open(OK811,O_CREAT|O_WRONLY,0600);if(fd>=0)close(fd);}
+ if(s_is_overlay){int fd=open(OK811,O_CREAT|O_WRONLY|O_NOFOLLOW,0600);if(fd>=0)close(fd);}
 }
 void rpi_ota_confirm_boot(void){marker811();}
 bool rpi_ota_restart_requested(void){
  unsigned long at=atomic_load(&restart_at);
  return at && (long)(now811()-at)>=0;
 }
-bool rpi_ota_has_previous(void){return access(CUR811,F_OK)==0;}
+bool rpi_ota_has_previous(void){return false;}
 int rpi_ota_rollback(char *msg,size_t n){set_err(msg,n,"Local recovery only");return 9;}
 int tf_start811(void){
- if(getenv("TF811_OVERLAY"))return 0;
+ if(getenv("TF811_OVERLAY")){s_is_overlay=true;unsetenv("TF811_OVERLAY");return 0;}
  mkdir("/run/tf811-app",0700);
  if(!access(TRY811,F_OK)){unlink(TRY811);sync();}
+ uint32_t cur_seq=pkg_seq811(CUR811);
  const char *files[]={NEW811,CUR811};
  for(int i=0;i<2;i++){
   const char *file=files[i];
   if(access(file,F_OK))continue;
+  if(i==0 && cur_seq>0 && pkg_seq811(file)<=cur_seq){
+   fprintf(stderr,"OTA downgrade rejected, keeping active\n");unlink(file);continue;
+  }
   if(unpack811(file)){fprintf(stderr,"OTA invalid, using fallback\n");unlink(file);continue;}
   if(i==0 && rename(NEW811,TRY811))continue;
   unlink(OK811);
@@ -130,7 +142,9 @@ int tf_start811(void){
   if(!healthy){
    if(child>0){kill(child,SIGKILL);waitpid(child,&st,0);}
    fprintf(stderr,"OTA health timeout/exit; restoring previous image\n");
-   unlink(i==0?TRY811:CUR811);unlink(TMP811);sync();continue;
+   /* Never delete an already-confirmed CUR811 on a single stop/timeout. */
+   if(i==0){unlink(TRY811);sync();}
+   unlink(TMP811);continue;
   }
   if(i==0){if(rename(TRY811,CUR811))perror("OTA commit");sync();}
   fprintf(stderr,"OTA confirmed\n");
@@ -155,7 +169,8 @@ int rpi_ota_install_buffer(const uint8_t *b,size_t n,const uint8_t *sha,char *ms
  struct statvfs v;if(statvfs(DIR811,&v)||(uint64_t)v.f_bavail*v.f_frsize<n+98304)goto done;
  unlink(DIR811 "/part");
  if(save811(DIR811 "/part",b,n,0600)||rename(DIR811 "/part",NEW811))goto done;
- sync();rc=0;atomic_store(&restart_at,now811()+1500);
+ unsigned long at=now811()+1500UL;
+ sync();rc=0;atomic_store(&restart_at,at?at:1UL);
 done:
  if(rc){atomic_store(&installing,0);set_err(msg,cap,rc==4?"Invalid signature or SHA":rc==6?"Storage full or read-only":rc==2?"Wrong version or size":"Wrong base, busy or invalid package");}
  return rc;
@@ -167,15 +182,17 @@ static void reply811(int f,int status,const char *type,const char *body){
  send(f,h,n,MSG_NOSIGNAL);send(f,body,strlen(body),MSG_NOSIGNAL);
 }
 static void serve811(int fd){
+ unsigned long start=now811();
  char b[4097]={0};size_t n=0;char *sep=NULL;
  while(n<4096){
+  if((unsigned long)(now811()-start)>15000UL)return;
   ssize_t k=recv(fd,b+n,4096-n,0);if(k<=0)return;n+=k;
   if((sep=strstr(b,"\r\n\r\n")))break;
  }
  if(!sep)return;
  *sep=0;
  if(!strncmp(b,"GET /info ",10)){
-  char json[240];snprintf(json,sizeof json,"{\"board\":\"tf811\",\"platform\":\"linux-armv7\",\"version\":\"%s\",\"build\":%d,\"overlay\":%s,\"storage\":\"%s\"}\n",RPI_APP_VERSION,TF_BUILD,getenv("TF811_OVERLAY")?"true":"false",access("/run/aa-sd/vesc-display",X_OK)?"NOR":"SD");
+  char json[240];snprintf(json,sizeof json,"{\"board\":\"tf811\",\"platform\":\"linux-armv7\",\"version\":\"%s\",\"build\":%d,\"overlay\":%s,\"storage\":\"%s\"}\n",RPI_APP_VERSION,TF_BUILD,s_is_overlay?"true":"false",access("/run/aa-sd/vesc-display",X_OK)?"NOR":"SD");
   reply811(fd,200,"application/json",json);return;
  }
  if(!strncmp(b,"GET /ota ",9)||!strncmp(b,"GET / ",6)){
@@ -189,15 +206,21 @@ static void serve811(int fd){
   if(!strncasecmp(l,"Transfer-Encoding:",18))return;
   if(!strncasecmp(l,"Content-Length:",15)){
    if(len)return;
-   char *end=NULL;unsigned long z=strtoul(l+15,&end,10);
-   if(*end||z<150||z>LIMIT811){reply811(fd,400,"text/plain","Bad size");return;}len=z;
+   const char *p=l+15;while(*p==' '||*p=='\t')p++;
+   if(*p<'0'||*p>'9'){reply811(fd,400,"text/plain","Bad size");return;}
+   char *end=NULL;unsigned long z=strtoul(p,&end,10);
+   while(end&&(*end==' '||*end=='\t'))end++;
+   if(!end||*end||z<150||z>LIMIT811){reply811(fd,400,"text/plain","Bad size");return;}len=z;
   }
  }
  size_t have=n-(size_t)(sep+4-b);
  if(!len||have>len)return;
  unsigned char *buf=malloc(len);if(!buf)return;
  memcpy(buf,sep+4,have);
- while(have<len){ssize_t k=recv(fd,buf+have,len-have,0);if(k<=0){free(buf);return;}have+=k;}
+ while(have<len){
+  if((unsigned long)(now811()-start)>15000UL){free(buf);return;}
+  ssize_t k=recv(fd,buf+have,len-have,0);if(k<=0){free(buf);return;}have+=k;
+ }
  char err[120]={0};
  int rc=rpi_ota_install_buffer(buf,len,NULL,err,sizeof err);
  free(buf);
@@ -211,8 +234,7 @@ static void *http811(void *unused){
  if(bind(fd,(void*)&a,sizeof a)||listen(fd,3)){perror("TF811 HTTP");close(fd);return NULL;}
  fprintf(stderr,"TF811 signed OTA HTTP+BLE build=%d\n",TF_BUILD);
  for(;;){
-  int c=accept(fd,NULL,NULL);if(c<0){if(errno==EINTR)continue;break;}
-  fcntl(c,F_SETFD,FD_CLOEXEC);
+  int c=accept4(fd,NULL,NULL,SOCK_CLOEXEC);if(c<0){if(errno==EINTR)continue;break;}
   struct timeval tv={.tv_sec=8};setsockopt(c,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv);setsockopt(c,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof tv);
   serve811(c);close(c);
  }

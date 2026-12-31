@@ -92,15 +92,16 @@ def main():
     signed = candidate.read_bytes()
     if validate(signed) != seq or signed[52:84].hex()!=sha(target):
         raise SystemExit('TF811 build/hash mismatch')
-    tmp = floor.with_suffix('.tmp')
-    tmp.write_text(str(seq))
-    tmp.replace(floor)
+    # Stage into current.tf811 so images step can embed it, but only advance
+    # last-sequence.txt after images + pi succeed so failures never burn a seq.
     candidate.replace(current)
-    # Bind the release label to this exact signed delta, even on APK-only builds.
     label = current.with_suffix('.version')
     label.write_text(f'{version}-tf811-{seq} {sha(current)}\n', encoding='ascii')
     run('images', KIT.as_posix())
     run('pi')
+    tmp = floor.with_suffix('.tmp')
+    tmp.write_text(str(seq))
+    tmp.replace(floor)
     # Never stage private system images in the Git-tracked release/ directory.
     dest = OUT/'release'/(version + args.suffix + '-tf' + str(seq))
     artifacts = {'tf.img.xz': f'tf811-sd-{version}-{seq}.img.xz', 'current.tf811': f'tf811-{version}-{seq}.tf811',

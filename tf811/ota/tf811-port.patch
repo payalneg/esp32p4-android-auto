@@ -268,7 +268,7 @@
  /* ---------------- BLE OTA wire protocol ---------------- */
  
  static void ble_notify(uint8_t st, uint32_t detail)
-@@ -327,6 +113,21 @@
+@@ -327,6 +113,22 @@
      if (!data || len == 0) return;
      uint8_t op = data[0];
  
@@ -283,8 +283,9 @@
 +        if(off==pos) rpi_ota_ble_data_write(data+5,len-5);
 +        pthread_mutex_lock(&s_lock);
 +        pos=s_ble_recv;
++        active=s_ble_active;
 +        pthread_mutex_unlock(&s_lock);
-+        if(pos%8192==0 || off+len-5!=pos)ble_notify(OTA_ST_PROGRESS,pos);
++        if(active && (pos%8192==0 || off+len-5!=pos))ble_notify(OTA_ST_PROGRESS,pos);
 +        return;
 +    }
      if (op == OTA_OP_BEGIN) {

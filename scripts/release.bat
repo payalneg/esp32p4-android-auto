@@ -69,11 +69,11 @@ if defined RELEASE_GUARD_ONLY (
 set "TF_PY="
 for /f "delims=" %%P in ('python -c "import sys; print(sys.executable)"') do set "TF_PY=%%P"
 if not defined TF_PY exit /b 1
+set "TF811_PACKAGE=%ROOT%\build_linux\current.tf811"
 if /i "%~1"=="--check-tf811" (
     "%TF_PY%" scripts\stage_tf811.py check
     exit /b !errorlevel!
 )
-set "TF811_PACKAGE=%ROOT%\build_linux\current.tf811"
 "%TF_PY%" scripts\linux_release.py check
 if errorlevel 1 exit /b 1
 if /i "%~1"=="--linux-only" (
@@ -222,6 +222,7 @@ echo ==^> staging release artifacts
 if not exist release mkdir release
 "%TF_PY%" scripts\linux_release.py verify "%APK%"
 if errorlevel 1 exit /b 1
+del /q release\vesc-display-*.tf811 2>nul
 "%TF_PY%" scripts\stage_tf811.py release "%APK%" "%BRANCH_SLUG%"
 if errorlevel 1 exit /b 1
 del /q release\esp32p4_android_auto-*.bin 2>nul
