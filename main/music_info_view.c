@@ -37,7 +37,7 @@ LV_FONT_DECLARE(lv_font_montserratMedium_16);
 
 static const char *TAG = "music_info_view";
 
-#define POLL_PERIOD_MS    400
+#define POLL_PERIOD_MS    50
 #define TILE_W            344
 #define TILE_H            136
 

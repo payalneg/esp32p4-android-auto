@@ -31,6 +31,7 @@ class Coordinator {
 
   final Map<String, int> _packageToIconHash = {};
   final Set<int> _pushedHashes = {};
+  final Set<int> _inFlightIcons = {};
   // Recently-sent per-notification icons (navigation arrows etc.) keyed
   // by content hash, so a head-unit re-request after a power-cycle can be
   // honoured without the originating notification still being around.
@@ -45,8 +46,8 @@ class Coordinator {
 
   late final _music = MediaPump(
     (m, hash) => _ble.sendMedia(_track(m, hash)),
-    (hash, bytes, current, latest) => _ble.transferArt(
-      IconMsg(hash: hash, png: bytes), current, () => _track(latest(), hash)),
+    (hash, bytes, current) => _ble.transferArt(
+      IconMsg(hash: hash, png: bytes), current),
     () => _ble.priorityText,
   );
 
@@ -65,6 +66,7 @@ class Coordinator {
       _music.link(s == BleConnState.connected);
       if (s == BleConnState.connected) {
         _pushedHashes.clear();
+        _inFlightIcons.clear();
       }
     });
   }
@@ -128,10 +130,21 @@ class Coordinator {
     // Never hold the toast behind its first icon or behind an album cover.
     if (fast && iconHash == 0 && !n.removed && _ble.isConnected) {
       if (hasIcon) {
-        await _ensureNotifIcon(png);
+        unawaited(_ensureNotifIcon(png));
       } else {
-        await _ensureIcon(n.package);
+        unawaited(_ensureIcon(n.package));
       }
+    }
+  }
+
+  Future<void> _pushIconOnce(int hash, Uint8List png) async {
+    if (_pushedHashes.contains(hash) || _inFlightIcons.contains(hash)) return;
+    _inFlightIcons.add(hash);
+    try {
+      final ok = await _ble.sendIcon(IconMsg(hash: hash, png: png));
+      if (ok) _pushedHashes.add(hash);
+    } finally {
+      _inFlightIcons.remove(hash);
     }
   }
 
@@ -140,7 +153,10 @@ class Coordinator {
     // bytes to the head unit (since the last reconnect cleared the
     // pushed-set). Skip the PackageManager round-trip.
     final cached = _packageToIconHash[package];
-    if (cached != null && _pushedHashes.contains(cached)) return cached;
+    if (cached != null &&
+        (_pushedHashes.contains(cached) || _inFlightIcons.contains(cached))) {
+      return cached;
+    }
 
     // Either first time, or the head unit was reset and lost the LRU.
     // Re-fetch the PNG and re-send so the toast resolves the hash on
@@ -150,8 +166,7 @@ class Coordinator {
     if (png == null || png.isEmpty) return 0;
     final hash = fnv1a32(png);
     _packageToIconHash[package] = hash;
-    await _ble.sendIcon(IconMsg(hash: hash, png: png));
-    _pushedHashes.add(hash);
+    await _pushIconOnce(hash, png);
     return hash;
   }
 
@@ -165,10 +180,7 @@ class Coordinator {
       }
       _notifIconByHash[hash] = png;
     }
-    if (!_pushedHashes.contains(hash)) {
-      await _ble.sendIcon(IconMsg(hash: hash, png: png));
-      _pushedHashes.add(hash);
-    }
+    await _pushIconOnce(hash, png);
     return hash;
   }
 
@@ -196,13 +208,13 @@ class Coordinator {
   }
 
   Future<void> _resendIconByHash(int hash) async {
+    _pushedHashes.remove(hash);
     // Per-notification icons (nav arrows) are kept by content hash —
     // resend straight from that cache before falling back to the
     // package-keyed launcher icons.
     final notifPng = _notifIconByHash[hash];
     if (notifPng != null) {
-      await _ble.sendIcon(IconMsg(hash: hash, png: notifPng));
-      _pushedHashes.add(hash);
+      await _pushIconOnce(hash, notifPng);
       return;
     }
     String? matchedPkg;
@@ -212,7 +224,6 @@ class Coordinator {
     if (matchedPkg == null) return;
     final png = await _notifBridge.getAppIconPng(matchedPkg!);
     if (png == null) return;
-    await _ble.sendIcon(IconMsg(hash: hash, png: png));
-    _pushedHashes.add(hash);
+    await _pushIconOnce(hash, png);
   }
 }

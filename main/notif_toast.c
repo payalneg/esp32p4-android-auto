@@ -35,7 +35,7 @@ static const char *TAG = "notif_toast";
 #define TOAST_HEIGHT     140
 #define TOAST_DWELL_MS   4500
 #define TOAST_SLIDE_MS   220
-#define POLL_PERIOD_MS   250
+#define POLL_PERIOD_MS   50
 
 #define SCREEN_W         ((lv_coord_t)lv_disp_get_hor_res(NULL))
 #define TOAST_OFF_Y      (-TOAST_HEIGHT - 24)

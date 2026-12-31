@@ -388,7 +388,8 @@ static void handle_media_pdu(const uint8_t *body, uint32_t total)
     } else {
         combined[0] = '\0';
     }
-    fprintf(stderr, "rpi_ble: media \"%s\"\n", combined);
+    fprintf(stderr, "rpi_ble: media \"%s\" play=%d art=0x%08x\n",
+            combined, m.is_playing ? 1 : 0, (unsigned)m.album_art_hash);
     set_music(combined);
 }
 
@@ -493,7 +494,7 @@ static void feed_nb_in(const uint8_t *chunk, size_t chunk_len)
     const uint8_t *payload = chunk + CHUNK_HDR_LEN;
     size_t plen = chunk_len - CHUNK_HDR_LEN;
 
-    struct nb_rx *rx = type == PDU_TYPE_NOTIF ? &s_text : &s_body;
+    struct nb_rx *rx = (type == PDU_TYPE_NOTIF || type == PDU_TYPE_MEDIA) ? &s_text : &s_body;
     if (flags & CHUNK_FLAG_START) {
         rx->active = total <= rx->cap;
         rx->type = type;
@@ -1315,7 +1316,7 @@ void rpi_ble_gatt_start(void)
 {
     if (s_running) return;
     s_running = true;
-    lv_timer_create(ui_ble_timer_cb, 100, NULL);
+    lv_timer_create(ui_ble_timer_cb, 50, NULL);
 
     rpi_ota_set_ble_notify_cb(on_ota_ble_notify);
 #ifdef RPI_HAVE_DBUS

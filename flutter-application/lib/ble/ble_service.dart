@@ -46,7 +46,9 @@ class BleService {
   int _epoch = 0;
   BridgeLanes _lanes = BridgeLanes();
   bool _priorityText = false;
+  bool _priorityMedia = false;
   bool get priorityText => _priorityText;
+  bool get priorityMedia => _priorityMedia;
 
   final _repairClock = Stopwatch();
   bool _repairing = false;
@@ -408,6 +410,7 @@ class BleService {
     }
     _smallFrames = false;
     _priorityText = false;
+    _priorityMedia = false;
     if (_otaInfo != null) {
       try {
         final info = OtaInfo.parse(await _otaInfo!.read());
@@ -416,7 +419,8 @@ class BleService {
         _smallFrames = model == 'tf811';
         final build = info?.tfBuild ?? 0;
         _priorityText = _smallFrames && build >= 12;
-        AppLog.i('ble','priority text: $_priorityText, board: $model');
+        _priorityMedia = _smallFrames && build >= 18;
+        AppLog.i('ble','priority text: $_priorityText, media: $_priorityMedia, board: $model, build: $build');
         _guard.linux = _smallFrames || model == 'rpi3a';
       } catch (_) {
         checkLink();
@@ -1050,14 +1054,14 @@ class BleService {
     }
   }
 
-  Future<void> sendNotification(NotificationMsg n) =>
+  Future<bool> sendNotification(NotificationMsg n) =>
       _send(PduType.notification, n.encode());
 
-  Future<void> sendMedia(MediaMsg m) => _send(PduType.media, m.encode());
+  Future<bool> sendMedia(MediaMsg m) => _send(PduType.media, m.encode());
 
-  Future<void> sendIcon(IconMsg i) => _send(PduType.icon, i.encode());
+  Future<bool> sendIcon(IconMsg i) => _send(PduType.icon, i.encode());
 
-  Future<void> sendAlbumArt(IconMsg i) => _send(PduType.albumArt, i.encode());
+  Future<bool> sendAlbumArt(IconMsg i) => _send(PduType.albumArt, i.encode());
 
   /// Serializes outbound chunks. Drops the whole PDU if the link goes
   /// away mid-transfer; never throws — exceptions bubble up as unhandled
@@ -1071,24 +1075,33 @@ class BleService {
   /// Retry with a short backoff handles the transient pressure; falling
   /// back to `withoutResponse:false` after a couple of fails forces the
   /// stack to wait for ACKs, slower but unbreakable.
-  Future<void> _send(PduType type, Uint8List body) {
-    if (!isConnected) return Future<void>.value();
+  bool _isUrgent(PduType type) =>
+      (_priorityText && type == PduType.notification) ||
+      (_priorityMedia && type == PduType.media);
+
+  Future<bool> _send(PduType type, Uint8List body) async {
+    if (!isConnected) return false;
     final epoch = _epoch;
-    final urgent = _priorityText && type == PduType.notification;
+    final urgent = _isUrgent(type);
     final timer = Stopwatch()..start();
-    return _lanes.add(urgent, () async {
-      if (_epoch != epoch) return;
-      final queued = timer.elapsedMilliseconds;
-      await _sendOne(type, body, epoch);
-      if (urgent || queued > 2000) {
-        AppLog.i('ble','type=${type.code} bytes=${body.length} queued=${queued}ms total=${timer.elapsedMilliseconds}ms');
-      }
-    }).catchError((Object error) {
+    var ok = false;
+    try {
+      await _lanes.add(urgent, () async {
+        if (_epoch != epoch) return;
+        final queued = timer.elapsedMilliseconds;
+        ok = await _sendOne(type, body, epoch);
+        if (urgent || queued > 2000) {
+          AppLog.i('ble','type=${type.code} bytes=${body.length} queued=${queued}ms total=${timer.elapsedMilliseconds}ms ok=$ok');
+        }
+      });
+    } catch (error) {
       AppLog.i('ble', 'outbound failed: ${error.runtimeType}');
-    });
+      return false;
+    }
+    return ok;
   }
 
-  Future<bool> transferArt(IconMsg art, bool Function() current, MediaMsg Function() latest) async {
+  Future<bool> transferArt(IconMsg art, bool Function() current) async {
     final epoch = _epoch;
     var ok = false;
     await _lanes.add(false, () async {
@@ -1103,10 +1116,7 @@ class BleService {
           if (fast) {
             AppLog.i('ble', 'cover bytes=${payload.length} elapsed=${clock.elapsedMilliseconds}ms ok=$ok');
           }
-          // Keep the new artwork and its reference together ahead of icons.
-          if (ok && current() && epoch == _epoch) {
-            ok = await _sendOne(PduType.media, latest().encode(), epoch);
-          } else {
+          if (!current() || epoch != _epoch) {
             ok = false;
           }
         } finally {
@@ -1121,6 +1131,7 @@ class BleService {
     if (_state != BleConnState.connected) return false;
     final ch = _inbound;
     if (ch == null) return false;
+    final urgent = _isUrgent(type);
     final limit = _smallFrames ? LinkGuard.payload : kMaxChunkPayload;
     final chunks = _encoder.encode(type, body, payloadLimit: limit);
     var index = 0;
@@ -1131,7 +1142,7 @@ class BleService {
         try {
           // First two tries: fast write-without-response. After that
           // switch to acknowledged writes which the stack can pace.
-          if (_priorityText && type != PduType.notification && _lanes.waiting) {
+          if (!urgent && (_priorityText || _priorityMedia) && _lanes.waiting) {
             await _lanes.yieldToText();
           }
           if (current != null && !current()) return false;
