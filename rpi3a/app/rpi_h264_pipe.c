@@ -24,7 +24,7 @@ static void cedrus_frame(void *ctx,const uint8_t *y,const uint8_t *u,const uint8
 #include <libavutil/imgutils.h>
 #endif
 
-#define QUEUE_CAP 8
+#define QUEUE_CAP 2
 
 #ifdef RPI_HAVE_GST_CEDRUS
 // Android may send SPS/PPS only once, long before a hardware failure.

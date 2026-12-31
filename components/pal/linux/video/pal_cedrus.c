@@ -9,7 +9,15 @@
 #include <stdlib.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <time.h>
 #include <unistd.h>
+
+static uint64_t cedrus_mono_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000L);
+}
 
 struct pal_cedrus {
     GstElement *pipe, *src, *sink;
@@ -19,6 +27,9 @@ struct pal_cedrus {
     pthread_t output_thread;
     bool thread_started, async_enabled;
     atomic_bool stop, failed;
+    uint32_t pushed_vcl, pulled;
+    uint64_t report_us, sum_pipe_us;
+    uint32_t report_cnt;
 };
 static bool present(pal_cedrus_t *d,GstSample *sample);
 static void *output_worker(void *arg)
@@ -77,10 +88,10 @@ pal_cedrus_t *pal_cedrus_create(pal_cedrus_frame_fn fn, void *ctx)
 #endif
     /* Raw system memory caps are required: the fbdev compositor maps the planes
      * synchronously. No software videoconvert element or extra I420 copy. */
-    const char *desc = "appsrc name=src is-live=true do-timestamp=true format=time block=false max-bytes=524288 "
-        "caps=video/x-h264,stream-format=byte-stream,alignment=au ! h264parse ! v4l2slh264dec "
+    const char *desc = "appsrc name=src is-live=true do-timestamp=false format=time block=false max-bytes=524288 "
+        "caps=video/x-h264,stream-format=byte-stream,alignment=au ! h264parse ! v4l2slh264dec compliance=flexible "
         "! video/x-raw,format=(string){NV12,NV21,I420,YV12} ! "
-        "appsink name=sink sync=false async=false max-buffers=2 drop=true";
+        "appsink name=sink sync=false async=false max-buffers=1 drop=true";
     d->pipe = gst_parse_launch(desc,&err);
     if (!d->pipe || err) {
         fprintf(stderr, "pal_cedrus: pipeline setup failed: %s\n",err?err->message:"");
@@ -119,7 +130,27 @@ static bool present(pal_cedrus_t *d, GstSample *sample)
         if (fmt==GST_VIDEO_FORMAT_YV12) {const uint8_t *t=u;u=v;v=t;int st=us;us=vs;vs=st;}
     }
     bool ok=w>0&&h>0&&w<=2048&&h<=2048&&!(w&1)&&!(h&1)&&y&&u&&v&&ys>=(int)w&&us>=(int)(w/2*uv_step)&&vs>=(int)(w/2*uv_step);
-    if (ok) d->frame(d->ctx,y,u,v,(unsigned)ys,(unsigned)us,(unsigned)vs,uv_step,w,h);
+    if (ok) {
+        GstBuffer *buf = gst_sample_get_buffer(sample);
+        GstClockTime pts = buf ? GST_BUFFER_PTS(buf) : GST_CLOCK_TIME_NONE;
+        d->frame(d->ctx,y,u,v,(unsigned)ys,(unsigned)us,(unsigned)vs,uv_step,w,h);
+        d->pulled++;
+        uint64_t now = cedrus_mono_us();
+        if (GST_CLOCK_TIME_IS_VALID(pts) && now * 1000ULL >= pts) {
+            d->sum_pipe_us += now - (pts / 1000ULL);
+            d->report_cnt++;
+        }
+        if (!d->report_us) d->report_us = now;
+        if (now - d->report_us >= 3000000ULL && d->report_cnt) {
+            int lag = (int)d->pushed_vcl - (int)d->pulled;
+            fprintf(stderr, "pal_cedrus_perf: lag=%d frames pipe=%.1fms (in=%u out=%u)\n",
+                    lag, (double)d->sum_pipe_us / (1000.0 * d->report_cnt),
+                    d->pushed_vcl, d->pulled);
+            d->report_us = now;
+            d->sum_pipe_us = 0;
+            d->report_cnt = 0;
+        }
+    }
     gst_video_frame_unmap(&f);
     return ok;
 }
@@ -134,12 +165,14 @@ bool pal_cedrus_push(pal_cedrus_t *d,const uint8_t *au,size_t len)
         if(atomic_load(&d->failed) || !bus_ok(d))return false;
         usleep(2000);
     }
+    bool vcl=false;for(size_t i=0;i+3<len;i++)if(au[i]==0&&au[i+1]==0&&au[i+2]==1){unsigned t=au[i+3]&31;if(t>=1&&t<=5){vcl=true;break;}}
     GstBuffer *b=gst_buffer_new_allocate(NULL,len,NULL);
     if(!b)return false;
     gst_buffer_fill(b,0,au,len);
+    GST_BUFFER_PTS(b) = (GstClockTime)(cedrus_mono_us() * 1000ULL);
+    if (vcl) d->pushed_vcl++;
     if(gst_app_src_push_buffer(GST_APP_SRC(d->src),b)!=GST_FLOW_OK)return false;
     if(!d->async_enabled){
-        bool vcl=false;for(size_t i=0;i+3<len;i++)if(au[i]==0&&au[i+1]==0&&au[i+2]==1){unsigned t=au[i+3]&31;if(t>=1&&t<=5){vcl=true;break;}}
         GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(d->sink),vcl?40*GST_MSECOND:0);
         while(sample){bool ok=present(d,sample);gst_sample_unref(sample);if(!ok)return false;sample=gst_app_sink_try_pull_sample(GST_APP_SINK(d->sink),0);}
     }
