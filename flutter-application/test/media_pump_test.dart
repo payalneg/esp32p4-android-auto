@@ -25,10 +25,12 @@ void main() {
         (m, h) async {
           events.add('${m.title}:${h != 0}');
         },
-        (h, b, current) async {
+        (h, b, current, latest) async {
           events.add('art${b.first}');
           await gate.future;
-          return current();
+          if (!current()) return false;
+          events.add('${latest().title}:true');
+          return true;
         },
         () => true,
       );
@@ -55,7 +57,12 @@ void main() {
       (m, h) async {
         seen.add(h != 0);
       },
-      (h, b, current) async => ++count > 1,
+      (h, b, current, latest) async {
+        if (++count == 1) return false;
+        latest();
+        seen.add(true);
+        return true;
+      },
       () => true,
     );
     p.update(snap('a', 3));

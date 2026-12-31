@@ -7,7 +7,13 @@ import '../cache/icon_hash.dart';
 class MediaPump {
   MediaPump(this.sendText, this.sendArt, this.fast);
   final Future<void> Function(MediaSnapshot, int) sendText;
-  final Future<bool> Function(int, Uint8List, bool Function()) sendArt;
+  final Future<bool> Function(
+    int,
+    Uint8List,
+    bool Function(),
+    MediaSnapshot Function(),
+  )
+  sendArt;
   final bool Function() fast;
   MediaSnapshot? _latest;
   Uint8List? _bytes;
@@ -53,10 +59,14 @@ class MediaPump {
             final preview = fast();
             if (preview) await sendText(m, 0);
             if (!current()) continue;
-            final ok = await sendArt(hash, _bytes!, current);
+            final ok = await sendArt(hash, _bytes!, current, () {
+              _pending = false;
+              return _latest!;
+            });
             if (!current()) continue;
             if (ok) {
               _sent = hash;
+              continue;
             } else {
               if (!preview) await sendText(_latest!, 0);
               continue;

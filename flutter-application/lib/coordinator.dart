@@ -37,14 +37,16 @@ class Coordinator {
   // Bounded — oldest evicted past _notifIconCap.
   final Map<int, Uint8List> _notifIconByHash = {};
   static const int _notifIconCap = 24;
-  late final _music = MediaPump(
-    (m, hash) => _ble.sendMedia(MediaMsg(
+  MediaMsg _track(MediaSnapshot m, int hash) => MediaMsg(
       title: m.title, artist: m.artist, album: m.album,
       durationMs: m.durationMs, positionMs: m.positionMs,
       isPlaying: m.isPlaying, albumArtHash: hash, sourceApp: m.sourceApp,
-    )),
-    (hash, bytes, current) => _ble.transferArt(
-      IconMsg(hash: hash, png: bytes), current),
+    );
+
+  late final _music = MediaPump(
+    (m, hash) => _ble.sendMedia(_track(m, hash)),
+    (hash, bytes, current, latest) => _ble.transferArt(
+      IconMsg(hash: hash, png: bytes), current, () => _track(latest(), hash)),
     () => _ble.priorityText,
   );
 

@@ -26,6 +26,7 @@ import 'protocol.dart';
 import 'reconnect_backoff.dart';
 import 'link_guard.dart';
 import 'bridge_lanes.dart';
+import 'compact_cover.dart';
 import '../log/app_log.dart';
 import 'uuids.dart';
 
@@ -1087,12 +1088,26 @@ class BleService {
     });
   }
 
-  Future<bool> transferArt(IconMsg art, bool Function() current) async {
+  Future<bool> transferArt(IconMsg art, bool Function() current, MediaMsg Function() latest) async {
     final epoch = _epoch;
     var ok = false;
     await _lanes.add(false, () async {
       if (epoch == _epoch && current()) {
-        ok = await _sendOne(PduType.albumArt, art.encode(), epoch, current);
+        final fast = _priorityText;
+        final bytes = fast ? compactCover(art.png) : art.png;
+        final payload = IconMsg(hash: art.hash, png: bytes).encode();
+        if (fast) await setLinkSpeed(fast: true);
+        try {
+          ok = await _sendOne(PduType.albumArt, payload, epoch, current);
+          // Keep the new artwork and its reference together ahead of icons.
+          if (ok && current() && epoch == _epoch) {
+            ok = await _sendOne(PduType.media, latest().encode(), epoch);
+          } else {
+            ok = false;
+          }
+        } finally {
+          if (fast && epoch == _epoch) await setLinkSpeed(fast: false);
+        }
       }
     });
     return ok;
