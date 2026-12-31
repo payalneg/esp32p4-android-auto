@@ -5,8 +5,8 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 sd=/dev/mmcblk0
 boot=/dev/mmcblk0p1
 card=/sys/class/block/mmcblk0
-safe=019efec16dd2fc60b9476ec5ad991edcb5b31f2b34c31ea68a396ad014508f54
-install=b4b82d88fca79f728b1702234661d7b540d2d16350beed3d1ca6d6d1e68152b5
+safe=@SAFE@
+install=@INSTALL@
 digest(){ sha256sum | cut -d' ' -f1; }
 status(){ echo "$1" >/run/tf811-status.tmp && mv /run/tf811-status.tmp /run/tf811-status; }
 fail(){ status "$1"; exit 1; }
@@ -31,12 +31,17 @@ if [ "${1:-}" = --protect ]; then
  fi
  exit 0
 fi
-cd /run/aa-sd/nor || fail 'Installer missing.'
+cd /usr/libexec/tf811-nor || fail 'Installer missing.'
 mkdir /run/nor-busy || fail 'Busy.'
 trap 'rmdir /run/nor-busy' EXIT
 status 'Checking firmware...'
-[ "$(dd if=$sd bs=65536 skip=2048 count=245 2>/dev/null | digest)" = 462f1aa795e2bbc74665607247fc069444336fb3a9b7fef63c5a6a04a805723f ] || fail 'SD firmware checksum failed.'
-[ "$(cat /dev/mtd0 /dev/mtd1 |digest)" = eeef76d5e7b2b4559ba1b537c0bd41869ba1d9b3e91f9e0557cade62b9362a45 ] || fail 'Bootloader or DTB mismatch.'
+[ "$(dd if=$sd bs=65536 skip=2048 count=245 2>/dev/null | digest)" = @PAYLOAD@ ] || fail 'SD firmware checksum failed.'
+check /dev/mtd0 230f334d80d1c206ff8243b5bd75d9b29bbef69d4a8d3d5d1f62b4c29ff99151 || fail 'Bootloader mismatch.'
+case "$(digest </dev/mtd1)" in
+ @OLD_DTB@|@NOR_DTB@) ;;
+ *) fail 'Unexpected NOR DTB.' ;;
+esac
+check ./writer @WRITER@ || fail 'Bad SD writer.'
 [ "$(dt)" = "$safe" ] || fail 'Check SD boot protection.'
 if grep -q tf811-env /proc/mtd; then
  check /dev/mtd6 a58fa2148244ec9340c4efcb99ed6198adeca31a0e1deb808e5ef85498402f28 || fail 'Factory data mismatch.'
@@ -85,6 +90,7 @@ same_app(){
  mount -t jffs2 -o ro /dev/mtdblock4 "$mountpoint" || return 1
  dir="$mountpoint/vescfs/.tf811"
  ok=1
+ check "$mountpoint/etc/init.d/S01backlight" @STARTUP@ >/dev/null 2>&1 || ok=0
  if [ -e "$dir/next" ] || [ -e "$dir/trial" ]; then ok=0; fi
  if [ "$overlay_hash" = none ]; then
    [ ! -e "$dir/active" ] || ok=0
@@ -100,6 +106,10 @@ copy_app(){
  mount -t jffs2 /dev/mtdblock4 "$mountpoint" || fail 'Cannot mount NOR settings.'
  dir="$mountpoint/vescfs/.tf811"
  [ -f "$mountpoint/.initialized" ] && [ -d "$mountpoint/vescfs" ] && [ ! -L "$mountpoint/vescfs" ] && [ ! -L "$dir" ] || fail 'Settings not initialized.'
+ [ -d "$mountpoint/etc/init.d" ] && [ ! -L "$mountpoint/etc" ] && [ ! -L "$mountpoint/etc/init.d" ] || fail 'Missing NOR startup scripts.'
+ startup=$(mktemp "$mountpoint/etc/init.d/.backlight-XXXXXX") || fail 'No space for startup script.'
+ cp /etc/init.d/S01backlight "$startup" && chmod 755 "$startup" && check "$startup" @STARTUP@ || fail 'Startup script copy failed.'
+ mv "$startup" "$mountpoint/etc/init.d/S01backlight" || fail 'Startup script rename failed.'
  mkdir -p "$dir"
  if [ "$overlay_hash" != none ]; then
     check "$overlay" "$overlay_hash" || fail 'Update changed during transfer.'
@@ -119,7 +129,8 @@ copy_app(){
  echo "Verified SD to NOR $target"
 }
 verify(){
- [ "$(cat /dev/mtd2 /dev/mtd3|digest)" = 554bb182d4a2fa5cdb94c057cac09c571ce72137e85da893e5f8547f07c269fa ] &&
+ check /dev/mtd1 @NOR_DTB@ &&
+ [ "$(cat /dev/mtd2 /dev/mtd3|digest)" = @SYSTEM@ ] &&
  [ "$(head -c 131072 /dev/mtd5|digest)" = 06667e28117215f1848b29d993b0732a316859410aa886655ab53090e9b51caa ]
 }
 status 'Comparing NOR with SD...'
@@ -127,7 +138,7 @@ if verify && check_base && same_app; then status 'Already installed. Verified, n
 [ "${1:-}" != --check ] || { status "Update available. Confirmation required."; exit 0; }
 [ "${1:-}" = --confirmed ] || fail 'Update available. Confirmation required.'
 if [ "$writable" = 0 ]; then
- check "$boot" db82d84b027b9925792ce52c31b2c47c6ba45b71efd922455525cb36544005db || fail 'Unexpected SD boot partition.'
+ check "$boot" @BOOT@ || fail 'Unexpected SD boot partition.'
  setdt ./installer.dt "$install"
  status 'Power cycle with SD inserted. Select Install to NOR again to confirm.'
  exit 3

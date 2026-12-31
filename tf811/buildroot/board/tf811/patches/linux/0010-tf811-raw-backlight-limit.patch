@@ -1,0 +1,22 @@
+--- a/drivers/gpu/drm/f800/f800_drv.c
++++ b/drivers/gpu/drm/f800/f800_drv.c
+@@ -561,9 +561,16 @@
+ 	bl_props.type = BACKLIGHT_RAW;
+ 	/* Device Tree sets the safe physical PWM limit.  The backlight class
+ 	 * exposes that as max_brightness, not as a UI-only restriction. */
+-	f->max_backlight = 100;
+-	device_property_read_u32(dev, "podofo,max-backlight-percent", &f->max_backlight);
+-	f->max_backlight = clamp_t(u32, f->max_backlight, 1, 100) * PWM_BL_MAX / 100;
++	if (!device_property_read_u32(dev, "podofo,max-backlight-raw",
++				      &f->max_backlight)) {
++		f->max_backlight = clamp_t(u32, f->max_backlight, 1, PWM_BL_MAX);
++	} else {
++		f->max_backlight = 100;
++		device_property_read_u32(dev, "podofo,max-backlight-percent",
++					 &f->max_backlight);
++		f->max_backlight = clamp_t(u32, f->max_backlight, 1, 100)
++				   * PWM_BL_MAX / 100;
++	}
+ 	bl_props.max_brightness = f->max_backlight;
+ 	bl_props.brightness = min_t(u32, f->hw_up ? act * PWM_BL_MAX / PWM_PERIOD : 55, f->max_backlight);
+ 	f->bl = devm_backlight_device_register(dev, "tf811-backlight", dev, f,

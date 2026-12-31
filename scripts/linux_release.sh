@@ -40,14 +40,19 @@ images)
     rm -rf -- "$root/opt/tf811-cedrus" "$root/opt/tf811-aa-runtime"
     mkdir -p "$root/usr/libexec" "$root/vescfs/.tf811"
     install -m600 "$out/current.tf811" "$root/vescfs/.tf811/active"
-    install -m755 tf811/tools/nor31/sd-install "$root/usr/libexec/tf811-install"
+    install -m755 tf811/tools/S01backlight "$root/etc/init.d/S01backlight"
+    export PATH="$HOME/tf811-work/f800-buildroot/output-tf811/host/bin:$PATH"
+    mkdir -p "$root/usr/libexec/tf811-nor"
+    arm-linux-gcc -Os -s -o "$root/usr/libexec/tf811-nor/writer" tf811/tools/nor31/sd-writer.c
+    unsquashfs -cat "$kit/ota31.sqfs" nor/installer.dt > "$tmp/installer.orig"
+    python3 scripts/tf811_boot.py "$kit" "$tmp"
+    sh -n "$root/usr/libexec/tf811-install"
     for script in S00tf811prepare S99vesc-display; do
         install -m755 "tf811/ota/sd/$script" "$root/etc/init.d/$script"
         sh -n "$root/etc/init.d/$script"
     done
     printf '%s\n' '#!/bin/sh' '[ "$1" != start ] || /usr/libexec/tf811-install --protect' > "$root/etc/init.d/S00norprotect"
     chmod 755 "$root/etc/init.d/S00norprotect"
-    head -c 65536 "$kit/sd-p1-backup.bin" > "$root/etc/tf811-safe.dt"
     cmp "$root/usr/bin/vesc-display" "$kit/app1.elf"
     unsquashfs -cat "$kit/ota31.sqfs" vesc-display | cmp - "$kit/app1.elf"
     unsquashfs -cat "$kit/ota31.sqfs" nor/installer.dt | sha256sum |grep '^b4b82d88'
@@ -58,10 +63,10 @@ images)
     img="$tmp/tf.img"
     truncate -s 192M "$img"
     dd if="$kit/mbr-spl.bin" of="$img" conv=notrunc status=none
-    dd if="$kit/sd-p1-backup.bin" of="$img" bs=1M seek=1 conv=notrunc status=none
+    dd if="$tmp/boot" of="$img" bs=1M seek=1 conv=notrunc status=none
     dd if="$tmp/p2" of="$img" bs=1M seek=20 conv=notrunc status=none
     dd if="$kit/ota31.sqfs" of="$img" bs=1M seek=64 conv=notrunc status=none
-    dd if="$kit/ota.payload" of="$img" bs=1M seek=128 conv=notrunc status=none
+    dd if="$tmp/payload" of="$img" bs=1M seek=128 conv=notrunc status=none
     mkfs.ext4 -F -q -L data "$tmp/p4" 16M
     dd if="$tmp/p4" of="$img" bs=1M seek=72 conv=notrunc status=none
     sfdisk --verify "$img"

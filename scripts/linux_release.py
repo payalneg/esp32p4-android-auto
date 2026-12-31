@@ -16,6 +16,8 @@ OUT = ROOT / 'build_linux'
 KIT = Path(os.environ.get('TF811_KIT') or 'D:/work/podofo/linux-port/nor-private/release-kit').resolve()
 HASHES = {
     'app1.elf': BASE,
+    'nor-base.dt': '4fb74797ebfe3aecbc8fe3efa811c99c753d20c8be2ef510768caa260d46c01d',
+    'zImage': '29869ce20ac6667fcd3e8f834f9dc2c2f5c0bea8a09a9a6c5b174ccf30b71663',
     'mbr-spl.bin': '2afb03ceb8cfe0a8fc9773739eebd8244a456c57e6a2a43a0f7b5975e63cca1a',
     'ota31.sqfs': '91411210d2d2bbb348a42e1d940187ffe3dc88b0754e6ff538c71da375c583aa',
     'root-ota.sqsh': 'e0b7eebcc6e1b33d44301f4363d2188bc62b5e4e409ce735c105a1a51586eb46',

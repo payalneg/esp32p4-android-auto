@@ -14,7 +14,7 @@ static unsigned char in[B],old[B];
 static void progress(int cur){
  FILE *f=fopen("/run/tf811-status.tmp","w");
  if(!f)return;
- fprintf(f,"Writing and verifying NOR: %d%%",cur*100/226);
+ fprintf(f,"Writing and verifying NOR: %d%%",cur*100/227);
  if(!fclose(f))rename("/run/tf811-status.tmp","/run/tf811-status");
 }
 static int attr(int i,const char *field,const char *expected){
@@ -30,15 +30,15 @@ int main(int argc,char **argv){
  int s=open("/dev/mmcblk0",O_RDONLY);C(s>=0&&lseek(s,0,SEEK_END)==(off_t)7791968256LL);
  for(int i=0;i<7;i++){
   char p[64];snprintf(p,sizeof p,"%d",off[i]*B);C(attr(i,"offset",p)&&attr(i,"name",names[i]));
-  if(i==1||i==4)continue;
+  if(i==4)continue;
   if(i==0||i==6){C(attr(i,"flags","0x800"));continue;}
   snprintf(p,sizeof p,"/dev/mtd%d",i);fd[i]=open(p,write_mode?O_RDWR|O_SYNC:O_RDONLY);C(fd[i]>=0);
   struct mtd_info_user m;C(!ioctl(fd[i],MEMGETINFO,&m)&&m.erasesize==B&&m.type==MTD_NORFLASH&&m.size==(off[i+1]-off[i])*B&&(m.flags&MTD_WRITEABLE));
  }
  int count=0,changes=0;
 
- const int order[]={3,2,5};
- for(int k=0;k<3;k++){
+ const int order[]={3,2,1,5};
+ for(int k=0;k<4;k++){
   int i=order[k];
   for(int j=off[i];j<off[i+1];j++){
    int pos=(j-off[i])*B;
@@ -52,7 +52,7 @@ int main(int argc,char **argv){
      C(pread(fd[i],old,B,pos)==B&&!memcmp(old,in,B));
     }
    }
-   count++;if(!(count%5)||count==226){progress(count);printf("%d/226 verified or compared\n",count);fflush(stdout);}
+   count++;if(!(count%5)||count==227){if(write_mode)progress(count);printf("%d/227 verified or compared\n",count);fflush(stdout);}
   }
  }
  printf("done changes=%d write=%d\n",changes,write_mode);return 0;

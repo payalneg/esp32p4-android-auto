@@ -20,7 +20,23 @@ pywin32 and cryptography, existing DPAPI signer, WSL rsync, patch, fakeroot,
 unsquashfs, e2fsprogs, sfdisk, xz. TF811_KIT points to the local approved
 base files (paths and hashes in linux_release.py); preserve last-sequence.txt
 with the kit. Do not replace the signing identity or use a raw NOR dump.
-The TF811 base is pinned: SPL/MBR, kernel/DT, root filesystem and installer
-are reused; dashboard code is rebuilt for both boards. The signed delta
+The TF811 base is pinned: SPL/MBR, boot templates, root filesystem and kernel are pinned; dashboard code is rebuilt for both boards. The signed delta
 against app1.elf is the same in the SD filesystem and Bridge. New kernels,
 changed baselines or packages >512 KiB require a separate rebase.
+
+### TF811 brightness and boot images
+
+The authoritative limit is podofo,max-backlight-raw in tf811.dts.
+Build Linux 7.2.7-tf811 with the 0010 f800 patch on top of 0006–0009;
+put the resulting arch/arm/boot/zImage and the approved 64 KiB nor-base.dt
+in the private kit. Pin their SHA256 in linux_release.py. tf811_boot.py
+updates the three DTBs, repacks the SD uImage and the NOR Android boot
+container and generates a checked installer from the sd-install template.
+Run python3 tf811/tools/test-backlight.py in WSL for slider/early init parity.
+
+Dashboard OTA alone never changes a kernel limit. First boot this SD,
+verify max_brightness and touch, then use Install to NOR. The installer
+checks the matching card and factory data, keeps bootloader and persist
+partitions out of erase operations, updates the DTB and kernel, and copies
+the early backlight script and signed app to persistent storage. Do not
+power off during installation; retain the card as recovery media.

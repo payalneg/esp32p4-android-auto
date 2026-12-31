@@ -9,3 +9,4 @@ tf811/ota/*.patch text eol=lf
 tf811/ota/*.tf811 binary
 tf811/tools/nor31/sd-install text eol=lf
 tf811/dashboard-overlay/** text eol=lf
+tf811/tools/S01backlight text eol=lf

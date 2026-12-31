@@ -105,9 +105,10 @@ static void apply_backlight(uint8_t pct)
     if ((int)pct == s_last_backlight_pct) return;
     char path[512]; int max;
     if (!discover_backlight(path, sizeof(path), &max)) return;
-    /* Preserve usable minimum (approx. 6%); scale to kernel max_brightness. */
-    int min = (max * 15 + 254) / 255;
-    int raw = min + ((max - min) * (int)pct) / 100;
+    /* TF811: linear 0..100% user scale, never override a lower DT cap.
+     * Keep the panel readable at the minimum, even with a zero setting. */
+    int raw = (max * (int)pct + 50) / 100;
+    if (raw < 1) raw = 1;
     FILE *f = fopen(path, "w");
     if (!f) return;
     int rc = fprintf(f, "%d\n", raw);

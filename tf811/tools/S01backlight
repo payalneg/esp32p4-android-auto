@@ -1,0 +1,16 @@
+#!/bin/sh
+# Apply saved PAL brightness before networking. Never exceed the DT cap.
+[ "$1" = start ] || exit 0
+b=/sys/class/backlight/tf811-backlight
+[ -w "$b/brightness" ] || exit 0
+max=$(cat "$b/max_brightness")
+case "$max" in ''|*[!0-9]*|0) exit 0 ;; esac
+p=$(sed -n 's/^brightness=\([0-9][0-9]*\)$/\1/p' /vescfs/settings.conf 2>/dev/null | head -1)
+case "$p" in
+  [0-9]|[1-9][0-9]|100) ;;
+  *) p=40 ;;
+esac
+raw=$(((max*p+50)/100))
+[ "$raw" -gt 0 ] || raw=1
+echo "$raw" > "$b/brightness" || exit 0
+echo "TF811 early brightness $p% ($raw/$max)"
