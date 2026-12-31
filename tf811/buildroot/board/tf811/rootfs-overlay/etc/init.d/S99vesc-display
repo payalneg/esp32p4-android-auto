@@ -1,0 +1,43 @@
+#!/bin/sh
+# TF811 panel initialization through fbdev must happen before touchscreen probe.
+case "$1" in
+ start)
+   if ! pidof vesc-display >/dev/null 2>&1; then
+     # SD development image can carry compressed AA runtime modules; full
+     # production rootfs uses ordinary system libraries.
+     if [ -d /opt/tf811-aa-runtime/usr/lib ]; then
+       export PATH=/opt/tf811-aa-runtime/usr/sbin:$PATH
+       export LD_LIBRARY_PATH=/opt/tf811-aa-runtime/usr/lib
+     elif [ -f /usr/share/vesc-display/aa-runtime-libs.tar.gz ]; then
+       mkdir -p /tmp/tf811-aa-runtime
+       if [ ! -f /tmp/tf811-aa-runtime/.ready ]; then
+         gzip -dc /usr/share/vesc-display/aa-runtime-libs.tar.gz | tar -xf - -C /tmp/tf811-aa-runtime || exit 1
+         touch /tmp/tf811-aa-runtime/.ready
+       fi
+       export PATH=/tmp/tf811-aa-runtime/usr/sbin:$PATH
+       export LD_LIBRARY_PATH=/tmp/tf811-aa-runtime/usr/lib
+     fi
+     if [ -d /opt/tf811-cedrus/usr/lib/gstreamer-1.0 ]; then
+       export LD_LIBRARY_PATH=/opt/tf811-cedrus/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+       export GST_PLUGIN_SYSTEM_PATH_1_0=/opt/tf811-cedrus/usr/lib/gstreamer-1.0
+       export GST_PLUGIN_SCANNER=/opt/tf811-cedrus/usr/libexec/gstreamer-1.0/gst-plugin-scanner
+       export GST_REGISTRY=/tmp/tf811-gst-registry
+     fi
+     nohup /usr/bin/vesc-display >/tmp/vesc-display.log 2>&1 </dev/null &
+   fi
+   for i in 1 2 3 4 5 6 7 8 9 10; do
+     [ -e /dev/fb0 ] && grep -q 'UI initialized' /tmp/vesc-display.log 2>/dev/null && break
+     sleep 1
+   done
+   [ -d /sys/module/tf811_sitronix16 ] || /etc/init.d/S20tf811touch start
+   for i in 1 2 3 4 5; do
+     [ -L /sys/bus/i2c/devices/0-0055/driver ] && break
+     echo 0-0055 > /sys/bus/i2c/drivers/tf811-sitronix16/bind 2>/dev/null && break
+     sleep 1
+   done
+   ;;
+ stop) p=$(pidof vesc-display); [ -z "$p" ] || kill -TERM $p ;;
+ restart) "$0" stop; sleep 2; "$0" start ;;
+ *) exit 1 ;;
+esac
+exit 0

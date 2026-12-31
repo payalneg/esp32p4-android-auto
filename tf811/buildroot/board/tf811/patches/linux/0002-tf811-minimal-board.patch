@@ -1,0 +1,135 @@
+diff --git a/arch/arm/boot/dts/allwinner/Makefile b/arch/arm/boot/dts/allwinner/Makefile
+index 0dfedaac5..89d1d90dd 100644
+--- a/arch/arm/boot/dts/allwinner/Makefile
++++ b/arch/arm/boot/dts/allwinner/Makefile
+@@ -268,6 +268,7 @@ dtb-$(CONFIG_MACH_SUN8I) += \
+ 	sun8i-v3s-anbernic-rg-nano.dtb \
+ 	sun8i-v3s-licheepi-zero.dtb \
+ 	sun8i-v851s-lizard.dtb \
++	sun8i-v837s-tf811.dtb \
+ 	sun8i-v3s-licheepi-zero-dock.dtb \
+ 	sun8i-v3s-netcube-kumquat.dtb \
+ 	sun8i-v40-bananapi-m2-berry.dtb
+--- /dev/null
++++ b/arch/arm/boot/dts/allwinner/sun8i-v837s-tf811.dts
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/dts-v1/;
++#include <dt-bindings/gpio/gpio.h>
++#include "sun8i-v853.dtsi"
++/ {
++    model = "Podofo TF811-MAIN-V1.0 (V837S)";
++    compatible = "podofo,tf811", "allwinner,sun8i-v853", "allwinner,sun8i";
++    aliases { serial0 = &uart0; mmc0 = &mmc0; };
++    chosen { stdout-path = "serial0:115200n8"; bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 clk_ignore_unused root=/dev/mmcblk0p2 rootfstype=ext4 rootwait rw loglevel=7 f800_drm.fbdev=1"; };
++    memory@40000000 { device_type = "memory"; reg = <0x40000000 0x04000000>; };
++    wifi_pwrseq: wifi-pwrseq {
++        compatible = "mmc-pwrseq-simple";
++        reset-gpios = <&pio 4 9 GPIO_ACTIVE_LOW>; /* PE9 WL_REG_ON */
++        pinctrl-names = "default";
++        pinctrl-0 = <&wifi_clk_pa11>;
++        clocks = <&ccu CLK_FANOUT1>;
++        clock-names = "ext_clock";
++        assigned-clocks = <&ccu CLK_FANOUT1>;
++        assigned-clock-parents = <&rtc CLK_OSC32K>;
++        post-power-on-delay-ms = <200>;
++    };
++    reg_3v3: regulator-3v3 { compatible = "regulator-fixed"; regulator-name = "vcc-3v3"; regulator-min-microvolt = <3300000>; regulator-max-microvolt = <3300000>; regulator-always-on; };
++};
++&dcxo { clock-frequency = <24000000>; };
++&pio {
++    vcc-pa-supply = <&reg_3v3>;
++    vcc-pc-supply = <&reg_3v3>;
++    vcc-pd-supply = <&reg_3v3>;
++    vcc-pe-supply = <&reg_3v3>;
++    vcc-pf-supply = <&reg_3v3>;
++    vcc-ph-supply = <&reg_3v3>;
++    dsi2lane_pd1_pins: dsi2lane-pd1-pins {
++        pins = "PD1", "PD2", "PD3", "PD4", "PD5", "PD6";
++        function = "dsi";
++        allwinner,pinmux = <5>;
++        drive-strength = <30>;
++        bias-disable;
++    };
++    pwm10_pe10_pins: pwm10-pe10-pins {
++        pins = "PE10";
++        function = "pwm10";
++        allwinner,pinmux = <5>;
++        drive-strength = <10>;
++        bias-pull-up;
++    };
++    wifi_clk_pa11: wifi-clk-pa11 {
++        pins = "PA11";
++        function = "fanout1";
++        allwinner,pinmux = <6>;
++    };
++    power-hold-hog { gpio-hog; gpios = <4 6 GPIO_ACTIVE_HIGH>; output-high; line-name = "power-hold"; };
++};
++&uart0 { pinctrl-0 = <&uart0_ph9_pins>; pinctrl-names = "default"; status = "okay"; };
++&mmc0 { bus-width = <4>; broken-cd; disable-wp; vmmc-supply = <&reg_3v3>; vqmmc-supply = <&reg_3v3>; pinctrl-0 = <&mmc0_pins>; pinctrl-names = "default"; max-frequency = <25000000>; status = "okay"; };
++
++/* RTL8733BS on SDC1 (PE0-PE5); board-specific power/32k from stock DT. */
++&mmc1 {
++    bus-width = <4>;
++    non-removable;
++    no-sd;
++    no-mmc;
++    cap-sdio-irq;
++    keep-power-in-suspend;
++    max-frequency = <50000000>;
++    mmc-pwrseq = <&wifi_pwrseq>;
++    vmmc-supply = <&reg_3v3>;
++    vqmmc-supply = <&reg_3v3>;
++    pinctrl-0 = <&mmc1_pins>;
++    pinctrl-names = "default";
++    status = "okay";
++};
++
++/ {
++    display: display@5000000 {
++        compatible = "podofo,tf811-display";
++        reg = <0x05000000 0x300000>, <0x05450000 0x2000>,
++              <0x05460000 0x2000>, <0x02000c00 0x400>;
++        reg-names = "de", "dsi", "tcon", "pwm";
++        interrupt-parent = <&gic>;
++        interrupts = <GIC_SPI 90 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 92 IRQ_TYPE_LEVEL_HIGH>;
++        clocks = <&ccu CLK_BUS_DPSS_TOP>, <&ccu CLK_BUS_DE>,
++                 <&ccu CLK_DE>, <&ccu CLK_BUS_TCON_LCD>,
++                 <&ccu CLK_TCON_LCD>, <&ccu CLK_BUS_MIPI_DSI>,
++                 <&ccu CLK_MIPI_DSI>, <&ccu CLK_BUS_PWM>;
++        clock-names = "bus-dpss-top", "bus-de", "de", "bus-tcon",
++                      "tcon", "bus-dsi", "dsi", "bus-pwm";
++        resets = <&ccu RST_BUS_DPSS_TOP>, <&ccu RST_BUS_DE>,
++                 <&ccu RST_BUS_TCON_LCD>, <&ccu RST_BUS_MIPI_DSI>,
++                 <&ccu RST_BUS_PWM>;
++        reset-names = "dpss-top", "de", "tcon", "dsi", "pwm";
++        assigned-clocks = <&ccu CLK_PLL_VIDEO_4X>, <&ccu CLK_DE>,
++                          <&ccu CLK_MIPI_DSI>, <&ccu CLK_TCON_LCD>;
++        assigned-clock-parents = <0>, <&ccu CLK_PLL_PERIPH_300M>,
++                                 <&ccu CLK_PLL_PERIPH_150M>, <&ccu CLK_PLL_VIDEO_4X>;
++        assigned-clock-rates = <280000000>, <300000000>,
++                               <150000000>, <140000000>;
++        reset-gpios = <&pio 4 8 GPIO_ACTIVE_LOW>;
++        pinctrl-0 = <&dsi2lane_pd1_pins &pwm10_pe10_pins>;
++        pinctrl-names = "default";
++    };
++};
++&i2c2 {
++    pinctrl-0 = <&i2c2_ph11_pins>;
++    pinctrl-names = "default";
++    clock-frequency = <400000>;
++    status = "okay";
++    /* Stock Sitronix at 0x55. ST1633 compatibility to be verified on hardware. */
++    touchscreen@55 {
++        compatible = "sitronix,st1633";
++        reg = <0x55>;
++        interrupt-parent = <&pio>;
++        interrupts = <3 8 IRQ_TYPE_EDGE_FALLING>;
++        gpios = <&pio 3 7 GPIO_ACTIVE_LOW>;
++        touchscreen-inverted-x;
++        touchscreen-swapped-x-y;
++    };
++};
++/* Enable reset-capable watchdog for software reboot; no active watchdog daemon. */
++&wdt { status = "okay"; };

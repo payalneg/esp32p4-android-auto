@@ -1,0 +1,30 @@
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export LD_LIBRARY_PATH=/lib:/usr/lib:/usr/lib/eyesee-mpp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+[ -c /dev/null ] || mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t tmpfs -o size=12m,mode=1777 tmpfs /tmp
+mkdir -p /tmp/run /tmp/tmp /tmp/blink /dev/pts /dev/socket
+mount -t devpts devpts /dev/pts
+mount -o bind /tmp/blink /etc/blink
+echo "TF49: console up"
+uname -r
+cat /proc/cmdline
+cat /proc/mounts | grep ' / '
+for x in /sys/devices/virtual/misc/sunxi-zy3959/zy3959-ctrl/zy_data /sys/class/sunxi_info/sys_info /dev/ttyS2 /dev/fb0 /dev/disp /dev/cedar_dev /dev/ion /dev/input/event0; do
+ if [ -e "$x" ]; then echo "TF49: present $x"; else echo "TF49: missing $x"; fi
+done
+if [ -e /dev/mtd0 ]; then echo 'TF49: unexpected flash device; diagnostics only'; fi
+if [ ! -e /dev/mtd0 ]; then
+ mkdir -p /tmp/zlink /tmp/udisk
+ mount -o bind /tmp/udisk /mnt/UDISK
+ ifconfig lo up
+ insmod /lib/modules/4.9.191/8733bs.ko
+ ls /sys/class/net
+ echo "TF49: bench start"
+ /bin/check49 </dev/null &
+fi
+echo 'TF49: ready'
+while :; do /bin/sh -i; sleep 1; done

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Bring up only the WLAN driver; the UART helper supplies network credentials.
+case "$1" in
+  start)
+    (iw reg reload 2>/dev/null || true
+     modprobe 8733bs
+     for i in 1 2 3 4 5 6 7 8 9 10; do
+       [ -d /sys/class/net/wlan0 ] && break
+       sleep 1
+     done
+     if [ -r /etc/wpa_supplicant-tf811.conf ] && [ -d /sys/class/net/wlan0 ]; then
+        ifconfig wlan0 up
+        wpa_supplicant -B -D nl80211 -i wlan0 -c /etc/wpa_supplicant-tf811.conf
+        udhcpc -i wlan0 -b
+     fi) &
+    ;;
+  stop) killall wpa_supplicant udhcpc 2>/dev/null; modprobe -r 8733bs ;;
+esac
+exit 0

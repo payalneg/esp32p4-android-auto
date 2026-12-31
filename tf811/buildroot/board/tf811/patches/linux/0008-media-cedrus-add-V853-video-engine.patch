@@ -1,0 +1,50 @@
+From: Gamadril <gamadril.dev@gmail.com>
+Subject: [PATCH] media: cedrus: add V853 video engine
+
+The V853/V837S video engine is at 0x1c0e000 with interrupt 66 and its own
+power domain (stock F800 DTB: ve@01c0e000, pd_ve@2). Use the D1 variant.
+
+The stock driver does not remap SRAM on this SoC, so the node has no
+allwinner,sram property; let cedrus continue when there is nothing to
+claim.
+
+Signed-off-by: Gamadril <gamadril.dev@gmail.com>
+---
+--- a/arch/arm/boot/dts/allwinner/sun8i-v853.dtsi
++++ b/arch/arm/boot/dts/allwinner/sun8i-v853.dtsi
+@@ -371,6 +371,23 @@
+ 			};
+ 		};
+ 
++		/*
++		 * No allwinner,sram: the vendor driver does not remap SRAM on
++		 * this SoC and the stock F800 DTB has no SRAM link either.
++		 * The IOMMU at 0x2010000 is left in bypass.
++		 */
++		video-codec@1c0e000 {
++			compatible = "allwinner,sun8i-v853-video-engine",
++				     "allwinner,sun20i-d1-video-engine";
++			reg = <0x1c0e000 0x1000>;
++			interrupts = <GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_VE>, <&ccu CLK_VE>,
++				 <&ccu CLK_MBUS_VE>;
++			clock-names = "ahb", "mod", "ram";
++			resets = <&ccu RST_BUS_VE>;
++			power-domains = <&ppu PD_VE>;
++		};
++
+ 		dma: dma-controller@3002000 {
+ 			compatible = "allwinner,sun20i-d1-dma";
+ 			reg = <0x3002000 0x1000>;
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -274,7 +274,8 @@
+ 	}
+ 
+ 	ret = sunxi_sram_claim(dev->dev);
+-	if (ret) {
++	/* -ENOENT: no allwinner,sram property, nothing to claim (V853) */
++	if (ret && ret != -ENOENT) {
+ 		dev_err(dev->dev, "Failed to claim SRAM\n");
+ 
+ 		goto err_mem;

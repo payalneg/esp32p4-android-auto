@@ -1,0 +1,55 @@
+From 3d000283403c1e7dd4fa94a9fb15cb92763f2bfc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 13:10:37 +0000
+Subject: [PATCH 5/5] arm: dts: f800: mark UART0 and its providers bootph-all
+
+---
+ arch/arm/dts/sun8i-v837s-f800.dts | 35 +++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/arch/arm/dts/sun8i-v837s-f800.dts b/arch/arm/dts/sun8i-v837s-f800.dts
+index 4f051993..d74703d8 100644
+--- a/arch/arm/dts/sun8i-v837s-f800.dts
++++ b/arch/arm/dts/sun8i-v837s-f800.dts
+@@ -66,3 +66,38 @@
+ 	pinctrl-0 = <&uart0_ph_pins>;
+ 	status = "okay";
+ };
++
++/*
++ * U-Boot proper binds only "bootph-all" nodes before relocation. Without
++ * them no serial device exists and CONFIG_REQUIRE_SERIAL_CONSOLE panics
++ * silently. Tag the UART and everything it depends on (bus, pinctrl,
++ * clock/reset provider and its parent clocks).
++ */
++&{/soc} {
++	bootph-all;
++};
++
++&dcxo {
++	bootph-all;
++};
++
++&rtc {
++	bootph-all;
++};
++
++&ccu {
++	bootph-all;
++};
++
++&pio {
++	bootph-all;
++};
++
++&uart0_ph_pins {
++	bootph-all;
++};
++
++&uart0 {
++	bootph-all;
++	clock-frequency = <24000000>;
++};
+-- 
+2.43.0
+

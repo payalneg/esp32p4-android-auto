@@ -1,0 +1,54 @@
+From 7c6dfd6eae8e19b8f9157c9429e6fdb4562e400f Mon Sep 17 00:00:00 2001
+From: F800 port <noreply@example.invalid>
+Date: Tue, 3 Nov 2026 00:18:36 +0000
+Subject: [PATCH 2/5] sunxi: add SPL power-hold GPIO option (PE<N>)
+
+---
+ arch/arm/mach-sunxi/Kconfig |  8 ++++++++
+ arch/arm/mach-sunxi/board.c | 11 +++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+index accc5150..0fe451a8 100644
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -407,6 +407,14 @@ config MACH_SUN8I_V851S
+ 	select SUPPORT_SPL
+ 	select DRAM_SUN20I_D1
+ 
++config SUNXI_POWER_HOLD_PE_PIN
++	int "Power-hold GPIO: pin number in bank E (-1 = none)"
++	default -1
++	---help---
++	Some boards only stay powered while a button is pressed, until
++	software drives a "power hold" GPIO high. If set to N >= 0, the SPL
++	drives PE<N> high as its very first action.
++
+ config MACH_SUN9I
+ 	bool "sun9i (Allwinner A80)"
+ 	select CPU_V7A
+diff --git a/arch/arm/mach-sunxi/board.c b/arch/arm/mach-sunxi/board.c
+index eb0cf576..90af1876 100644
+--- a/arch/arm/mach-sunxi/board.c
++++ b/arch/arm/mach-sunxi/board.c
+@@ -472,6 +472,17 @@ void board_init_f(ulong dummy)
+ 	timer_init();
+ 	gpio_init();
+ 
++#if CONFIG_SUNXI_POWER_HOLD_PE_PIN >= 0
++	/*
++	 * Boards with a power latch (the button only powers the board while it
++	 * is pressed): drive the hold pin high as soon as the GPIO block is up.
++	 * Write the
++	 * data bit first so the pin never goes out low.
++	 */
++	gpio_set_value(SUNXI_GPE(CONFIG_SUNXI_POWER_HOLD_PE_PIN), 1);
++	gpio_direction_output(SUNXI_GPE(CONFIG_SUNXI_POWER_HOLD_PE_PIN), 1);
++#endif
++
+ 	spl_init();
+ 	preloader_console_init();
+ 
+-- 
+2.43.0
+

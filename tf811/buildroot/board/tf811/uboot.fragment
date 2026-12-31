@@ -1,0 +1,24 @@
+CONFIG_DEFAULT_DEVICE_TREE="sun8i-v837s-f800"
+CONFIG_OF_LIST="sun8i-v837s-f800"
+CONFIG_DRAM_SUNXI_TPR13=0xb4006103
+CONFIG_SUNXI_POWER_HOLD_PE_PIN=6
+# The environment must not live in SPI NOR (ENV_ADDR=0 made env_init read address 0 and hang).
+# CONFIG_ENV_IS_IN_SPI_FLASH is not set
+CONFIG_ENV_IS_NOWHERE=y
+# Falcon mode: SPL boots Linux directly (DTB at 1 MiB, legacy uImage at 2 MiB
+# of the SD card). Only spl/sunxi-spl.bin goes on the card; U-Boot proper is
+# built but not used.
+CONFIG_SPL_OS_BOOT=y
+CONFIG_SPL_FALCON_BOOT_MMCSD=y
+CONFIG_SYS_MMCSD_RAW_MODE_ARGS_SECTOR=0x800
+CONFIG_SYS_MMCSD_RAW_MODE_ARGS_SECTORS=0x80
+CONFIG_SYS_MMCSD_RAW_MODE_KERNEL_SECTOR=0x1000
+CONFIG_SPL_PAYLOAD_ARGS_ADDR=0x42000000
+# CONFIG_SPL_SPI_SUNXI is not set
+# CONFIG_SPL_LOAD_FIT is not set
+# CONFIG_SPL_FIT is not set
+# Single core, no PSCI in the kernel DT; the SPL falcon path cannot switch to non-secure mode
+CONFIG_EXPERT=y
+# CONFIG_ARMV7_NONSEC is not set
+# SPL loads the kernel: full MMC init (4-bit, high speed) instead of 1-bit legacy
+# CONFIG_SPL_MMC_TINY is not set

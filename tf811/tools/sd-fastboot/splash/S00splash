@@ -1,0 +1,18 @@
+#!/bin/sh
+# TF811 fbdev: centered 800x480 landscape on 480x854 portrait panel.
+[ "$1" = start ] || exit 0
+[ -c /dev/fb0 ] || exit 0
+[ ! -f /run/tf811-splash.ready ] || exit 0
+pidof vesc-display >/dev/null 2>&1 && exit 0
+b=/sys/class/graphics/fb0
+[ "$(cat "$b/virtual_size")" = 480,854 ] &&
+[ "$(cat "$b/bits_per_pixel")" = 32 ] &&
+[ "$(cat "$b/stride")" = 1920 ] || exit 0
+img=/etc/tf811-boot.fb.gz
+if grep -q '^display_flip=1$' /vescfs/settings.conf 2>/dev/null; then img=/etc/tf811-flip.fb.gz; fi
+if zcat "$img" >/dev/fb0; then
+    read -r up rest </proc/uptime
+    echo "$up splash" >>/run/tf811-boot.log
+    : >/run/tf811-splash.ready
+fi
+exit 0

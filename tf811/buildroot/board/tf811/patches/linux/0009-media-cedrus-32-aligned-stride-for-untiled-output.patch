@@ -1,0 +1,66 @@
+From: Gamadril <gamadril.dev@gmail.com>
+Subject: [PATCH] media: cedrus: 32-aligned stride for untiled output
+
+With untiled NV12 output and a 16-aligned stride that is not a multiple
+of 32 (720 pixels: DVD rips), the D1 video engine reads the chroma of
+reference frames wrongly: luma and intra frames are bit-exact, every
+predicted frame gets wrong, accumulating chroma (green tint and noise).
+Widths of 704, 736 and 1280 decode bit-exact. Align the stride to 32 and
+program the line strides and chroma offset from bytesperline.
+
+From the HZ-B500 tree (found on the D1); the V853 engine uses the same
+untiled output path.
+
+Signed-off-by: Gamadril <gamadril.dev@gmail.com>
+---
+diff -Naur a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c	2026-09-21 15:09:00.000000000 +0200
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c	2026-12-03 22:07:56.884121003 +0100
+@@ -79,7 +79,7 @@
+ void cedrus_dst_format_set(struct cedrus_dev *dev,
+ 			   struct v4l2_pix_format *fmt)
+ {
+-	unsigned int width = fmt->width;
++	unsigned int stride = fmt->bytesperline;	/* 32-aligned, see cedrus_video.c */
+ 	unsigned int height = fmt->height;
+ 	u32 chroma_size;
+ 	u32 reg;
+@@ -89,7 +89,7 @@
+ 	case V4L2_PIX_FMT_NV21:
+ 	case V4L2_PIX_FMT_YUV420:
+ 	case V4L2_PIX_FMT_YVU420:
+-		chroma_size = ALIGN(width, 16) * ALIGN(height, 16) / 2;
++		chroma_size = stride * ALIGN(height, 16) / 2;
+ 
+ 		switch (fmt->pixelformat) {
+ 		case V4L2_PIX_FMT_NV12:
+@@ -111,8 +111,8 @@
+ 		reg = chroma_size / 2;
+ 		cedrus_write(dev, VE_PRIMARY_CHROMA_BUF_LEN, reg);
+ 
+-		reg = VE_PRIMARY_FB_LINE_STRIDE_LUMA(ALIGN(width, 16)) |
+-		      VE_PRIMARY_FB_LINE_STRIDE_CHROMA(ALIGN(width, 16) / 2);
++		reg = VE_PRIMARY_FB_LINE_STRIDE_LUMA(stride) |
++		      VE_PRIMARY_FB_LINE_STRIDE_CHROMA(stride / 2);
+ 		cedrus_write(dev, VE_PRIMARY_FB_LINE_STRIDE, reg);
+ 
+ 		break;
+diff -Naur a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c	2026-09-21 15:09:00.000000000 +0200
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c	2026-12-03 22:07:56.884018909 +0100
+@@ -153,8 +153,13 @@
+ 	case V4L2_PIX_FMT_NV21:
+ 	case V4L2_PIX_FMT_YUV420:
+ 	case V4L2_PIX_FMT_YVU420:
+-		/* 16-aligned stride. */
+-		bytesperline = ALIGN(width, 16);
++		/*
++		 * 32-aligned stride: with a 16-aligned one (e.g. 720) the VE
++		 * reads the chroma of reference frames wrongly (motion
++		 * compensation), so every P/B frame gets wrong, accumulating
++		 * chroma; luma and intra frames are right.
++		 */
++		bytesperline = ALIGN(width, 32);
+ 
+ 		/* 16-aligned height. */
+ 		height = ALIGN(height, 16);

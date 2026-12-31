@@ -1,0 +1,25 @@
+From: Gamadril <gamadril.dev@gmail.com>
+Subject: [PATCH] sunxi: spl: boot Linux directly in falcon mode
+
+With CONFIG_SPL_OS_BOOT, always try the kernel/device tree in the raw MMC
+sectors; the F800 SD card has no U-Boot proper behind the SPL.
+
+Signed-off-by: Gamadril <gamadril.dev@gmail.com>
+---
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -979,3 +979,14 @@
+ 	return ret;
+ }
+ #endif /* CONFIG_SPL_LOAD_FIT */
++
++#ifdef CONFIG_SPL_OS_BOOT
++/*
++ * Falcon mode: always boot the kernel and device tree from the raw MMC
++ * sectors (the F800 SD card has no U-Boot proper).
++ */
++int spl_start_uboot(void)
++{
++	return 0;
++}
++#endif

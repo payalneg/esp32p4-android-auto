@@ -1,0 +1,29 @@
+diff --git a/arch/arm/boot/dts/allwinner/sun8i-v837s-tf811.dts b/arch/arm/boot/dts/allwinner/sun8i-v837s-tf811.dts
+--- a/arch/arm/boot/dts/allwinner/sun8i-v837s-tf811.dts
++++ b/arch/arm/boot/dts/allwinner/sun8i-v837s-tf811.dts
+@@ -146,3 +146,25 @@
+         enable-gpios = <&pio 4 7 GPIO_ACTIVE_HIGH>;
+     };
+ };
++
++&spi0 {
++    pinctrl-names = "default";
++    pinctrl-0 = <&spi0_pins>;
++    status = "okay";
++    flash@0 {
++        compatible = "jedec,spi-nor";
++        reg = <0>;
++        spi-max-frequency = <24000000>;
++        partitions {
++            compatible = "fixed-partitions";
++            #address-cells = <1>;
++            #size-cells = <1>;
++            partition@0 { label = "bootloader"; reg = <0x000000 0x060000>; read-only; };
++            partition@60000 { label = "dtb"; reg = <0x060000 0x010000>; read-only; };
++            partition@70000 { label = "kernel"; reg = <0x070000 0x500000>; read-only; };
++            partition@570000 { label = "rootfs"; reg = <0x570000 0x780000>; read-only; };
++            partition@cf0000 { label = "persist"; reg = <0xcf0000 0x2a0000>; };
++            partition@f90000 { label = "factory-tail"; reg = <0xf90000 0x070000>; read-only; };
++        };
++    };
++};

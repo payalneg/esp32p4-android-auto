@@ -1,0 +1,12 @@
+// Experimental: only enable on SD bench profile, after verifying the V853 driver.
+&{/soc} {
+    g2d: g2d@5410000 {
+        compatible = "allwinner,sun8i-v853-g2d";
+        reg = <0x05410000 0x29000>;
+        interrupts = <GIC_SPI 89 IRQ_TYPE_LEVEL_HIGH>;
+        clocks = <&ccu CLK_G2D>, <&ccu CLK_BUS_G2D>, <&ccu CLK_MBUS_G2D>;
+        clock-names = "mod", "bus", "mbus";
+        resets = <&ccu RST_BUS_G2D>;
+        status = "okay";
+    };
+};

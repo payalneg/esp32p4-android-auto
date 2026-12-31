@@ -1,0 +1,8 @@
+#!/bin/sh
+if [ "$1" = start ] && [ -f /run/tf811-defer-touch ]; then exit 0; fi
+case "$1" in
+ start) [ -d /sys/module/tf811_sitronix16 ] || insmod /lib/modules/$(uname -r)/updates/tf811_sitronix16.ko ;;
+ stop) rmmod tf811_sitronix16 ;;
+ restart) "$0" stop; "$0" start ;;
+ *) exit 1 ;;
+esac

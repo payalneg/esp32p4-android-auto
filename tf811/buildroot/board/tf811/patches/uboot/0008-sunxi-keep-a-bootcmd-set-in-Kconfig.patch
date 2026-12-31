@@ -1,0 +1,24 @@
+From: Gamadril <gamadril.dev@gmail.com>
+Subject: [PATCH] sunxi: keep a bootcmd set in Kconfig
+
+sunxi-common.h defines its own CONFIG_BOOTCOMMAND (boot the OpenIPC kernel
+from SPI NOR), which silently replaces the one from Kconfig. Only use it
+when CONFIG_USE_BOOTCOMMAND is off, so the F800 NOR dumper can set its
+own.
+
+Signed-off-by: Gamadril <gamadril.dev@gmail.com>
+---
+--- a/include/configs/sunxi-common.h	2026-12-16 21:53:58.765410972 +0100
++++ b/include/configs/sunxi-common.h	2026-12-16 21:53:58.779353826 +0100
+@@ -66,7 +66,11 @@
+  ****************************************************************************/
+ #undef CONFIG_BOOTARGS
+ #define CONFIG_BOOTARGS "console=ttyS0,115200 panic=20 root=/dev/mtdblock3 init=/init mtdparts=spi0.0:256k(boot),64k(env),2048k(kernel),\\${rootmtd}(rootfs),-(rootfs_data)"
++/* A Kconfig bootcmd (CONFIG_USE_BOOTCOMMAND) takes precedence */
++#ifndef CONFIG_USE_BOOTCOMMAND
++#undef CONFIG_BOOTCOMMAND
+ #define CONFIG_BOOTCOMMAND "setenv bootcmd ${cmdnor}; sf probe 0; saveenv; run bootcmd"
++#endif
+ 
+ #define CONFIG_ENV_KERNADDR 0x50000
+ #define CONFIG_ENV_KERNSIZE 0x200000

@@ -1,0 +1,373 @@
+--- a/rpi3a/app/Makefile
++++ b/rpi3a/app/Makefile
+@@ -23,14 +23,14 @@
+ TARGET      := $(BIN_DIR)/vesc-display
+ 
+ CFLAGS := -O2 -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -Wno-deprecated-declarations
+-CFLAGS += -march=armv8-a+crc -mtune=cortex-a53
++CFLAGS += -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections -fdata-sections -DTF811_PORT=1
+ CFLAGS += -MMD -MP
+ CFLAGS += -DLV_CONF_INCLUDE_SIMPLE=1
+ CFLAGS += -DLV_SIMSHIM=1
+ CFLAGS += -DSVD_WIDE_UI=1
+ CFLAGS += -DENABLE_WALL_CLOCK=0
+ CFLAGS += -Dg_kb_top_layer=reference
+-RPI_VER := $(shell tr -d '\r\n' < $(REPO_ROOT)/version.txt 2>/dev/null || echo 1.4.12)-rpi
++RPI_VER := $(shell tr -d '\r\n' < $(REPO_ROOT)/version.txt 2>/dev/null || echo 1.4.12)-tf811
+ CFLAGS += -DRPI3A_PORT=1 -DRPI_APP_VERSION=\"$(RPI_VER)\"
+ CFLAGS += -DBSP_SD_MOUNT_POINT=\"/vescfs\"
+ 
+@@ -51,7 +51,8 @@
+ CFLAGS += -I$(REPO_ROOT)/components/pal/include
+ CFLAGS += $(EXTRA_CFLAGS)
+ 
+-LDFLAGS := -lm -lpthread -lpng -lz
++CFLAGS += -I/home/payal/tf811-work/arm-libs/install/include
++LDFLAGS := -static -Wl,--gc-sections -L/home/payal/tf811-work/arm-libs/install/lib -lm -lpthread -lpng -lz -latomic
+ 
+ # Auto-detect mbedTLS and FFmpeg in Buildroot staging sysroot for full Android Auto support.
+ SYSROOT := $(shell $(CC) -print-sysroot 2>/dev/null)
+@@ -101,7 +102,7 @@
+ endif
+ 
+ # RPi 3A+ HAL, persistent settings, VESC USB/SocketCAN link, video, OTA/HTTP & AAP/BT/BLE servers
+-CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_overlay.c rpi_img_jpeg.c rpi_ble_nav.c rpi_aa_server.c rpi_aa_bt.c rpi_ble_gatt.c rpi_ble_central.c rpi_ota.c rpi_http.c rpi_h264_pipe.c rpi_touch_bridge.c rpi_wifi_sta.c
++CSRCS += main.c rpi_fbdev.c rpi_evdev.c aa_stub.c rpi_settings.c rpi_vesc.c rpi_video.c rpi_aa_overlay.c rpi_img_jpeg.c rpi_ble_nav.c rpi_aa_server.c tf811_aa_bt_stub.c rpi_ble_gatt.c rpi_ble_central.c rpi_ota.c rpi_http.c rpi_h264_pipe.c rpi_touch_bridge.c rpi_wifi_sta.c
+ 
+ # Auto-generated dashboard theme registrar
+ THEMES_AUTO := $(BUILD_DIR)/dashboard_themes_auto.c
+@@ -145,3 +146,5 @@
+ 	rm -rf $(BUILD_DIR)
+ 
+ -include $(DEPS)
++
++$(OBJ_DIR)/rpi_ble_central.o: CFLAGS += -DRPI_UNIT_TEST
+--- a/rpi3a/app/main.c
++++ b/rpi3a/app/main.c
+@@ -119,6 +119,7 @@
+     }
+ 
+     /* Start persistent settings autosave, VESC USB/SocketCAN telemetry, AA TCP :5288, BT RFCOMM & BLE GATT */
++    #ifndef TF811_PORT
+     rpi_settings_start_autosave();
+     rpi_vesc_start();
+     rpi_aa_server_start();
+@@ -132,6 +133,7 @@
+     odo_persist_init();
+     pas_init();
+     speed_sensor_init();
++    #endif
+ 
+     fprintf(stderr, "vesc-display (%s): UI initialized (%d themes, active=%u)\n",
+             rpi_get_board_model(), dashboard_theme_count(), saved_theme);
+@@ -139,7 +141,9 @@
+     bool boot_confirmed = false;
+     while (s_running && !rpi_ota_restart_requested()) {
+         if (!boot_confirmed && rpi_tick_ms() >= 5000U) {
++            #ifndef TF811_PORT
+             rpi_ota_confirm_boot();
++            #endif
+             boot_confirmed = true;
+         }
+         uint32_t wait_ms = lv_timer_handler();
+@@ -150,6 +154,7 @@
+ 
+     int exit_code = rpi_ota_restart_requested() ? RPI_OTA_EXIT_RESTART : 0;
+     fprintf(stderr, "vesc-display (%s): shutting down (rc=%d)\n", rpi_get_board_model(), exit_code);
++    #ifndef TF811_PORT
+     rpi_http_stop();
+     rpi_ble_central_stop();
+     rpi_ble_gatt_stop();
+@@ -157,6 +162,7 @@
+     rpi_aa_server_stop();
+     rpi_vesc_stop();
+     rpi_settings_save_now();
++    #endif
+     rpi_evdev_deinit();
+     rpi_fbdev_deinit();
+     return exit_code;
+--- a/rpi3a/app/rpi_fbdev.c
++++ b/rpi3a/app/rpi_fbdev.c
+@@ -20,6 +20,13 @@
+ static uint32_t s_yres = 480;
+ static uint32_t s_bpp = 32;
+ static uint32_t s_line_len = 3200;
++static uint32_t s_phys_w, s_phys_h, s_xoffset, s_yoffset;
++static bool s_portrait;
++static struct fb_var_screeninfo s_vinfo;
++static uint32_t pack_channel(unsigned x, struct fb_bitfield f) {
++    if (!f.length || f.length > 8 || f.offset + f.length > 32 || f.msb_right) return 0;
++    return ((x*((1u<<f.length)-1u)+127u)/255u)<<f.offset;
++}
+ static volatile bool s_video_active = false;
+ static volatile bool s_flip = false;
+ 
+@@ -41,7 +48,7 @@
+         uint32_t r  = (r5 << 3) | (r5 >> 2);
+         uint32_t g  = (g6 << 2) | (g6 >> 4);
+         uint32_t b  = (b5 << 3) | (b5 >> 2);
+-        s_rgb565_lut[px] = 0xFF000000U | (r << 16) | (g << 8) | b;
++        s_rgb565_lut[px] = pack_channel(r,s_vinfo.red) | pack_channel(g,s_vinfo.green) | pack_channel(b,s_vinfo.blue) | pack_channel(255,s_vinfo.transp);
+     }
+     s_lut_ready = true;
+ }
+@@ -68,17 +75,23 @@
+         return false;
+     }
+ 
+-    s_xres     = vinfo.xres;
+-    s_yres     = vinfo.yres;
++    s_phys_w = vinfo.xres;
++    s_phys_h = vinfo.yres;
++    s_xoffset = vinfo.xoffset;
++    s_yoffset = vinfo.yoffset;
++    s_vinfo = vinfo;
++    s_portrait = s_phys_h > s_phys_w;
++    s_xres = 800;
++    s_yres = 480;
+     s_bpp      = vinfo.bits_per_pixel;
+     s_line_len = finfo.line_length;
+     s_fb_size  = finfo.smem_len;
+ 
+     fprintf(stderr, "rpi_fbdev: %s %ux%u %ubpp stride=%u smem=%zu\n",
+-            fb_path, s_xres, s_yres, s_bpp, s_line_len, s_fb_size);
+-
+-    if (s_bpp != 32) {
+-        fprintf(stderr, "rpi_fbdev: expected 32 bpp framebuffer, got %u\n", s_bpp);
++            fb_path, s_phys_w, s_phys_h, s_bpp, s_line_len, s_fb_size);
++
++    if (s_bpp != 32 || (s_portrait ? (s_phys_w < 480 || s_phys_h < 800) : (s_phys_w < 800 || s_phys_h < 480)) || (uint64_t)(s_xoffset+s_phys_w)*4>s_line_len || (uint64_t)(s_yoffset+s_phys_h-1)*s_line_len+(uint64_t)(s_xoffset+s_phys_w)*4>s_fb_size) {
++        fprintf(stderr, "TF811 fbdev: unsupported geometry or pixel format (%u bpp)\n", s_bpp);
+         close(s_fb_fd);
+         s_fb_fd = -1;
+         return false;
+@@ -107,6 +120,7 @@
+     /* Clear framebuffer to black so boot text does not linger at the edges. */
+     memset(s_fb_mem, 0, s_fb_size);
+     init_rgb565_lut();
++    ioctl(s_fb_fd, FBIOBLANK, FB_BLANK_UNBLANK);
+     return true;
+ }
+ 
+@@ -160,39 +174,18 @@
+         int32_t copy_w = x2 - x1 + 1;
+         const lv_color_t *src = color_p + (y1 - area->y1) * act_w + (x1 - area->x1);
+         bool flip = s_flip;
+-        uint32_t row_buf[LV_HOR_RES_MAX];
+-
+-        if (!flip) {
+-            for (int32_t y = y1; y <= y2; y++) {
+-                uint32_t *dst = (uint32_t *)(s_fb_mem + (size_t)y * s_line_len) + x1;
+-#if LV_COLOR_DEPTH == 16
+-                for (int32_t i = 0; i < copy_w; i++) {
+-                    row_buf[i] = s_rgb565_lut[src[i].full];
+-                }
+-                memcpy(dst, row_buf, (size_t)copy_w * sizeof(uint32_t));
+-#else
+-                memcpy(dst, src, (size_t)copy_w * sizeof(uint32_t));
+-#endif
+-                src += act_w;
++        unsigned ox=(s_phys_w-(s_portrait?480:800))/2;
++        unsigned oy=(s_phys_h-(s_portrait?800:480))/2;
++        for (int32_t y=y1; y<=y2; y++) {
++            for (int32_t i=0; i<copy_w; i++) {
++                unsigned lx=(unsigned)(x1+i), ly=(unsigned)y;
++                if (flip) { lx=799-lx; ly=479-ly; }
++                unsigned px=ox+(s_portrait?479-ly:lx);
++                unsigned py=oy+(s_portrait?lx:ly);
++                uint32_t *dst=(uint32_t*)(s_fb_mem+(size_t)(py+s_yoffset)*s_line_len)+(px+s_xoffset);
++                *dst=s_rgb565_lut[src[i].full];
+             }
+-        } else {
+-            int32_t max_x = (int32_t)s_xres - 1;
+-            int32_t max_y = (int32_t)s_yres - 1;
+-            int32_t dst_x0 = max_x - x2;
+-            for (int32_t y = y1; y <= y2; y++) {
+-                uint32_t *dst = (uint32_t *)(s_fb_mem + (size_t)(max_y - y) * s_line_len) + dst_x0;
+-#if LV_COLOR_DEPTH == 16
+-                for (int32_t i = 0; i < copy_w; i++) {
+-                    row_buf[copy_w - 1 - i] = s_rgb565_lut[src[i].full];
+-                }
+-#else
+-                for (int32_t i = 0; i < copy_w; i++) {
+-                    row_buf[copy_w - 1 - i] = src[i].full;
+-                }
+-#endif
+-                memcpy(dst, row_buf, (size_t)copy_w * sizeof(uint32_t));
+-                src += act_w;
+-            }
++            src+=act_w;
+         }
+     }
+ 
+@@ -208,7 +201,7 @@
+ lv_disp_t *rpi_fbdev_register_lvgl(void)
+ {
+     /* Full-frame double buffering in RAM for tear-free partial & full redraws. */
+-    size_t px_count = (size_t)s_xres * (size_t)s_yres;
++    size_t px_count = (size_t)s_xres * 48u; /* 64 MiB RAM: strip buffers */
+     s_buf1 = (lv_color_t *)malloc(px_count * sizeof(lv_color_t));
+     s_buf2 = (lv_color_t *)malloc(px_count * sizeof(lv_color_t));
+     if (!s_buf1 || !s_buf2) {
+--- a/rpi3a/app/rpi_evdev.c
++++ b/rpi3a/app/rpi_evdev.c
+@@ -74,7 +74,7 @@
+                 strstr(name, "FT5406") != NULL ||
+                 strstr(name, "ft5406") != NULL ||
+                 strstr(name, "touch") != NULL ||
+-                strstr(name, "Touch") != NULL) {
++                strstr(name, "Touch") != NULL || strstr(name, "sitronix") != NULL || strstr(name, "Sitronix") != NULL) {
+                 snprintf(out, out_sz, "/dev/input/%.64s", ent->d_name);
+                 fclose(f);
+                 closedir(d);
+--- a/rpi3a/app/rpi_http.c
++++ b/rpi3a/app/rpi_http.c
+@@ -1,3 +1,5 @@
++#include <sys/select.h>
++#include <sys/time.h>
+ /*
+  * rpi_http.c — Lightweight POSIX HTTP server on port 80 for RPi 3A+
+  *
+--- a/rpi3a/app/rpi_touch_bridge.c
++++ b/rpi3a/app/rpi_touch_bridge.c
+@@ -1,5 +1,4 @@
+ #include "touch_input.h"
+-#include "aa_service.h"
+ #include "mic_capture.h"
+ #include "pal_time.h"
+ 
+@@ -34,7 +33,7 @@
+ 
+ void touch_input_set_mode(touch_mode_t mode)
+ {
+-    s_mode = mode;
++    (void)mode; s_mode = TOUCH_MODE_LVGL;
+ }
+ 
+ touch_mode_t rpi_touch_get_mode(void)
+@@ -68,94 +67,7 @@
+ /* Multi-touch state machine for Android Auto (up to 2 simultaneous fingers for
+  * pinch-to-zoom in Google Maps / Waze; AAP actions: 0=PRESS, 1=RELEASE,
+  * 2=DRAG, 5=POINTER_DOWN, 6=POINTER_UP). */
+-#define AA_MT_MAX 2
+-static aa_touch_pt_t s_mt_prev[AA_MT_MAX];
+-static int           s_mt_prev_cnt = 0;
+-
+-static int mt_find_id(const aa_touch_pt_t *arr, int cnt, uint8_t id)
+-{
+-    for (int i = 0; i < cnt; i++) {
+-        if (arr[i].id == id) return i;
+-    }
+-    return -1;
+-}
+-
+-void rpi_touch_forward_mt_to_aa(const uint16_t *xs, const uint16_t *ys,
+-                                const uint8_t *ids, int count)
+-{
+-    if (s_mode != TOUCH_MODE_AA) {
+-        s_mt_prev_cnt = 0;
+-        return;
+-    }
+-    if (count < 0) count = 0;
+-    if (count > AA_MT_MAX) count = AA_MT_MAX;
+-
+-    aa_touch_pt_t cur[AA_MT_MAX];
+-    for (int i = 0; i < count; i++) {
+-        cur[i].x  = xs[i];
+-        cur[i].y  = ys[i];
+-        cur[i].id = ids[i];
+-    }
+-
+-    uint64_t ts = (uint64_t)pal_time_us();
+-
+-    /* 1) Handle lifted pointers one by one */
+-    while (s_mt_prev_cnt > 0) {
+-        int lifted = -1;
+-        for (int i = 0; i < s_mt_prev_cnt; i++) {
+-            if (mt_find_id(cur, count, s_mt_prev[i].id) < 0) {
+-                lifted = i;
+-                break;
+-            }
+-        }
+-        if (lifted < 0) break;
+-
+-        if (s_mt_prev_cnt == 1) {
+-            aa_service_send_multitouch(ts, 1 /* RELEASE */, 0, s_mt_prev, 1);
+-            s_mt_prev_cnt = 0;
+-        } else {
+-            aa_service_send_multitouch(ts, 6 /* POINTER_UP */, (uint32_t)lifted,
+-                                       s_mt_prev, (size_t)s_mt_prev_cnt);
+-            for (int j = lifted; j + 1 < s_mt_prev_cnt; j++) s_mt_prev[j] = s_mt_prev[j + 1];
+-            s_mt_prev_cnt--;
+-        }
+-    }
+-
+-    /* 2) Handle newly pressed pointers one by one */
+-    bool sent_down = false;
+-    for (int i = 0; i < count; i++) {
+-        if (mt_find_id(s_mt_prev, s_mt_prev_cnt, cur[i].id) >= 0) continue;
+-        if (s_mt_prev_cnt >= AA_MT_MAX) break;
+-        int idx = s_mt_prev_cnt;
+-        s_mt_prev[s_mt_prev_cnt++] = cur[i];
+-        if (s_mt_prev_cnt == 1) {
+-            aa_service_send_multitouch(ts, 0 /* PRESS */, 0, s_mt_prev, 1);
+-        } else {
+-            aa_service_send_multitouch(ts, 5 /* POINTER_DOWN */, (uint32_t)idx,
+-                                       s_mt_prev, (size_t)s_mt_prev_cnt);
+-        }
+-        sent_down = true;
+-    }
+-
+-    /* 3) Update coordinates of active pointers and emit DRAG if moved */
+-    if (s_mt_prev_cnt > 0 && count > 0) {
+-        bool moved = false;
+-        for (int i = 0; i < s_mt_prev_cnt; i++) {
+-            int ci = mt_find_id(cur, count, s_mt_prev[i].id);
+-            if (ci >= 0) {
+-                if (s_mt_prev[i].x != cur[ci].x || s_mt_prev[i].y != cur[ci].y) {
+-                    s_mt_prev[i].x = cur[ci].x;
+-                    s_mt_prev[i].y = cur[ci].y;
+-                    moved = true;
+-                }
+-            }
+-        }
+-        if (moved && !sent_down) {
+-            aa_service_send_multitouch(ts, 2 /* DRAG */, 0,
+-                                       s_mt_prev, (size_t)s_mt_prev_cnt);
+-        }
+-    }
+-}
++void rpi_touch_forward_mt_to_aa(const uint16_t *xs, const uint16_t *ys, const uint8_t *ids, int count) {(void)xs;(void)ys;(void)ids;(void)count;}
+ 
+ static touch_gesture_fn s_edge_swipe_cb = NULL;
+ 
+--- /dev/null
++++ b/rpi3a/app/tf811_aa_bt_stub.c
+@@ -0,0 +1,14 @@
++#include "rpi_aa_bt.h"
++#include <stdint.h>
++#include <stddef.h>
++void rpi_aa_manual_done(void) {}
++bool rpi_aa_manual_window(void) { return false; }
++void rpi_aa_bt_start(void) {}
++void rpi_aa_bt_stop(void) {}
++const char *rpi_aa_bt_status(void) { return "Bluetooth disabled in TF811 UI prototype"; }
++const char *rpi_aa_bt_ssid(void) { return "TF811"; }
++bool rpi_aa_bt_is_connecting(void) { return false; }
++bool rpi_aa_bt_is_pairing(void) { return false; }
++void aa_pair_toggle(void) {}
++void aa_reconnect_manual(void) {}
++bool rpi_ble_vesc_send_payload(uint8_t target_id,const uint8_t *payload,size_t len) {(void)target_id;(void)payload;(void)len;return false;}
+--- a/main/nav_tiles.h
++++ b/main/nav_tiles.h
+@@ -44,7 +44,9 @@
+  * re-sent the same ground over and over — every eviction is reported, and a
+  * tile still wanted comes straight back. Watch `evicted` in `navstat`: it
+  * should creep up as ground goes behind, not run away. */
+-#ifdef RPI3A_PORT
++#if defined(TF811_PORT)
++#define NAV_TILE_SLOTS 32
++#elif defined(RPI3A_PORT)
+ #define NAV_TILE_SLOTS 512
+ #else
+ #define NAV_TILE_SLOTS 96

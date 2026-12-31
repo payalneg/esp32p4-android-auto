@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+umask 077
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+cd /opt/tf811-nor
+status() { printf '%s\n' "$1" >/run/tf811-status.tmp && mv /run/tf811-status.tmp /run/tf811-status; }
+fail() { status "$1"; exit 1; }
+check() { [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ]; }
+mkdir /run/tf811-nor.lock || exit 1
+trap 'rmdir /run/tf811-nor.lock' EXIT
+status 'Checking SD and board...'
+grep -q ' 179:2 / / rw.* - ext4 ' /proc/self/mountinfo || fail 'Boot from installer SD.'
+grep -q 'root=/dev/mmcblk0p2 ' /proc/cmdline || fail 'Not an SD boot.'
+grep -q 'Podofo TF811-MAIN-V1.0 (V837S)' /proc/device-tree/model || fail 'Wrong board.'
+if grep -q mtd /proc/mounts; then fail 'NOR is in use.'; fi
+check install.payload 445d7454a997e678923e7a0baa589ff49545dfdece2fdf67027dcb38f451495d || fail 'Bad firmware checksum.'
+./upgrade-ui --check || fail 'Wrong NOR layout or read error.'
+[ "$(cat /dev/mtd0 /dev/mtd1 | sha256sum | cut -d' ' -f1)" = eeef76d5e7b2b4559ba1b537c0bd41869ba1d9b3e91f9e0557cade62b9362a45 ] || fail 'Unexpected bootloader or DTB.'
+check /dev/mtd6 a58fa2148244ec9340c4efcb99ed6198adeca31a0e1deb808e5ef85498402f28 || fail 'Factory data mismatch.'
+if [ "${1:-}" = --check ]; then status 'Preflight OK'; exit 0; fi
+[ "${1:-}" = --confirmed ] || fail 'Confirmation required.'
+status 'Backing up 16 MiB to SD...'
+backup=$(mktemp ./before-XXXXXX) || fail 'Cannot create backup.'
+dump() { cat /dev/mtd0 /dev/mtd1 /dev/mtd2 /dev/mtd3 /dev/mtd4 /dev/mtd5 /dev/mtd6; }
+dump >"$backup" || fail 'Backup failed. Check SD space.'
+sync
+[ "$(wc -c <"$backup")" -eq 16777216 ] && check "$backup" "$(dump | sha256sum | cut -d' ' -f1)" || fail 'Backup verification failed.'
+echo "Backup: $backup"
+status 'Writing and verifying NOR: 0%'
+./upgrade-ui --install || fail 'Write failed. Keep SD inserted.'
+sync
+status 'Verifying partitions...'
+[ "$(cat /dev/mtd2 /dev/mtd3 | sha256sum | cut -d' ' -f1)" = 4db9f10a8e366076fcf6e36000ffb5fe26b0159301721f2fa3284d496bc18dcf ] || fail 'System mismatch. Keep SD inserted.'
+check /dev/mtd5 06667e28117215f1848b29d993b0732a316859410aa886655ab53090e9b51caa || fail 'Boot settings mismatch. Keep SD inserted.'
+[ "$(dd if="$backup" bs=65536 skip=231 count=18 2>/dev/null | sha256sum | cut -d' ' -f1)" = "$(sha256sum /dev/mtd4 | cut -d' ' -f1)" ] || fail 'Settings mismatch. Keep SD inserted.'
+sync
+status 'Installation verified.'

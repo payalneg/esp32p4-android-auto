@@ -1,0 +1,96 @@
+#!/bin/sh
+# TF811 radio-mode PAL. Never powers off Bluetooth. STA uses the existing
+# user's wpa_supplicant config; AP credentials are unique to this unit.
+set -eu
+umask 077
+IF=wlan0
+CONF=/etc/wpa_supplicant-tf811.conf
+RUN=/run/tf811-aa
+ACTIVE=/run/tf811-aa-ap.active
+mkdir -p "$RUN" /etc/vesc-display
+stop_pid() {
+  f="$1"; [ -f "$f" ] || return 0
+  pid=$(cat "$f"); case "$pid" in *[!0-9]*|'') return 1;; esac
+  [ -d "/proc/$pid" ] && kill "$pid" 2>/dev/null || true
+  rm -f "$f"
+}
+stop_ap() {
+  stop_pid "$RUN/dnsmasq.pid"
+  stop_pid "$RUN/hostapd.pid"
+  rm -f "$ACTIVE"
+}
+stop_sta() {
+  # Only terminate this interface's supplicant.
+  wpa_cli -p /tmp/wpa_supplicant -i "$IF" terminate >/dev/null 2>&1 || true
+  for p in $(pidof udhcpc 2>/dev/null || true); do
+    if tr '\0' ' ' < "/proc/$p/cmdline" | grep -q ' -i wlan0'; then kill "$p" 2>/dev/null || true; fi
+  done
+  sleep 1
+}
+start_sta() {
+  stop_ap
+  ip link set "$IF" down || true
+  ip addr flush dev "$IF" || true
+  iw dev "$IF" set type managed 2>/dev/null || true
+  ip link set "$IF" up
+  # Return to existing config; do not overwrite or export the home password.
+  if ! wpa_cli -p /tmp/wpa_supplicant -i "$IF" ping 2>/dev/null | grep -q PONG; then
+    wpa_supplicant -B -Dnl80211 -i "$IF" -c "$CONF"
+  fi
+  udhcpc -i "$IF" -b -R >/tmp/tf811-aa-udhcpc.log 2>&1 &
+}
+start_ap() {
+  command -v hostapd >/dev/null && command -v dnsmasq >/dev/null
+  mac=$(cat /sys/class/net/wlan0/address)
+  suffix=$(printf '%s' "$mac" | tr -d ':' | tail -c 4 | tr 'a-f' 'A-F')
+  ssid="AAHU-$suffix"
+  keyfile=/etc/vesc-display/aa-key
+  if [ ! -s "$keyfile" ]; then od -An -N8 -tx1 /dev/urandom | tr -d ' \n' > "$keyfile"; fi
+  psk=$(cat "$keyfile")
+  [ "${#psk}" -eq 16 ]
+  printf 'SSID=%s\nPSK=%s\nIP=192.168.4.1\nPORT=5288\n' "$ssid" "$psk" > /etc/vesc-display/aa-wifi.conf
+  stop_ap
+  stop_sta
+  ip link set "$IF" down || true
+  ip addr flush dev "$IF" || true
+  ip link set "$IF" up
+  ap_ok=false
+  for mode in 'a 36' 'g 6'; do
+    set -- $mode
+    cat > "$RUN/hostapd.conf" <<EOF
+interface=$IF
+driver=nl80211
+country_code=PL
+ssid=$ssid
+hw_mode=$1
+channel=$2
+ieee80211n=1
+wmm_enabled=1
+auth_algs=1
+wpa=2
+wpa_passphrase=$psk
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+EOF
+    : > "$RUN/hostapd.log"
+    if hostapd -B -P "$RUN/hostapd.pid" -f "$RUN/hostapd.log" "$RUN/hostapd.conf"; then
+      for i in 1 2 3 4 5; do
+        if grep -q AP-ENABLED "$RUN/hostapd.log"; then ap_ok=true; break; fi
+        sleep 1
+      done
+    fi
+    [ "$ap_ok" = true ] && break
+    stop_pid "$RUN/hostapd.pid"
+    sleep 1
+  done
+  if [ "$ap_ok" != true ]; then echo "AA AP failed; restore STA" >&2; start_sta; return 1; fi
+  ip addr add 192.168.4.1/24 dev "$IF"
+  if ! dnsmasq --conf-file=/dev/null --interface="$IF" --except-interface=lo --port=0 --dhcp-range=192.168.4.10,192.168.4.50,255.255.255.0,12h --dhcp-option=3,192.168.4.1 --pid-file="$RUN/dnsmasq.pid"; then
+    echo "AA DHCP failed; restore STA" >&2
+    start_sta
+    return 1
+  fi
+  touch "$ACTIVE"
+  echo "AA AP enabled: $ssid"
+}
+case "${1:-}" in ap) start_ap;; sta) start_sta;; *) exit 2;; esac

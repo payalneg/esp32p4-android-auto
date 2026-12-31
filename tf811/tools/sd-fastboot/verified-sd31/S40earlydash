@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$1" = start ] && [ -e /run/tf811-defer-touch ] || exit 0
+/etc/init.d/S99vesc-display early </dev/null >/run/tf811-early.log 2>&1 &
+echo "$!" >/run/tf811-early.pid

@@ -1,0 +1,23 @@
+#!/bin/sh
+# TF811 NOR root is immutable SquashFS. Mount only the writable state.
+[ "$1" = start ] || exit 0
+grep -q ' /persist ' /proc/mounts && exit 0
+dev=$(awk '$4 == "\"persist\"" {sub(":", "", $1); sub("mtd", "mtdblock", $1); print "/dev/"$1}' /proc/mtd)
+if [ -z "$dev" ] || ! mount -t jffs2 "$dev" /persist; then
+    echo "TF811: WARNING NOR persistence unavailable; using RAM" >/dev/console
+    mount -t tmpfs -o size=2m,mode=0700 tmpfs /persist || exit 1
+fi
+if [ ! -f /persist/.initialized ]; then
+    for d in etc root vescfs var/lib; do
+        mkdir -p "/persist/$d" || exit 1
+        cp -a "/$d/." "/persist/$d/" || exit 1
+    done
+    chmod 0700 /persist/root /persist/vescfs
+    touch /persist/.initialized
+    sync
+fi
+for d in etc root vescfs var/lib; do
+    mount -o bind "/persist/$d" "/$d" || exit 1
+done
+echo "TF811: persistent state mounted" >/dev/console
+exit 0

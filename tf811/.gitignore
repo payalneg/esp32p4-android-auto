@@ -1,0 +1,15 @@
+HISTORY.local.md
+*.local.*
+__pycache__/
+*.pyc
+*.log
+*.err
+*.bin
+*.img
+*.lzma
+*.ext2
+*.elf
+*.o
+images/
+output/
+build/

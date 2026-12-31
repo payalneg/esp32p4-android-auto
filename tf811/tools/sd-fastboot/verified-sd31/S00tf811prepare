@@ -1,0 +1,36 @@
+#!/bin/sh
+[ "$1" = start ] || exit 0
+[ "$(uname -r)" = 7.2.7-tf811 ] && grep -q ' 179:2 / / rw.* - ext4 ' /proc/self/mountinfo && grep -q 'root=/dev/mmcblk0p2 ' /proc/cmdline || exit 0
+[ -x /etc/init.d/S99vesc-display ] || exit 0
+stamp() { read -r up rest </proc/uptime; echo "$up $1" >>/run/tf811-boot.log; }
+prepare() {
+    [ -b /dev/mmcblk0p3 ] && [ ! -e /etc/disable-aa-sd ] || return 1
+    [ "$(cat /sys/class/block/mmcblk0p3/start)" = 131072 ] || return 1
+    [ "$(cat /sys/class/block/mmcblk0p3/size)" = 16384 ] || return 1
+    mkdir -p /run/aa-sd || return 1
+    if ! grep -q '^/dev/mmcblk0p3 /run/aa-sd squashfs ro,' /proc/mounts; then
+        case "$(sha256sum /dev/mmcblk0p3 | cut -d' ' -f1)" in 3b2c20b2cef7a2bf38826c1a8297b0a15dee29640abe82afd12f89ea2c8bbe91|4f26b9ca434a08229d0cb6a0a93e39286a0f161df9b20d36bd06bfd889895835|e8e34c141256873ed1166b7025f8578367c1e144224354dd43927dca7a31ad75) ;; *) return 1 ;; esac
+        mount -t squashfs -o ro /dev/mmcblk0p3 /run/aa-sd || return 1
+    fi
+}
+[ -x /etc/init.d/S40earlydash ] || exit 0
+# Quiet only high-volume kernel console output while UI starts.
+# Preserve warning/error output, ring buffer, getty and restore automatically.
+if [ -w /proc/sys/kernel/printk ]; then
+    read -r level rest </proc/sys/kernel/printk
+    case "$level" in
+      6|7|8)
+        ( echo 5 >/proc/sys/kernel/printk || exit 0
+          sleep 12
+          read -r current rest </proc/sys/kernel/printk
+          if [ "$current" = 5 ]; then echo "$level" >/proc/sys/kernel/printk; fi
+        ) </dev/null >/dev/null 2>&1 &
+      ;;
+    esac
+fi
+: >/run/tf811-defer-touch
+(
+    stamp verify-start
+    if prepare; then stamp verified-mounted; else stamp verify-failed; fi
+) </dev/null >/run/tf811-prepare.log 2>&1 &
+echo "$!" >/run/tf811-prepare.pid

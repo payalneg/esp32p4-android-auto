@@ -1,0 +1,43 @@
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export LD_LIBRARY_PATH=/lib:/usr/lib:/usr/lib/eyesee-mpp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+[ -c /dev/null ] || mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t tmpfs -o size=12m,mode=1777 tmpfs /tmp
+mkdir -p /tmp/run /tmp/tmp /tmp/blink /dev/pts /dev/socket
+mount -t devpts devpts /dev/pts
+umask 077
+export FB_SYNC=1 SCREEN_INFO=240x376-32bpp TERM=xterm LD_HWCAP_MASK=0x00000000
+export TSLIB_TSEVENTTYPE=H3600 TSLIB_CONSOLEDEVICE=none TSLIB_FBDEVICE=/dev/fb0 TSLIB_TSDEVICE=/dev/input/event0
+export TSLIB_CALIBFILE=/etc/pointercal TSLIB_CONFFILE=/etc/ts.conf TSLIB_PLUGINDIR=/usr/lib/ts
+run_test() {
+ grep -q 'root=/dev/mmcblk0p4' /proc/cmdline || return 1
+ if [ ! -e /dev/mtd1 ];then
+  grep -q '^mtd0: 01000000 00010000 "spi0.0"' /proc/mtd || return 14
+  /bin/part49 || return 15
+  sleep 1
+ fi
+ /bin/guard49 || return 2
+ mkdir -p /tmp/settings /tmp/etc /tmp/data /tmp/event /tmp/zlink /tmp/udisk /var/lib/misc /var/run/hostapd
+ mount -t jffs2 -o ro,noexec,nosuid,nodev /dev/mtdblock3 /tmp/settings || return 3
+ grep -q ' /tmp/settings jffs2 ro,' /proc/mounts || return 4
+ cp -a /etc/. /tmp/etc/ || return 5
+ for file in blink/.btlicense blink/bt_conf.ini config.txt zlink.txt rtl8733bs.txt; do
+  if [ -f "/tmp/settings/upper/etc/$file" ]; then cp "/tmp/settings/upper/etc/$file" "/tmp/etc/$file" || return 6; fi
+ done
+ test -s /tmp/etc/blink/.btlicense || return 7
+ if [ -f /tmp/settings/upper/data/param.bin ];then cp /tmp/settings/upper/data/param.bin /tmp/data/param.bin || return 8;fi
+ umount /tmp/settings || return 9
+ mount -o bind /tmp/etc /etc || return 10
+ mount -o bind /tmp/udisk /mnt/UDISK || return 11
+ if [ -f /tmp/data/param.bin ];then mount -o bind /tmp/data/param.bin /data/param.bin || return 12;fi
+ echo 'TF49: original settings in RAM'
+ ifconfig lo up
+ insmod /lib/modules/4.9.191/8733bs.ko || return 13
+ /bin/observe49 </dev/null &
+}
+run_test || echo "TF49: preflight failed $?"
+echo 'TF49: ready'
+while :; do /bin/sh -i; sleep 1; done

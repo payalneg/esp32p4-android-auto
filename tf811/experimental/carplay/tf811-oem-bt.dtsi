@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/* Standalone OEM Bluetooth bench ONLY; never include in default builds.
+ * UART0 stays the console. No serdev child, so UART2 can expose ttyS2.
+ * Hold the existing active-high PE7 BT enable; no vendor rf-ctrl sysfs.
+ */
+&uart2 {
+    /delete-node/ bluetooth;
+};
+&pio {
+    tf811-bt-enable-hog {
+        gpio-hog;
+        gpios = <4 7 GPIO_ACTIVE_HIGH>;
+        output-high;
+        line-name = "tf811-oem-bt-enable";
+    };
+};

@@ -1,0 +1,43 @@
+--- a/drivers/gpu/drm/f800/f800_drv.c
++++ b/drivers/gpu/drm/f800/f800_drv.c
+@@ -46,6 +46,7 @@
+ #include <drm/drm_vblank.h>
+ #include <drm/drm_vblank_helper.h>
+ 
++#include <linux/property.h>
+ #include "include.h"
+ #include "de_lcd.h"
+ #include "de_dsi.h"
+@@ -108,6 +109,7 @@
+ 	void __iomem *de, *dsi, *tcon, *pwm;
+ 	struct gpio_desc *reset;
+ 	struct backlight_device *bl;
++	u32 max_backlight;
+ 	bool hw_up;
+ 
+ 	/* vblank: hardware interrupt, with a timer fallback if none arrives */
+@@ -121,7 +123,7 @@
+ 
+ static void f800_bl_hw_set(struct f800 *f, unsigned int level)
+ {
+-	unsigned int act = level * PWM_PERIOD / PWM_BL_MAX;
++	unsigned int act = min(level, f->max_backlight) * PWM_PERIOD / PWM_BL_MAX;
+ 
+ 	writel(((PWM_PERIOD - 1) << 16) | act, f->pwm + PWM_PPR10);
+ }
+@@ -557,8 +559,13 @@
+ 
+ 	act = readl(f->pwm + PWM_PPR10) & 0xffff;
+ 	bl_props.type = BACKLIGHT_RAW;
+-	bl_props.max_brightness = PWM_BL_MAX;
+-	bl_props.brightness = f->hw_up ? min_t(u32, act * PWM_BL_MAX / PWM_PERIOD, PWM_BL_MAX) : 55;
++	/* Device Tree sets the safe physical PWM limit.  The backlight class
++	 * exposes that as max_brightness, not as a UI-only restriction. */
++	f->max_backlight = 100;
++	device_property_read_u32(dev, "podofo,max-backlight-percent", &f->max_backlight);
++	f->max_backlight = clamp_t(u32, f->max_backlight, 1, 100) * PWM_BL_MAX / 100;
++	bl_props.max_brightness = f->max_backlight;
++	bl_props.brightness = min_t(u32, f->hw_up ? act * PWM_BL_MAX / PWM_PERIOD : 55, f->max_backlight);
+ 	f->bl = devm_backlight_device_register(dev, "tf811-backlight", dev, f,
+ 					       &f800_bl_ops, &bl_props);
+ 	if (IS_ERR(f->bl))

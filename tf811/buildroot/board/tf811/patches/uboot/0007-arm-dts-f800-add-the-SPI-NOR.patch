@@ -1,0 +1,44 @@
+From: Gamadril <gamadril.dev@gmail.com>
+Subject: [PATCH] arm: dts: f800: add the SPI NOR
+
+The stock firmware lives in a 16 MiB SPI NOR on SPI0 (PC0-PC5, function 4
+on the V851S family). Only U-Boot proper uses it (the NOR dumper); the
+regular F800 image boots Linux from the SPL and never runs U-Boot proper.
+
+Signed-off-by: Gamadril <gamadril.dev@gmail.com>
+---
+--- a/arch/arm/dts/sun8i-v837s-f800.dts	2026-12-16 21:08:49.127967966 +0100
++++ b/arch/arm/dts/sun8i-v837s-f800.dts	2026-12-16 21:08:49.129879603 +0100
+@@ -101,3 +101,32 @@
+ 	bootph-all;
+ 	clock-frequency = <24000000>;
+ };
++
++/*
++ * The 16 MiB SPI NOR with the stock firmware, for the NOR dumper (sf
++ * commands). PC0 clk, PC1 cs, PC2 mosi, PC3 miso, PC4 wp, PC5 hold.
++ */
++/ {
++	aliases {
++		spi0 = &spi0;
++	};
++};
++
++&pio {
++	spi0_pc_pins: spi0-pc-pins {
++		pins = "PC0", "PC1", "PC2", "PC3", "PC4", "PC5";
++		function = "spi0";
++	};
++};
++
++&spi0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&spi0_pc_pins>;
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <50000000>;
++	};
++};
