@@ -175,12 +175,12 @@ static void serve811(int fd){
  if(!sep)return;
  *sep=0;
  if(!strncmp(b,"GET /info ",10)){
-  char json[240];snprintf(json,sizeof json,"{\"board\":\"tf811\",\"platform\":\"linux-armv7\",\"build\":%d,\"overlay\":%s,\"storage\":\"%s\"}\n",TF_BUILD,getenv("TF811_OVERLAY")?"true":"false",access("/run/aa-sd/vesc-display",X_OK)?"NOR":"SD");
+  char json[240];snprintf(json,sizeof json,"{\"board\":\"tf811\",\"platform\":\"linux-armv7\",\"version\":\"%s\",\"build\":%d,\"overlay\":%s,\"storage\":\"%s\"}\n",RPI_APP_VERSION,TF_BUILD,getenv("TF811_OVERLAY")?"true":"false",access("/run/aa-sd/vesc-display",X_OK)?"NOR":"SD");
   reply811(fd,200,"application/json",json);return;
  }
  if(!strncmp(b,"GET /ota ",9)||!strncmp(b,"GET / ",6)){
   char page[2300];
-  snprintf(page,sizeof page,"<!doctype html><meta name=viewport content='width=device-width, initial-scale=1'><title>TF811</title><style>body{background:#0b1520;color:white;font:18px system-ui;margin:10vh auto;max-width:28em;padding:20px}button,input{padding:14px 0;width:100%%}button{background:#28c7cb;border:none;border-radius:10px;font-weight:bold}p{color:#c1d5e0}</style><small>SUPER VESC / TF811 / %s</small><h2>Dashboard update</h2>Build %d<p>Select a signed .tf811 package. Keep power connected. Settings are preserved.</p><input type=file id=file accept=.tf811><button id=go>Install update</button><p id=result></p><script>go.onclick=async()=>{let f=file.files[0];if(!f)return;go.disabled=true;result.textContent='Uploading...';try{let r=await fetch('/ota',{method:'POST',body:f});result.textContent=await r.text();if(r.ok)setTimeout(()=>location.reload(),15000)}catch(e){result.textContent='Check display and reload.'}go.disabled=false}</script>",access("/run/aa-sd/vesc-display",X_OK)?"NOR":"SD",TF_BUILD);
+  snprintf(page,sizeof page,"<!doctype html><meta name=viewport content='width=device-width, initial-scale=1'><title>TF811</title><style>body{background:#0b1520;color:white;font:18px system-ui;margin:10vh auto;max-width:28em;padding:20px}button,input{padding:14px 0;width:100%%}button{background:#28c7cb;border:none;border-radius:10px;font-weight:bold}p{color:#c1d5e0}</style><small>SUPER VESC / TF811 / %s</small><h2>Dashboard update</h2>%s-%d<p>Select a signed .tf811 package. Keep power connected. Settings are preserved.</p><input type=file id=file accept=.tf811><button id=go>Install update</button><p id=result></p><script>go.onclick=async()=>{let f=file.files[0];if(!f)return;go.disabled=true;result.textContent='Uploading...';try{let r=await fetch('/ota',{method:'POST',body:f});result.textContent=await r.text();if(r.ok)setTimeout(()=>location.reload(),15000)}catch(e){result.textContent='Check display and reload.'}go.disabled=false}</script>",access("/run/aa-sd/vesc-display",X_OK)?"NOR":"SD",RPI_APP_VERSION,TF_BUILD);
   reply811(fd,200,"text/html",page);return;
  }
  if(strncmp(b,"POST /ota ",10)){reply811(fd,404,"text/plain","Not found");return;}

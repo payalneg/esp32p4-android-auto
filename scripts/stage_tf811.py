@@ -1,5 +1,6 @@
 """Validate a TF811 app update before bump, staging and APK distribution."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -41,6 +42,13 @@ def main():
     source = Path(os.environ.get("TF811_PACKAGE") or OTA / "current.tf811")
     data = source.read_bytes()
     seq = validate(data)
+    label = source.with_suffix(".version")
+    metadata = label.read_bytes() if label.exists() else b""
+    version = f"TF811-{seq}"
+    if metadata:
+        version, digest = metadata.decode("ascii").split()
+        if not re.fullmatch(rf"[0-9]+[.][0-9]+[.][0-9]+-tf811-{seq}", version) or digest != hashlib.sha256(data).hexdigest():
+            raise ValueError("TF811 version metadata does not match package")
     if args.action == "stage":
         ASSET.parent.mkdir(parents=True, exist_ok=True)
         if ASSET.exists() and ASSET.read_bytes() != data and validate(ASSET.read_bytes()) >= seq:
@@ -49,6 +57,10 @@ def main():
             tmp = ASSET.with_suffix(".tmp")
             tmp.write_bytes(data)
             tmp.replace(ASSET)
+        if metadata:
+            ASSET.with_suffix(".version").write_bytes(metadata)
+        else:
+            ASSET.with_suffix(".version").unlink(missing_ok=True)
     if args.action in ("verify", "release"):
         if not args.apk:
             parser.error("APK required")
@@ -56,16 +68,18 @@ def main():
         with zipfile.ZipFile(args.apk) as apk:
             if apk.namelist().count(name) != 1 or apk.read(name) != data:
                 raise ValueError("TF811 asset missing or stale in APK")
+            if metadata and apk.read(name.removesuffix(".tf811") + ".version") != metadata:
+                raise ValueError("TF811 version missing or stale in APK")
     if args.action == "release":
         if not re.fullmatch(r"[a-zA-Z0-9._-]*", args.suffix):
             raise ValueError("invalid branch suffix")
-        out = ROOT / "release" / f"vesc-display-tf811-{seq}{args.suffix}.tf811"
+        out = ROOT / "release" / f"vesc-display-{version.lower()}{args.suffix}.tf811"
         out.parent.mkdir(exist_ok=True)
         if out.exists() and out.read_bytes() != data:
             raise ValueError("different package already released for this build")
         out.write_bytes(data)
         print(out)
-    print(f"TF811-{seq}: {args.action} OK ({len(data)} bytes)")
+    print(f"{version}: {args.action} OK ({len(data)} bytes)")
 
 
 if __name__ == "__main__":
@@ -73,5 +87,5 @@ if __name__ == "__main__":
         main()
     except InvalidSignature:
         raise SystemExit("release: invalid TF811 signature")
-    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         raise SystemExit(f"release: TF811: {exc}")

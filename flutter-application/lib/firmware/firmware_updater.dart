@@ -13,7 +13,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
 
+import 'package:crypto/crypto.dart' show sha256;
 import '../ble/ble_proxy.dart';
+import 'ota_info.dart';
 
 enum UpdatePhase { idle, uploading, verifying, done, error }
 
@@ -143,8 +145,22 @@ class FirmwareUpdater {
     return h.getUint32(8, Endian.little);
   }
 
-  static Future<String> tfVersion() async =>
-      'TF811-${tfBuild(await imageFor("tf811"))}';
+  static Future<String> tfVersion() async {
+    final image = await imageFor('tf811');
+    final build = tfBuild(image);
+    try {
+      final label = await rootBundle.loadString(
+          'assets/firmware/vesc-display-tf811.version');
+      final parts = label.trim().split(' ');
+      if (parts.length == 2 && OtaInfo.tfSequence(parts.first) == build &&
+          parts.last == sha256.convert(image).toString()) {
+        return parts.first;
+      }
+    } catch (_) {
+      // Older packages only carry a sequence.
+    }
+    return 'TF811-$build';
+  }
 
   static Future<int?> tfProbe(String host) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
@@ -175,7 +191,7 @@ class FirmwareUpdater {
         if (remote != null && ble.savedRemoteId == remote) {
           try {
             final info = await ble.readOtaInfo().timeout(const Duration(seconds:3));
-            if (info?.model=='tf811' && info?.version=='TF811-$build' && ble.savedRemoteId == remote) return;
+            if (info?.model=='tf811' && info?.tfBuild==build && ble.savedRemoteId == remote) return;
           } catch (_) { /* reconnecting */ }
         }
       }

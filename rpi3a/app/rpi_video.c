@@ -135,6 +135,16 @@ void debug_overlay_refresh_projection(void)
     pthread_mutex_unlock(&s_video_mtx);
 }
 
+// Let the swipe controls draw before the first picture, even on decoder failure.
+void rpi_video_begin_session(void)
+{
+    pthread_mutex_lock(&s_video_mtx);
+    memset(s_last_video_fb, 0, sizeof s_last_video_fb);
+    s_backup.portrait = false;
+    s_have_last_video = true;
+    pthread_mutex_unlock(&s_video_mtx);
+}
+
 void rpi_video_refresh_overlay(void)
 {
     if (!rpi_fbdev_is_video_active()) return;

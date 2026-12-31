@@ -96,11 +96,14 @@ def main():
     tmp.write_text(str(seq))
     tmp.replace(floor)
     candidate.replace(current)
+    # Bind the release label to this exact signed delta, even on APK-only builds.
+    label = current.with_suffix('.version')
+    label.write_text(f'{version}-tf811-{seq} {sha(current)}\n', encoding='ascii')
     run('images', KIT.as_posix())
     run('pi')
     # Never stage private system images in the Git-tracked release/ directory.
     dest = OUT/'release'/(version + args.suffix + '-tf' + str(seq))
-    artifacts = {'tf.img.xz': f'tf811-sd-{seq}.img.xz', 'current.tf811': f'tf811-{seq}.tf811',
+    artifacts = {'tf.img.xz': f'tf811-sd-{version}-{seq}.img.xz', 'current.tf811': f'tf811-{version}-{seq}.tf811',
                  'pi.img.xz': f'rpi3a-sd-{version}.img.xz', 'pi.bin.gz': f'rpi3a-{version}.bin.gz'}
     lines = []
     for src, name in artifacts.items():
@@ -111,6 +114,8 @@ def main():
     put(OUT/'pi.bin.gz', ROOT/'build_rpi3a/vesc-display.gz')
     put(OUT/'pi.bin.gz', ASSET.with_name('vesc-display-rpi3a.bin.gz'))
     put(current, ASSET)
+    put(label, ASSET.with_suffix('.version'))
+    put(label, dest/f'tf811-{version}-{seq}.version')
     print('Verified SD images and OTA:', dest)
 
 

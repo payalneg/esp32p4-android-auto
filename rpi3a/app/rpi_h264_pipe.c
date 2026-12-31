@@ -26,6 +26,36 @@ static void cedrus_frame(void *ctx,const uint8_t *y,const uint8_t *u,const uint8
 
 #define QUEUE_CAP 8
 
+#ifdef RPI_HAVE_GST_CEDRUS
+// Android may send SPS/PPS only once, long before a hardware failure.
+static struct { uint8_t bytes[4096]; size_t len; } params[2];
+static bool wait_idr;
+
+static size_t start_code(const uint8_t *p, size_t n, size_t i)
+{
+    for (; i + 3 < n; ++i)
+        if (!p[i] && !p[i+1] && p[i+2] == 1) return i;
+    return n;
+}
+
+static bool remember_config(const uint8_t *p, size_t n)
+{
+    for (size_t i = start_code(p, n, 0); i < n;) {
+        unsigned type = p[i+3] & 31;
+        if (type >= 1 && type <= 5) return type == 5;
+        size_t end = start_code(p, n, i+4);
+        if (type == 7 || type == 8) {
+            unsigned k = type - 7;
+            size_t len = end - i;
+            params[k].len = len <= sizeof params[k].bytes ? len : 0;
+            memcpy(params[k].bytes, p+i, params[k].len);
+        }
+        i = end;
+    }
+    return false;
+}
+#endif
+
 typedef struct {
     uint8_t           *data;
     size_t             len;
@@ -169,20 +199,37 @@ static void *decoder_thread(void *arg)
         pthread_mutex_unlock(&s_q_mtx);
 
 #ifdef RPI_HAVE_GST_CEDRUS
+        bool idr = (s_cedrus || wait_idr || !s_ctx) && remember_config(item.data, item.len);
         if(!s_cedrus && !s_ctx) s_cedrus=pal_cedrus_create(cedrus_frame,NULL);
         if(s_cedrus && item.data && item.len) {
             if(!pal_cedrus_push(s_cedrus,item.data,item.len)) {
                 fprintf(stderr,"rpi_h264: Cedrus failed; fallback to FFmpeg on next IDR\n");
+                wait_idr = true;
                 pal_cedrus_destroy(s_cedrus);s_cedrus=NULL;open_ffmpeg_decoder();
             }
         }
         if(!s_cedrus && !s_ctx)open_ffmpeg_decoder();
 #endif
 #ifdef RPI_HAVE_FFMPEG
-        if (s_ctx && s_pkt && s_frame && item.data && item.len > 0) {
+        size_t prefix = 0;
+        bool submit = true;
+#ifdef RPI_HAVE_GST_CEDRUS
+        if (wait_idr) {
+            submit = idr;
+            prefix = params[0].len + params[1].len;
+        }
+#endif
+        if (submit && s_ctx && s_pkt && s_frame && item.data && item.len > 0) {
             av_packet_unref(s_pkt);
-            if (av_new_packet(s_pkt, (int)item.len) == 0) {
-                memcpy(s_pkt->data, item.data, item.len);
+            if (av_new_packet(s_pkt, (int)(item.len + prefix)) == 0) {
+#ifdef RPI_HAVE_GST_CEDRUS
+                if (wait_idr) {
+                    memcpy(s_pkt->data, params[0].bytes, params[0].len);
+                    memcpy(s_pkt->data + params[0].len, params[1].bytes, params[1].len);
+                    wait_idr = false;
+                }
+#endif
+                memcpy(s_pkt->data + prefix, item.data, item.len);
                 if (avcodec_send_packet(s_ctx, s_pkt) == 0) {
                     while (avcodec_receive_frame(s_ctx, s_frame) == 0) {
                         present_avframe(s_frame);
@@ -244,6 +291,8 @@ void rpi_h264_reset_session(void)
     while(s_q_count || s_dec_busy)
         pthread_cond_wait(&s_q_not_full,&s_q_mtx);
 #ifdef RPI_HAVE_GST_CEDRUS
+    wait_idr = false;
+    params[0].len = params[1].len = 0;
     if(s_cedrus){pal_cedrus_destroy(s_cedrus);s_cedrus=NULL;}
 #endif
 #ifdef RPI_HAVE_FFMPEG

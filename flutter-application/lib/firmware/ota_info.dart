@@ -34,6 +34,15 @@ class OtaInfo {
   /// back to a sensible default (Waveshare) in that case.
   final String? model;
 
+  // The monotonic OTA sequence is independent of the dashboard release.
+  static int? tfSequence(String version) {
+    final match = RegExp(r'^(?:TF811|[0-9]+\.[0-9]+\.[0-9]+-tf811)-([0-9]+)$')
+        .firstMatch(version);
+    return match == null ? null : int.tryParse(match[1]!);
+  }
+
+  int? get tfBuild => model == 'tf811' ? tfSequence(version) : null;
+
   String get otaUrl => 'http://$ip:$port/ota';
 
   /// Parse the raw characteristic bytes. Returns null on a malformed payload

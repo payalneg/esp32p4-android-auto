@@ -6,6 +6,12 @@ sending anything. Plain release.bat also runs this pipeline and checks
 both updates inside the APK before distribution. The TF811 sequence is
 independent and advances even on a Linux-only run. Run one release at a time.
 
+TF811 reports `<version>-tf811-<sequence>` over BLE. HTTP /info reports
+the release in `version` and the sequence in `build`. Keep the companion
+`.version` file beside the signed OTA when staging an APK. It identifies
+the exact package by SHA-256. Legacy packages display only `TF811-<sequence>`.
+The signed sequence still determines whether the device accepts the update.
+
 Outputs: build_linux/release/<version>_<branch>-tf<sequence>/SHA256SUMS,
 two .img.xz files, Pi .bin.gz and signed .tf811. Write only decompressed
 disk images to SD. Do not send images to OTA. SD images are private local

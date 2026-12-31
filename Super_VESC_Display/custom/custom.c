@@ -1853,7 +1853,7 @@ static void cockpit_units_changed(void)
     bool imperial = settings_wrapper_get_use_imperial();
     if (guider_ui.dashboard_Classic_speed_label)
         lv_label_set_text(guider_ui.dashboard_Classic_speed_label,
-                          imperial ? "SPEED Р’В· MPH" : "SPEED Р’В· KM/H");
+                          imperial ? "SPEED · MPH" : "SPEED · KM/H");
     if (guider_ui.dashboard_Classic_col_trip_unit)
         lv_label_set_text(guider_ui.dashboard_Classic_col_trip_unit, settings_wrapper_dist_unit());
     if (guider_ui.dashboard_Classic_col_odo_unit)

@@ -70,7 +70,11 @@ pal_cedrus_t *pal_cedrus_create(pal_cedrus_frame_fn fn, void *ctx)
     if (!d) return NULL;
     d->frame=fn; d->ctx=ctx;
     atomic_init(&d->stop,false);atomic_init(&d->failed,false);
+    /* Older TF811 NOR launchers force the experimental asynchronous path.
+     * Pace the phone's media ACKs on decoder output on this board. */
+#ifndef TF811_PORT
     const char *async=getenv("VESC_CEDRUS_ASYNC");d->async_enabled=async && async[0]=='1' && !async[1];
+#endif
     /* Raw system memory caps are required: the fbdev compositor maps the planes
      * synchronously. No software videoconvert element or extra I420 copy. */
     const char *desc = "appsrc name=src is-live=true do-timestamp=true format=time block=false max-bytes=524288 "
@@ -126,7 +130,8 @@ bool pal_cedrus_push(pal_cedrus_t *d,const uint8_t *au,size_t len)
      * Never discard an arbitrary compressed AU; only appsink may discard an
      * obsolete decoded output frame. Keep the queue bounded during stalls. */
     for(unsigned n=0;gst_app_src_get_current_level_bytes(GST_APP_SRC(d->src))>524288;n++) {
-        if(n>=50 || atomic_load(&d->failed) || !bus_ok(d))return false;
+        if(n>=50) { fprintf(stderr,"pal_cedrus: compressed queue stalled\n"); return false; }
+        if(atomic_load(&d->failed) || !bus_ok(d))return false;
         usleep(2000);
     }
     GstBuffer *b=gst_buffer_new_allocate(NULL,len,NULL);

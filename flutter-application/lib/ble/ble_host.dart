@@ -701,7 +701,7 @@ class BleTaskHandler extends TaskHandler {
       final image = await FirmwareUpdater.imageFor(model);
       if (model=='tf811') {
         final info = await _ble.readOtaInfo();
-        final current = int.tryParse(RegExp(r'^TF811-([0-9]+)$').firstMatch(info?.version ?? '')?.group(1) ?? '');
+        final current = info?.tfBuild;
         if (info?.model!='tf811' || current==null || current<4 || current>=FirmwareUpdater.tfBuild(image)) {
           throw StateError('Wrong TF811 profile or version');
         }

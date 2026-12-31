@@ -335,7 +335,7 @@
 -#endif
 -                int n = snprintf((char *)buf, sizeof(buf), "192.168.4.1\n80\n%s\n%s\n%s\nrpi3a",
 -                                 ssid, pass, ver);
-+                int n=snprintf((char*)buf,sizeof buf,"%s\n80\n\n\nTF811-%d\ntf811",ip,TF_BUILD);
++                int n=snprintf((char*)buf,sizeof buf,"%s\n80\n\n\n%s-%d\ntf811",ip,RPI_APP_VERSION,TF_BUILD);
                  len = (n > 0 && n < (int)sizeof(buf)) ? n : (int)sizeof(buf) - 1;
              } else if (strcmp(path, APP_ROOT "/svc1/chr11") == 0) {
                  /* NB_BATTERY (000D): [ver=1, flags, soc, rsv, u16 v*100, u16 ah*100] */

@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #define _DEFAULT_SOURCE
 #include "rpi_aa_bt.h"
 #include "rpi_aa_identity.h"
@@ -1227,7 +1230,7 @@ static void *bt_thread(void *arg)
     int lfd = -1;
     while (s_running) {
         if (lfd < 0) {
-            int s = socket(AF_BLUETOOTH, SOCK_STREAM, BTPROTO_RFCOMM);
+            int s = socket(AF_BLUETOOTH, SOCK_STREAM | SOCK_CLOEXEC, BTPROTO_RFCOMM);
             if (s < 0) {
                 set_status("BT RFCOMM: waiting for Bluetooth stack (hci0)...");
                 usleep(3000000);
@@ -1254,7 +1257,7 @@ static void *bt_thread(void *arg)
         int r = select(lfd + 1, &rfds, NULL, NULL, &tv);
         if (r <= 0) continue;
 
-        int cfd = accept(lfd, NULL, NULL);
+        int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
         if (cfd >= 0) {
             handle_bt_client(cfd);
         }

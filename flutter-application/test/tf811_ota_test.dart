@@ -3,8 +3,15 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vesc_display_lite/firmware/firmware_updater.dart';
+import 'package:vesc_display_lite/firmware/ota_info.dart';
 
 void main() {
+  test('TF811 accepts legacy and versioned sequences only', () {
+    expect(OtaInfo.tfSequence('TF811-13'), 13);
+    expect(OtaInfo.tfSequence('1.4.16-tf811-15'), 15);
+    expect(OtaInfo.tfSequence('1.4.16-rpi-15'), isNull);
+    expect(OtaInfo.tfSequence('1.4.16-tf811-15x'), isNull);
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
   test('TF811 package is isolated from Pi and ESP', () async {
     expect(FirmwareUpdater.canFlash('tf811', 'rpi3a'), isFalse);
@@ -17,8 +24,8 @@ void main() {
     final image = await FirmwareUpdater.imageFor('tf811');
     expect(FirmwareUpdater.tfBuild(image), greaterThanOrEqualTo(6));
     expect(
-      await FirmwareUpdater.tfVersion(),
-      'TF811-${FirmwareUpdater.tfBuild(image)}',
+      OtaInfo.tfSequence(await FirmwareUpdater.tfVersion()),
+      FirmwareUpdater.tfBuild(image),
     );
     expect(() => FirmwareUpdater.tfBuild(Uint8List(20)), throwsFormatException);
     final corrupt = Uint8List.fromList(image)..[0] = 0;

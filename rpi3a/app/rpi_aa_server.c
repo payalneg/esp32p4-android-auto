@@ -1,9 +1,13 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #define _DEFAULT_SOURCE
 #include "rpi_aa_server.h"
 #include "rpi_aa_bt.h"
 #include "aa_frame.h"
 #include "aa_proto.h"
 #include "rpi_fbdev.h"
+#include "rpi_video_planes.h"
 #include "touch_input.h"
 #include "projection_owner.h"
 #include "rpi_h264_session.h"
@@ -69,6 +73,7 @@ static void handle_client(int cfd)
     set_status("Android Auto session active (TLS + H.264)");
     s_session_active = true;
     rpi_aa_manual_done();
+    rpi_video_begin_session();
     rpi_fbdev_set_video_active(true);
     touch_input_set_mode(TOUCH_MODE_AA);
 
@@ -119,7 +124,7 @@ static void *aa_listen_thread(void *arg)
 
     int lfd = -1;
     while (s_running && lfd < 0) {
-        int s = socket(AF_INET, SOCK_STREAM, 0);
+        int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (s < 0) {
             set_status("TCP :5288 socket() failed, retrying...");
             usleep(1000000);
@@ -161,7 +166,7 @@ static void *aa_listen_thread(void *arg)
         int r = select(lfd + 1, &rfds, NULL, NULL, &tv);
         if (r <= 0) continue;
 
-        int cfd = accept(lfd, NULL, NULL);
+        int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
         if (cfd >= 0) {
             if (rpi_aa_manual_window()) handle_client(cfd);
             else close(cfd);
@@ -185,6 +190,10 @@ void rpi_aa_server_stop(void)
 {
     if (!s_running) return;
     s_running = false;
+#ifdef RPI_HAVE_MBEDTLS
+    // Wake aa_service_run before joining the listener during a live OTA.
+    if (s_session_active) aa_service_request_disconnect();
+#endif
     if (s_started) {
         pthread_join(s_tid, NULL);
         s_started = false;
