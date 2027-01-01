@@ -1176,7 +1176,12 @@ class BleService {
           if (current != null && !current()) return false;
           if (epoch != _epoch || !isConnected || ch != _inbound || _otaActive) return false;
           final stride = 4;
-          final pace = _smallFrames && (index % stride == 0 || index == chunks.length);
+          // Each 160 B chunk uses 7x27 B RX fragments (= full RTL8733BS le_pkts=7),
+          // so pace every >9 B chunk with ATT Write Response (0x12/0x13) for 0% loss.
+          final pace = _smallFrames &&
+              (limit > LinkGuard.payload ||
+                  index % stride == 0 ||
+                  index == chunks.length);
           final wor = !pace && attempt < 2;
           await _lanes.write(() => ch.write(c, withoutResponse: wor));
           break;
