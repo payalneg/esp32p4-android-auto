@@ -14,7 +14,10 @@ void rpi_aa_overlay_show_bar(uint32_t duration_ms);
 void rpi_aa_overlay_hide_bar(void);
 bool rpi_aa_overlay_bar_visible(void);
 bool rpi_aa_overlay_dim_drag(int x, int y, bool begin);
-/* Hit-test a tap when the bar is visible: 1=Dashboard, 2=Disconnect AA, 0=outside. */
+/* Toggle bottom speed/battery HUD visibility in AA mode (default: enabled). */
+bool rpi_aa_overlay_hud_enabled(void);
+bool rpi_aa_overlay_toggle_hud(void);
+/* Hit-test a tap when the bar is visible: 1=Dashboard, 2=Disconnect AA, 3=HUD toggle, 0=outside. */
 int  rpi_aa_overlay_bar_hit(uint16_t x, uint16_t y);
 
 /* Caller serializes draw/present/restore. Save only touched 32-pixel runs. */

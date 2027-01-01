@@ -11,6 +11,8 @@
 #include "touch_input.h"
 #include "projection_owner.h"
 #include "rpi_h264_session.h"
+#include "rpi_wifi_sta.h"
+#include <stdatomic.h>
 
 #ifdef RPI_HAVE_MBEDTLS
 #include "aa_handshake.h"
@@ -35,6 +37,7 @@
 
 static volatile bool s_running = false;
 static volatile bool s_session_active = false;
+static _Atomic bool  s_teardown_ap = false;
 static pthread_t     s_tid;
 static bool          s_started = false;
 static char          s_status[160] = "Initializing TCP :5288...";
@@ -72,6 +75,7 @@ static void handle_client(int cfd)
 
     set_status("Android Auto session active (TLS + H.264)");
     s_session_active = true;
+    atomic_store(&s_teardown_ap, false);
     rpi_aa_manual_done();
     rpi_video_begin_session();
     rpi_fbdev_set_video_active(true);
@@ -79,8 +83,10 @@ static void handle_client(int cfd)
 
     aa_service_run(cfd, &tls);
 
+    bool teardown_ap = atomic_exchange(&s_teardown_ap, false);
     if (aa_service_peer_requested_shutdown()) {
         rpi_aa_manual_done();
+        teardown_ap = true;
     }
     s_session_active = false;
     touch_input_set_mode(TOUCH_MODE_LVGL);
@@ -89,6 +95,12 @@ static void handle_client(int cfd)
     projection_release(PROJECTION_ANDROID_AUTO);
     aa_tls_deinit(&tls);
     close(cfd);
+#ifdef TF811_PORT
+    if (teardown_ap && !rpi_wifi_sta_is_enabled()) {
+        fprintf(stderr, "rpi_aa: tearing down AA Wi-Fi AP after disconnect\n");
+        rpi_wifi_sta_apply(true, NULL, NULL);
+    }
+#endif
     set_status("Session ended — listening on TCP :5288");
 #else
     uint8_t payload[2048];
@@ -203,8 +215,16 @@ void rpi_aa_server_stop(void)
 void rpi_aa_server_disconnect(void)
 {
     rpi_aa_manual_done();
+    atomic_store(&s_teardown_ap, true);
 #ifdef RPI_HAVE_MBEDTLS
     aa_service_request_disconnect();
+#endif
+#ifdef TF811_PORT
+    if (!s_session_active && !rpi_wifi_sta_is_enabled()) {
+        atomic_store(&s_teardown_ap, false);
+        fprintf(stderr, "rpi_aa: tearing down idle AA Wi-Fi AP\n");
+        rpi_wifi_sta_apply(true, NULL, NULL);
+    }
 #endif
 }
 

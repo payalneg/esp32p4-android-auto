@@ -411,17 +411,23 @@ static void evdev_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                 bar_tap_active = false;
                 int hit = rpi_aa_overlay_bar_hit(bar_tap_x, bar_tap_y);
                 if (hit != press_hit) hit = 0;
-                rpi_aa_overlay_hide_bar();
-                bar_was_visible = false;
-                if (hit == 1) {
-                    /* Dashboard (keep AA running in background) */
-                    if (s_three_finger_cb) s_three_finger_cb();
-                } else if (hit == 2) {
-                    /* Disconnect AA cleanly (ShutdownRequest + close + switch to dashboard) */
-                    rpi_aa_server_disconnect();
-                    if (s_three_finger_cb) s_three_finger_cb();
-                } else {
+                if (hit == 3) {
+                    rpi_aa_overlay_toggle_hud();
+                    rpi_aa_overlay_show_bar(4500U);
                     rpi_video_refresh_overlay();
+                } else {
+                    rpi_aa_overlay_hide_bar();
+                    bar_was_visible = false;
+                    if (hit == 1) {
+                        /* Dashboard (keep AA running in background) */
+                        if (s_three_finger_cb) s_three_finger_cb();
+                    } else if (hit == 2) {
+                        /* Disconnect AA cleanly (ShutdownRequest + close + switch to dashboard) */
+                        rpi_aa_server_disconnect();
+                        if (s_three_finger_cb) s_three_finger_cb();
+                    } else {
+                        rpi_video_refresh_overlay();
+                    }
                 }
             }
             aa_prev_pressed = s_pressed;

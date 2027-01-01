@@ -309,18 +309,20 @@ static void draw_battery_icon(const ovl_ctx_t *c, int x, int y, int pct)
 #define TOP_BAR_H       78
 #define BTN_Y0          12
 #define BTN_H           54
-#define BTN_DASH_X0     12
-#define BTN_DASH_W      180
-#define BTN_DISC_X0     578
-#define BTN_DISC_W      210
-#define DIM_LEFT        229
-#define DIM_RIGHT       541
+#define BTN_DASH_X0     10
+#define BTN_DASH_W      148
+#define BTN_HUD_X0      166
+#define BTN_HUD_W       112
+#define DIM_LEFT        298
+#define DIM_RIGHT       582
+#define BTN_DISC_X0     602
+#define BTN_DISC_W      188
 #define DIM_MIN         5
 
 /* Called only from the input thread. A drag stays captured outside the track. */
 bool rpi_aa_overlay_dim_drag(int x, int y, bool begin)
 {
-    if (begin && (x < DIM_LEFT-20 || x > DIM_RIGHT+20 || y < 0 || y >= TOP_BAR_H))
+    if (begin && (x < DIM_LEFT-12 || x > DIM_RIGHT+12 || y < 0 || y >= TOP_BAR_H))
         return false;
     if (x < DIM_LEFT) x = DIM_LEFT;
     if (x > DIM_RIGHT) x = DIM_RIGHT;
@@ -332,6 +334,20 @@ bool rpi_aa_overlay_dim_drag(int x, int y, bool begin)
 }
 
 static _Atomic uint32_t s_bar_until_ms = 0;
+static _Atomic bool s_hud_enabled = true;
+
+bool rpi_aa_overlay_hud_enabled(void)
+{
+    return atomic_load(&s_hud_enabled);
+}
+
+bool rpi_aa_overlay_toggle_hud(void)
+{
+    bool prev = atomic_load(&s_hud_enabled);
+    bool next = !prev;
+    atomic_store(&s_hud_enabled, next);
+    return next;
+}
 
 void rpi_aa_overlay_show_bar(uint32_t duration_ms)
 {
@@ -361,6 +377,7 @@ int rpi_aa_overlay_bar_hit(uint16_t x, uint16_t y)
     if (y >= BTN_Y0 && y < BTN_Y0 + BTN_H) {
         if (x >= BTN_DASH_X0 && x < BTN_DASH_X0 + BTN_DASH_W) return 1;
         if (x >= BTN_DISC_X0 && x < BTN_DISC_X0 + BTN_DISC_W) return 2;
+        if (x >= BTN_HUD_X0  && x < BTN_HUD_X0  + BTN_HUD_W)  return 3;
     }
     return 0;
 }
@@ -385,6 +402,10 @@ static void draw_top_action_bar(const ovl_ctx_t *c)
     fill_rect(c, 0, 0, USER_W, TOP_BAR_H, 0x0B0F17u, 220);
     fill_rect(c, 0, TOP_BAR_H - 2, USER_W, 2, 0x334155u, 220);
     draw_action_button(c, BTN_DASH_X0, BTN_Y0, BTN_DASH_W, BTN_H, 0x1F6FEBu, "Dashboard");
+    bool hud_on = rpi_aa_overlay_hud_enabled();
+    draw_action_button(c, BTN_HUD_X0,  BTN_Y0, BTN_HUD_W,  BTN_H,
+                       hud_on ? 0x16A34Au : 0x334155u,
+                       hud_on ? "HUD ON" : "HUD OFF");
     draw_action_button(c, BTN_DISC_X0, BTN_Y0, BTN_DISC_W, BTN_H, 0xDC2626u, "Disconnect AA");
     int pct = settings_wrapper_get_brightness();
     if (pct < DIM_MIN) pct = DIM_MIN;
@@ -413,66 +434,68 @@ static void draw_impl(uint8_t *fb, uint32_t fb_w, uint32_t fb_h, uint32_t stride
         .flip = rpi_fbdev_get_flip()
     };
 
-    float spd_kmh = 0.0f;
-    int   batt = 0;
-    bool  batt_valid = false;
-    bool  cc_active = false;
-    rpi_vesc_get_hud(&spd_kmh, &batt, &batt_valid, &cc_active);
+    if (rpi_aa_overlay_hud_enabled()) {
+        float spd_kmh = 0.0f;
+        int   batt = 0;
+        bool  batt_valid = false;
+        bool  cc_active = false;
+        rpi_vesc_get_hud(&spd_kmh, &batt, &batt_valid, &cc_active);
 
-    if (spd_kmh < 0.0f) spd_kmh = -spd_kmh;
-    bool imperial = settings_wrapper_get_use_imperial();
-    if (imperial) spd_kmh *= 0.621371f;
-    int s = (int)(spd_kmh + 0.5f);
-    unsigned speed = s < 0 ? 0u : (s > 999 ? 999u : (unsigned)s);
-    if (batt < 0) batt = 0;
-    if (batt > 99) batt = 99;
+        if (spd_kmh < 0.0f) spd_kmh = -spd_kmh;
+        bool imperial = settings_wrapper_get_use_imperial();
+        if (imperial) spd_kmh *= 0.621371f;
+        int s = (int)(spd_kmh + 0.5f);
+        unsigned speed = s < 0 ? 0u : (s > 999 ? 999u : (unsigned)s);
+        if (batt < 0) batt = 0;
+        if (batt > 99) batt = 99;
 
-    char speed_buf[8], batt_buf[8];
-    snprintf(speed_buf, sizeof(speed_buf), "%u", speed);
-    if (batt_valid) snprintf(batt_buf, sizeof(batt_buf), "%d", batt);
-    else            snprintf(batt_buf, sizeof(batt_buf), "N/A");
+        char speed_buf[8], batt_buf[8];
+        snprintf(speed_buf, sizeof(speed_buf), "%u", speed);
+        if (batt_valid) snprintf(batt_buf, sizeof(batt_buf), "%d", batt);
+        else            snprintf(batt_buf, sizeof(batt_buf), "N/A");
 
-    const lv_font_t *big = &lv_font_Antonio_Regular_64;
-    const lv_font_t *sml = &lv_font_Antonio_Regular_22;
+        const lv_font_t *big = &lv_font_Antonio_Regular_64;
+        const lv_font_t *sml = &lv_font_Antonio_Regular_22;
 
-    int baseline_y = USER_H - BAR_BOTTOM_PAD;
-    int big_top = line_top_for_baseline(big, baseline_y);
-    int sml_top = line_top_for_baseline(sml, baseline_y);
+        int baseline_y = USER_H - BAR_BOTTOM_PAD;
+        int big_top = line_top_for_baseline(big, baseline_y);
+        int sml_top = line_top_for_baseline(sml, baseline_y);
 
-    /* Left: Speed + unit + optional cruise icon */
-    int x = SPEED_LEFT_X;
-    if (cc_active) {
-        const lv_img_dsc_t *cc = &_cruise_control_alpha_38x38;
-        int ix = SPEED_LEFT_X - cc->header.w - 6;
-        int iy = baseline_y - cc->header.h - 2;
-        draw_alpha_img_tinted(&ctx, cc, ix - 1, iy, COL_OUTLINE, GLOBAL_ALPHA);
-        draw_alpha_img_tinted(&ctx, cc, ix + 1, iy, COL_OUTLINE, GLOBAL_ALPHA);
-        draw_alpha_img_tinted(&ctx, cc, ix, iy - 1, COL_OUTLINE, GLOBAL_ALPHA);
-        draw_alpha_img_tinted(&ctx, cc, ix, iy + 1, COL_OUTLINE, GLOBAL_ALPHA);
-        draw_alpha_img_tinted(&ctx, cc, ix, iy, COL_BATT_OK, GLOBAL_ALPHA);
-    }
-    x += draw_text_with_halo(&ctx, big, x, big_top, speed_buf);
-    x += 4;
-    draw_text_with_halo(&ctx, sml, x, sml_top, imperial ? "MPH" : "KM/H");
+        /* Left: Speed + unit + optional cruise icon */
+        int x = SPEED_LEFT_X;
+        if (cc_active) {
+            const lv_img_dsc_t *cc = &_cruise_control_alpha_38x38;
+            int ix = SPEED_LEFT_X - cc->header.w - 6;
+            int iy = baseline_y - cc->header.h - 2;
+            draw_alpha_img_tinted(&ctx, cc, ix - 1, iy, COL_OUTLINE, GLOBAL_ALPHA);
+            draw_alpha_img_tinted(&ctx, cc, ix + 1, iy, COL_OUTLINE, GLOBAL_ALPHA);
+            draw_alpha_img_tinted(&ctx, cc, ix, iy - 1, COL_OUTLINE, GLOBAL_ALPHA);
+            draw_alpha_img_tinted(&ctx, cc, ix, iy + 1, COL_OUTLINE, GLOBAL_ALPHA);
+            draw_alpha_img_tinted(&ctx, cc, ix, iy, COL_BATT_OK, GLOBAL_ALPHA);
+        }
+        x += draw_text_with_halo(&ctx, big, x, big_top, speed_buf);
+        x += 4;
+        draw_text_with_halo(&ctx, sml, x, sml_top, imperial ? "MPH" : "KM/H");
 
-    /* Right: Battery icon + % (or N/A) */
-    const lv_font_t *batt_font = batt_valid ? big : &lv_font_montserrat_48;
-    int batt_top = batt_valid ? big_top : line_top_for_baseline(batt_font, baseline_y);
-    int batt_digits_w = measure_text(batt_font, batt_buf);
-    int pct_w = batt_valid ? measure_text(sml, "%") : 0;
-    int icon_total_w = BATT_W + BATT_TIP_W;
-    int icon_gap = 6;
-    int total_w = icon_total_w + icon_gap + batt_digits_w + (batt_valid ? 1 + pct_w : 0);
+        /* Right: Battery icon + % (or N/A) */
+        const lv_font_t *batt_font = batt_valid ? big : &lv_font_montserrat_48;
+        int batt_top = batt_valid ? big_top : line_top_for_baseline(batt_font, baseline_y);
+        int batt_digits_w = measure_text(batt_font, batt_buf);
+        int pct_w = batt_valid ? measure_text(sml, "%") : 0;
+        int icon_total_w = BATT_W + BATT_TIP_W;
+        int icon_gap = 6;
+        int total_w = icon_total_w + icon_gap + batt_digits_w + (batt_valid ? 1 + pct_w : 0);
 
-    int x0 = BATT_RIGHT_X - total_w;
-    int icon_y = baseline_y - (big->line_height - big->base_line) +
-                 ((big->line_height - big->base_line) - BATT_H) / 2;
-    draw_battery_icon(&ctx, x0, icon_y, batt_valid ? batt : 0);
-    int xt = x0 + icon_total_w + icon_gap;
-    xt += draw_text_with_halo(&ctx, batt_font, xt, batt_top, batt_buf);
-    if (batt_valid) {
-        xt += 1;
-        draw_text_with_halo(&ctx, sml, xt, sml_top, "%");
+        int x0 = BATT_RIGHT_X - total_w;
+        int icon_y = baseline_y - (big->line_height - big->base_line) +
+                     ((big->line_height - big->base_line) - BATT_H) / 2;
+        draw_battery_icon(&ctx, x0, icon_y, batt_valid ? batt : 0);
+        int xt = x0 + icon_total_w + icon_gap;
+        xt += draw_text_with_halo(&ctx, batt_font, xt, batt_top, batt_buf);
+        if (batt_valid) {
+            xt += 1;
+            draw_text_with_halo(&ctx, sml, xt, sml_top, "%");
+        }
     }
 
     draw_top_action_bar(&ctx);
