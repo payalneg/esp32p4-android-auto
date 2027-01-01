@@ -46,10 +46,10 @@ void main() {
       expect(g.down(age: Duration(seconds: n)), isFalse);
     }
   });
-  test('TF811 fastPayload fits within 7x27B RX fragments and falls back on error', () {
+  test('TF811 fastPayload fits within 7x24B RX fragments and falls back on error', () {
     final g = LinkGuard();
     expect(g.framePayload(517), LinkGuard.fastPayload);
-    expect(LinkGuard.fastPayload + 8 + 3 + 4, lessThanOrEqualTo(7 * 27));
+    expect(LinkGuard.fastPayload + 8 + 3 + 4, lessThanOrEqualTo(7 * 24));
     expect(g.framePayload(23), 12);
     g.largeWriteFailed();
     expect(g.framePayload(517), LinkGuard.payload);

@@ -1,10 +1,10 @@
 // Count actual physical links, not Android's initial disconnected event.
 class LinkGuard {
   static const payload = 24 - 4 - 3 - 8; // ACL - L2CAP - ATT - Bridge
-  // RTL8733BS delivers RX ACL to Linux in 27-byte HCI fragments with le_pkts=7.
-  // 160 B payload + 8 B Bridge + 3 B ATT + 4 B L2CAP = 175 B = 7 * 27 B fragments,
-  // fitting cleanly inside le_pkts=7 (220+ B = 9+ fragments overflows -> GATT 133).
-  static const fastPayload = 160;
+  // RTL8733BS delivers RX ACL to Linux in 24-27 byte HCI fragments with le_pkts=7.
+  // 148 B payload + 8 B Bridge + 3 B ATT + 4 B L2CAP = 163 B = 7 * 24 B fragments,
+  // fitting strictly inside le_pkts=7 even on 24 B MediaTek/A142 links.
+  static const fastPayload = 148;
   final Stopwatch _age = Stopwatch();
   int _drops = 0;
   bool linux = false;

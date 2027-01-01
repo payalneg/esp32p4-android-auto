@@ -1189,7 +1189,12 @@ class BleService {
           final msg = (e.message ?? '').toLowerCase();
           final busy = msg.contains('busy') || msg.contains('201');
           if (!busy || attempt >= 6) {
-            if (!busy && _smallFrames && limit > LinkGuard.payload) {
+            if (!busy &&
+                _smallFrames &&
+                limit > LinkGuard.payload &&
+                epoch == _epoch &&
+                isConnected &&
+                (msg.contains('timeout') || msg.contains('133'))) {
               _guard.largeWriteFailed();
             }
             // Permanent error or out of retries — drop the rest of the
@@ -1200,7 +1205,12 @@ class BleService {
           attempt++;
           await Future.delayed(Duration(milliseconds: 20 * attempt));
         } catch (e) {
-          if (_smallFrames && limit > LinkGuard.payload) {
+          final msg = e.toString().toLowerCase();
+          if (_smallFrames &&
+              limit > LinkGuard.payload &&
+              epoch == _epoch &&
+              isConnected &&
+              (msg.contains('timed out') || msg.contains('133'))) {
             _guard.largeWriteFailed();
           }
           _repairStale(e, epoch);
