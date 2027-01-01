@@ -117,13 +117,10 @@ static bool is_video_app(const char *pkg)
 static bool is_video_mode(void)
 {
     const media_state_t *m = notif_bridge_get_media();
-    if (m->source_app[0]) {
-        return is_video_app(m->source_app);
-    }
     if (s_art_w > 0 && s_art_h > 0 && m->album_art_hash != 0) {
         return ((uint32_t)s_art_w * 100 / s_art_h) >= 135;
     }
-    return false;
+    return is_video_app(m->source_app);
 }
 
 static void btn_prev_cb(lv_event_t *e)

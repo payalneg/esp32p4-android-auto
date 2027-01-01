@@ -3,28 +3,19 @@ import 'package:image/image.dart' as img;
 
 // Linux uses the source hash as an opaque cache key. Keep it unchanged.
 Uint8List compactCover(Uint8List jpeg) {
-  // The TF811 radio only reliably accepts single-ACL writes (9 data bytes).
-  // Keep detail on simple covers and reduce busy photographs in steps.
-  const budget = 1600;
+  // Keep full native 344x136 resolution (no downscaling) so the head unit
+  // renders the full-bleed card crisp 1:1 like main. Media text/controls
+  // preempt artwork on a higher-priority lane, so only re-encode gently at
+  // Q70/Q60 when an 85-quality cover exceeds ~4.5 KB.
+  const budget = 4500;
   if (jpeg.length <= budget) return jpeg;
   try {
     final src = img.decodeJpg(jpeg);
     if (src == null) return jpeg;
     var best = jpeg;
-    for (final (edge, quality) in [(144, 48), (112, 38), (88, 30)]) {
-      final longest = src.width > src.height ? src.width : src.height;
-      if (longest < 8) return jpeg;
-      final size = longest.clamp(8, edge);
-      int aligned(int value) =>
-          ((value * size / longest / 8).round() * 8).clamp(8, edge);
-      final small = img.copyResize(
-        src,
-        width: aligned(src.width),
-        height: aligned(src.height),
-        interpolation: img.Interpolation.average,
-      );
+    for (final quality in [70, 60]) {
       final out = img.encodeJpg(
-        small,
+        src,
         quality: quality,
         chroma: img.JpegChroma.yuv420,
       );
