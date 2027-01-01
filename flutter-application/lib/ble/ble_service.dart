@@ -1158,7 +1158,9 @@ class BleService {
     final ch = _inbound;
     if (ch == null) return false;
     final urgent = _isUrgent(type);
-    final limit = _smallFrames ? LinkGuard.payload : kMaxChunkPayload;
+    final limit = _smallFrames
+        ? _guard.framePayload(_device?.mtuNow ?? 23)
+        : kMaxChunkPayload;
     final chunks = _encoder.encode(type, body, payloadLimit: limit);
     var index = 0;
     for (final c in chunks) {
@@ -1173,7 +1175,7 @@ class BleService {
           }
           if (current != null && !current()) return false;
           if (epoch != _epoch || !isConnected || ch != _inbound || _otaActive) return false;
-          final stride = _priorityText && type == PduType.albumArt ? 8 : 4;
+          final stride = 4;
           final pace = _smallFrames && (index % stride == 0 || index == chunks.length);
           final wor = !pace && attempt < 2;
           await _lanes.write(() => ch.write(c, withoutResponse: wor));
@@ -1182,6 +1184,9 @@ class BleService {
           final msg = (e.message ?? '').toLowerCase();
           final busy = msg.contains('busy') || msg.contains('201');
           if (!busy || attempt >= 6) {
+            if (!busy && _smallFrames && limit > LinkGuard.payload) {
+              _guard.largeWriteFailed();
+            }
             // Permanent error or out of retries — drop the rest of the
             // PDU; the head unit will time it out / reasm-drop the
             // partial.
@@ -1190,6 +1195,9 @@ class BleService {
           attempt++;
           await Future.delayed(Duration(milliseconds: 20 * attempt));
         } catch (e) {
+          if (_smallFrames && limit > LinkGuard.payload) {
+            _guard.largeWriteFailed();
+          }
           _repairStale(e, epoch);
           return false;
         }
