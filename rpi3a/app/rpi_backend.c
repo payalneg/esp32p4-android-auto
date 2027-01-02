@@ -1173,7 +1173,10 @@ static bool vlc_step_write(uint32_t offset, const uint8_t *data, uint32_t n)
 
 static bool vlc_step_read(uint32_t offset, uint32_t n)
 {
-    for (int retry = 0; retry < LISP_RETRIES; retry++) {
+    bool ble = settings_wrapper_get_vesc_link_ble();
+    int retries = ble ? 12 : LISP_RETRIES;
+    uint32_t to_ms = ble ? 500U : LISP_STEP_TO_MS;
+    for (int retry = 0; retry < retries; retry++) {
         uint8_t b[9];
         int32_t ind = 0;
         b[ind++] = COMM_LISP_READ_CODE;
@@ -1181,11 +1184,11 @@ static bool vlc_step_read(uint32_t offset, uint32_t n)
         buffer_append_int32(b, (int32_t)offset, &ind);
         vlc_clear_ack();
         rpi_vesc_send_payload_to(vlc_target_id(), b, (size_t)ind, false);
-        if (vlc_wait_ack(COMM_LISP_READ_CODE, LISP_STEP_TO_MS) && s_vlc_ack_off == offset) {
+        if (vlc_wait_ack(COMM_LISP_READ_CODE, to_ms) && s_vlc_ack_off == offset) {
             return true;
         }
         fprintf(stderr, "vlc: read retry %d/%d off=%u (got_off=%u len=%u)\n",
-                retry + 1, LISP_RETRIES, (unsigned)offset,
+                retry + 1, retries, (unsigned)offset,
                 (unsigned)s_vlc_ack_off, (unsigned)s_vlc_ack_len);
     }
     return false;
@@ -1526,7 +1529,7 @@ static void vct_timeout_timer_cb(lv_timer_t *t)
     if (s_vct_in_flight && (int32_t)(rpi_tick_ms() - s_vct_deadline_ms) >= 0) {
         if (s_vct_req == REQ_GET && s_vct_retries_left > 0) {
             s_vct_retries_left--;
-            s_vct_deadline_ms = rpi_tick_ms() + 1800U;
+            s_vct_deadline_ms = rpi_tick_ms() + 450U;
             retry_get = true;
             retry_cmd = s_vct_expected_cmd;
         } else {
@@ -1585,8 +1588,9 @@ static bool vct_begin(vct_req_kind_t req, uint8_t expected_cmd, const vc_table_t
     s_vct_det_cb       = det_cb;
     s_vct_raw_cb       = raw_cb;
     s_vct_user         = user;
-    s_vct_deadline_ms  = rpi_tick_ms() + timeout_ms;
-    s_vct_retries_left = (req == REQ_GET && settings_wrapper_get_vesc_link_ble()) ? 2 : 0;
+    bool ble_get = (req == REQ_GET && settings_wrapper_get_vesc_link_ble());
+    s_vct_deadline_ms  = rpi_tick_ms() + (ble_get ? 550U : timeout_ms);
+    s_vct_retries_left = ble_get ? 18 : 0;
     pthread_mutex_unlock(&s_vct_lock);
     return true;
 }

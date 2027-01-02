@@ -150,8 +150,9 @@ static uint8_t s_jk_buf[640];
 static size_t  s_jk_len = 0;
 
 /* VESC BLE packet reassembly */
-static uint8_t s_vesc_rx[2048];
-static size_t  s_vesc_rx_len = 0;
+static uint8_t  s_vesc_rx[2048];
+static size_t   s_vesc_rx_len = 0;
+static uint32_t s_vesc_rx_byte_ms = 0;
 
 /* ---------------- MAC & Config helpers ---------------- */
 
@@ -516,6 +517,11 @@ static void jk_feed_bytes(const uint8_t *data, size_t len)
 static void vesc_ble_feed_bytes(const uint8_t *data, size_t len)
 {
     if (!data || len == 0) return;
+    uint32_t now_rx = rpi_tick_ms();
+    if (s_vesc_rx_len > 0 && (now_rx - s_vesc_rx_byte_ms) > 200U) {
+        s_vesc_rx_len = 0;
+    }
+    s_vesc_rx_byte_ms = now_rx;
     if (s_vesc_rx_len + len > sizeof s_vesc_rx) s_vesc_rx_len = 0;
     if (len > sizeof s_vesc_rx) return;
     memcpy(s_vesc_rx + s_vesc_rx_len, data, len);
