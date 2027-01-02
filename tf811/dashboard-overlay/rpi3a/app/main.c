@@ -178,6 +178,8 @@ int main(int argc, char **argv)
         uint32_t wait_ms = lv_timer_handler();
         if (wait_ms > 16U) wait_ms = 16U;
         if (wait_ms < 2U)  wait_ms = 2U;
+        extern void rpi_lvgl_async_drain(void);
+        rpi_lvgl_async_drain();
         int efd = rpi_evdev_get_fd();
         if (efd >= 0 && rpi_touch_get_mode() == TOUCH_MODE_AA) {
             struct pollfd pfd = { .fd = efd, .events = POLLIN };

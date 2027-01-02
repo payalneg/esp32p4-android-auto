@@ -235,7 +235,8 @@ static void open_detail(int idx)
     double wh_per_dist = (disp_dist > 0.0) ? (t->wh / disp_dist) : 0.0;
     const char *du = settings_wrapper_get_use_imperial() ? "mi"  : "km";
     const char *su = settings_wrapper_get_use_imperial() ? "mph" : "km/h";
-    lv_label_set_text_fmt(s_summary,
+    char sum[192];
+    snprintf(sum, sizeof sum,
         "%.1f %s  |  %s\n"
         "avg %.0f %s    max %.0f %s\n"
         "%.0f Wh  |  %.2f Ah\n"
@@ -244,6 +245,7 @@ static void open_detail(int idx)
         settings_wrapper_speed_to_display(t->avg_speed_dkmh / 10.0), su,
         settings_wrapper_speed_to_display(t->max_speed_dkmh / 10.0), su,
         t->wh, t->ah, wh_per_dist, du, t->min_voltage_dv / 10.0);
+    lv_label_set_text(s_summary, sum);
 
     lv_obj_add_flag(s_list_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_detail_view, LV_OBJ_FLAG_HIDDEN);

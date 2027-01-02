@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define VESC_POLL_MASK 0x001D7FFFu
+#define VESC_POLL_MASK 0x00395FFFu
 #define VESC_POLL_TIMEOUT_MS 500u
 #define VESC_POLL_WRITE_RETRY_MS 50u
 /* No normal delay; a completed CRC-valid matching frame gates the next read. */
@@ -36,7 +36,7 @@ static inline bool vesc_poll_reply(vesc_poll_t *p, const uint8_t *d, size_t n, u
 {
     if (!p->pending || !d || n<5 || d[0]!=51) return false;
     uint32_t mask=(uint32_t)d[1]<<24 | (uint32_t)d[2]<<16 | (uint32_t)d[3]<<8 | d[4];
-    if (mask!=p->mask || (mask==VESC_POLL_MASK && n<65)) return false;
+    if (mask!=p->mask || (mask==VESC_POLL_MASK && n<60)) return false;
     uint32_t rtt=now-p->sent_ms;
     p->pending=false; p->completed++; p->rtt_total_ms+=rtt;
     if (rtt>p->rtt_max_ms) p->rtt_max_ms=rtt;

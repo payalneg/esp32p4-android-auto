@@ -1459,7 +1459,7 @@ bool vesc_lisp_code_upload(const char *code, uint32_t len, bool run_after,
 #include "vesc_config_priv.h"
 
 #define VCT_TIMEOUT_MS 2000U
-#define VCT_MAX_TX     520
+#define VCT_MAX_TX     600
 
 typedef enum { REQ_NONE = 0, REQ_GET, REQ_SET, REQ_FW, REQ_DETECT, REQ_RAW } vct_req_kind_t;
 
@@ -1475,6 +1475,7 @@ static vct_detect_cb_t    s_vct_det_cb = NULL;
 static vct_raw_cb_t       s_vct_raw_cb = NULL;
 static void              *s_vct_user = NULL;
 static uint32_t           s_vct_deadline_ms = 0;
+static uint8_t            s_vct_retries_left = 0;
 static uint8_t            s_vct_target_override = 0;
 static uint8_t            s_vct_txbuf[VCT_MAX_TX];
 static lv_timer_t        *s_vct_timer = NULL;
@@ -1510,33 +1511,47 @@ static void vct_dispatch_lvgl(void *arg)
     free(m);
 }
 
+static inline uint8_t vct_target(void)
+{
+    return s_vct_target_override ? s_vct_target_override : settings_wrapper_get_target_vesc_id();
+}
+
 static void vct_timeout_timer_cb(lv_timer_t *t)
 {
     (void)t;
     vct_done_msg_t *m = NULL;
+    bool retry_get = false;
+    uint8_t retry_cmd = 0;
     pthread_mutex_lock(&s_vct_lock);
     if (s_vct_in_flight && (int32_t)(rpi_tick_ms() - s_vct_deadline_ms) >= 0) {
-        s_vct_in_flight = false;
-        m = calloc(1, sizeof *m);
-        if (m) {
-            m->req    = s_vct_req;
-            m->cb     = s_vct_cb;
-            m->fw_cb  = s_vct_fw_cb;
-            m->det_cb = s_vct_det_cb;
-            m->raw_cb = s_vct_raw_cb;
-            m->user   = s_vct_user;
-            m->res    = VC_ERR_TIMEOUT;
-            m->det_res = VCT_DETECT_TIMEOUT;
-            m->raw_ok  = 0;
+        if (s_vct_req == REQ_GET && s_vct_retries_left > 0) {
+            s_vct_retries_left--;
+            s_vct_deadline_ms = rpi_tick_ms() + 1800U;
+            retry_get = true;
+            retry_cmd = s_vct_expected_cmd;
+        } else {
+            s_vct_in_flight = false;
+            fprintf(stderr, "vct: timeout req=%d cmd=%u\n", (int)s_vct_req, (unsigned)s_vct_expected_cmd);
+            m = calloc(1, sizeof *m);
+            if (m) {
+                m->req    = s_vct_req;
+                m->cb     = s_vct_cb;
+                m->fw_cb  = s_vct_fw_cb;
+                m->det_cb = s_vct_det_cb;
+                m->raw_cb = s_vct_raw_cb;
+                m->user   = s_vct_user;
+                m->res    = VC_ERR_TIMEOUT;
+                m->det_res = VCT_DETECT_TIMEOUT;
+                m->raw_ok  = 0;
+            }
         }
     }
     pthread_mutex_unlock(&s_vct_lock);
+    if (retry_get) {
+        fprintf(stderr, "vct: retry cmd=%u over BLE\n", (unsigned)retry_cmd);
+        rpi_vesc_send_payload_to(vct_target(), &retry_cmd, 1, false);
+    }
     if (m) vct_dispatch_lvgl(m);
-}
-
-static inline uint8_t vct_target(void)
-{
-    return s_vct_target_override ? s_vct_target_override : settings_wrapper_get_target_vesc_id();
 }
 
 void vct_init(void)
@@ -1571,6 +1586,7 @@ static bool vct_begin(vct_req_kind_t req, uint8_t expected_cmd, const vc_table_t
     s_vct_raw_cb       = raw_cb;
     s_vct_user         = user;
     s_vct_deadline_ms  = rpi_tick_ms() + timeout_ms;
+    s_vct_retries_left = (req == REQ_GET && settings_wrapper_get_vesc_link_ble()) ? 2 : 0;
     pthread_mutex_unlock(&s_vct_lock);
     return true;
 }
@@ -1612,6 +1628,7 @@ bool vesc_config_transport_process_response(const uint8_t *data, unsigned int le
         }
     } else if (req == REQ_GET) {
         if (!table || !vals_out || !vesc_config_deserialize(table, data + 1, len - 1, vals_out)) {
+            fprintf(stderr, "vct: deserialize failed cmd=%u len=%u\n", (unsigned)cmd, len);
             m->res = VC_ERR_SIGNATURE;
         }
     } else if (req == REQ_DETECT) {
@@ -1648,7 +1665,8 @@ vc_result_t vct_set(const vc_table_t *t, const vc_value_t *vals,
     s_vct_txbuf[0] = cmd;
     size_t n = vesc_config_serialize(t, vals, s_vct_txbuf + 1, sizeof(s_vct_txbuf) - 1);
     if (n == 0) return VC_ERR_INTERNAL;
-    if (!vct_begin(REQ_SET, cmd, t, NULL, cb, NULL, NULL, NULL, user, VCT_TIMEOUT_MS)) {
+    uint32_t to_ms = settings_wrapper_get_vesc_link_ble() ? 4000U : VCT_TIMEOUT_MS;
+    if (!vct_begin(REQ_SET, cmd, t, NULL, cb, NULL, NULL, NULL, user, to_ms)) {
         return VC_ERR_BUSY;
     }
     rpi_vesc_send_payload_to(vct_target(), s_vct_txbuf, n + 1, false);
@@ -1696,6 +1714,53 @@ vc_result_t vct_request_raw(uint8_t cmd, const uint8_t *body, unsigned int body_
     }
     rpi_vesc_send_payload_to(vct_target(), s_vct_txbuf, 1U + body_len, false);
     return VC_OK;
+}
+
+/* ------------------------------------------------- thread-safe lv_async_call (-Wl,--wrap=lv_async_call) */
+
+#define RPI_ASYNC_Q_CAP 128
+typedef struct {
+    lv_async_cb_t cb;
+    void         *arg;
+} rpi_async_item_t;
+
+static pthread_mutex_t  s_async_lock = PTHREAD_MUTEX_INITIALIZER;
+static rpi_async_item_t s_async_q[RPI_ASYNC_Q_CAP];
+static int              s_async_head = 0, s_async_tail = 0;
+
+lv_res_t __wrap_lv_async_call(lv_async_cb_t async_xcb, void *user_data)
+{
+    if (!async_xcb) return LV_RES_INV;
+    pthread_mutex_lock(&s_async_lock);
+    int next = (s_async_head + 1) % RPI_ASYNC_Q_CAP;
+    if (next == s_async_tail) {
+        pthread_mutex_unlock(&s_async_lock);
+        return LV_RES_INV;
+    }
+    s_async_q[s_async_head].cb  = async_xcb;
+    s_async_q[s_async_head].arg = user_data;
+    s_async_head = next;
+    pthread_mutex_unlock(&s_async_lock);
+    return LV_RES_OK;
+}
+
+void rpi_lvgl_async_drain(void)
+{
+    pthread_mutex_lock(&s_async_lock);
+    int avail = (s_async_head - s_async_tail + RPI_ASYNC_Q_CAP) % RPI_ASYNC_Q_CAP;
+    pthread_mutex_unlock(&s_async_lock);
+    for (int i = 0; i < avail; i++) {
+        rpi_async_item_t it;
+        pthread_mutex_lock(&s_async_lock);
+        if (s_async_tail == s_async_head) {
+            pthread_mutex_unlock(&s_async_lock);
+            break;
+        }
+        it = s_async_q[s_async_tail];
+        s_async_tail = (s_async_tail + 1) % RPI_ASYNC_Q_CAP;
+        pthread_mutex_unlock(&s_async_lock);
+        it.cb(it.arg);
+    }
 }
 
 /* --------------------------------------------------------- BSP / files (fake) */

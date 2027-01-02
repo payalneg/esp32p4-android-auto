@@ -51,7 +51,7 @@ CFLAGS += -I$(REPO_ROOT)/components/dev_settings/include
 CFLAGS += -I$(REPO_ROOT)/components/pal/include
 CFLAGS += $(EXTRA_CFLAGS)
 
-LDFLAGS := -lm -lpthread -lpng -lz
+LDFLAGS := -Wl,--wrap=lv_async_call -lm -lpthread -lpng -lz
 
 # One feature configuration for all Linux board profiles.
 include $(REPO_ROOT)/components/pal/linux/linux-aa.mk

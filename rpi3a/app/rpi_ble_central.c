@@ -17,8 +17,12 @@
 #include "rpi_vesc.h"
 #include "settings_wrapper.h"
 #include "pal_capabilities.h"
+#include "vesc_can/vesc_io_data.h"
 #include "vesc_can/vesc_lisp_panel.h"
 #include "vesc_can/crc.h"
+
+extern bool vct_busy(void);
+extern bool vesc_lisp_code_busy(void);
 
 #include "ble_cadence_client.h"
 #include "ble_speed_client.h"
@@ -70,7 +74,7 @@
 
 /* Outgoing VESC BLE framed packet queue (for Config / LISP / IO / PAS over BLE) */
 #define BLE_VESC_TX_Q_CAP 8
-#define BLE_VESC_TX_MAX   560
+#define BLE_VESC_TX_MAX   620
 typedef struct {
     uint8_t  data[BLE_VESC_TX_MAX];
     uint16_t len;
@@ -1006,11 +1010,11 @@ static void jk_send_cmd(DBusConnection *conn, const char *chr_path, uint8_t cmd)
 static void vesc_ble_write_framed(DBusConnection *conn, const char *chr_path,
                                   const uint8_t *frame, size_t len)
 {
-    /* Chunk to <=180 bytes per WriteValue so BLE MTU never rejects large MCCONF/LISP packets */
+    /* Chunk to <=140 bytes per WriteValue so BLE MTU / RTL8733BS le_pkts never rejects large MCCONF/LISP packets */
     size_t off = 0;
     while (off < len) {
         size_t chunk = len - off;
-        if (chunk > 180) chunk = 180;
+        if (chunk > 140) chunk = 140;
         if (!dbus_write_chr(conn, chr_path, frame + off, chunk, false)) break;
         off += chunk;
     }
@@ -1368,7 +1372,7 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
                 vesc_ble_write_framed(conn, rx, item.data, item.len);
             }
         }
-        if (is_bms && now - last_poll >= 1000U) {
+        if (is_bms && now - last_poll >= 1000U && !vct_busy() && !vesc_lisp_code_busy()) {
             pthread_mutex_lock(&s_lock);
             p->last_poll_ms = now;
             bool need_info = !p->devinfo_sent;
@@ -1377,8 +1381,6 @@ static bool service_peer(DBusConnection *conn, ble_peer_t *p, const char *tag,
             if (need_info) jk_send_cmd(conn, rx, 0x97);
             jk_send_cmd(conn, rx, 0x96);
         } else if (p == &s_vesc) {
-            extern bool vct_busy(void);
-            extern bool vesc_lisp_code_busy(void);
             if (!vct_busy() && !vesc_lisp_code_busy()) {
                 pthread_mutex_lock(&s_lock);
                 bool ready = vesc_poll_ready(&p->poll, rpi_tick_ms());
@@ -1464,14 +1466,20 @@ static void *central_thread(void *arg)
         bool vlp_ready = s_vesc.connected && s_vesc.subscribed;
         pthread_mutex_unlock(&s_lock);
 
-        /* The BLE-only profile has no CAN/USB worker. Preserve the normal
-         * LISP drawer polling cadence; requests enqueue outside s_lock. */
-        if (!pal_has_wired_vesc() && vlp_ready &&
+        /* Preserve the normal LISP drawer and Realtime IO (ADC/PPM) polling
+         * cadence when VESC runs over BLE (both TF811 and RPi BLE mode, where
+         * CAN polling is disabled). Pause while config or LISP code transfer
+         * is active so 134B dash replies do not collide with config/LISP RX. */
+        if (vlp_ready &&
             settings_wrapper_get_vesc_link_ble() &&
+            !vct_busy() && !vesc_lisp_code_busy() &&
             now - last_vlp_poll_ms >= 220U) {
             last_vlp_poll_ms = now;
             vesc_lisp_panel_dash_loop();
             vesc_lisp_panel_poll_loop();
+            if (vesc_io_data_is_active()) {
+                vesc_io_data_loop();
+            }
         }
 
         bool auto_disc = (!user_disc && auto_scan_until_ms != 0 && now < auto_scan_until_ms);

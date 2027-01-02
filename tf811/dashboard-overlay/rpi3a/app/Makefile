@@ -52,7 +52,7 @@ CFLAGS += -I$(REPO_ROOT)/components/pal/include
 CFLAGS += $(EXTRA_CFLAGS)
 
 CFLAGS += -I$(HOME)/tf811-work/arm-libs/install/include
-LDFLAGS := -Wl,--gc-sections -L$(HOME)/tf811-work/arm-libs/install/lib -lm -lpthread -lpng -lz -latomic
+LDFLAGS := -Wl,--gc-sections -Wl,--wrap=lv_async_call -L$(HOME)/tf811-work/arm-libs/install/lib -lm -lpthread -lpng -lz -latomic
 
 # One feature configuration for all Linux board profiles.
 include $(REPO_ROOT)/components/pal/linux/linux-aa.mk
