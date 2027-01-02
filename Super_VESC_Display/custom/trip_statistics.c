@@ -41,11 +41,16 @@ extern lv_ui guider_ui;
 #define MAX_TRIPS_UI 50
 #define MAX_SERIES   150
 
-#ifdef LV_REALDEVICE
+#if defined(LV_REALDEVICE) || defined(RPI3A_PORT)
 #  include "trip_log.h"                 /* trip_summary_t / trip_sample_t + reader */
-#  include "vesc_trip_persist.h"        /* live current-trip totals */
-#  include "freertos/FreeRTOS.h"
-#  include "freertos/task.h"
+#  ifdef LV_REALDEVICE
+#    include "vesc_trip_persist.h"      /* live current-trip totals */
+#    include "freertos/FreeRTOS.h"
+#    include "freertos/task.h"
+#  else
+     extern float    trip_persist_get_trip_km(void);
+     extern uint32_t trip_persist_get_uptime_ms(void);
+#  endif
 #else
 /* Mirror the reader structs so the shared UI code compiles in the simulator. */
 typedef struct {
@@ -505,7 +510,7 @@ static void confirm_yes_cb(lv_event_t *e)
     uint32_t id = s_detail_trip_id;
     if (s_confirm_modal) { lv_obj_del(s_confirm_modal); s_confirm_modal = NULL; }
 
-#ifdef LV_REALDEVICE
+#if defined(LV_REALDEVICE) || defined(RPI3A_PORT)
     /* Persist the hide so it survives reboot and stops counting toward the
      * MAX_TRIPS window. Simulator has no flash log — just drop it in memory. */
     trip_log_delete_trip(id);
@@ -734,7 +739,7 @@ static void build_screen(void)
 
 /* ===================== data source (device vs simulator) ===================== */
 
-#ifdef LV_REALDEVICE
+#if defined(LV_REALDEVICE) || defined(RPI3A_PORT)
 
 static void live_cb(lv_timer_t *t)
 {
@@ -752,6 +757,7 @@ static void live_cb(lv_timer_t *t)
     lv_table_set_cell_value(s_table, 1, 3, b);
 }
 
+#ifdef LV_REALDEVICE
 static void trips_task(void *arg)
 {
     (void)arg;
@@ -786,6 +792,20 @@ static void request_series(uint32_t trip_id)
         s_series_count = 0; on_series_ready(NULL);
     }
 }
+#else /* RPI3A_PORT: fast filesystem read from /vescfs/trips */
+static void request_trips(void)
+{
+    s_trip_count = trip_log_list_trips(s_trips, MAX_TRIPS_UI);
+    on_trips_ready(NULL);
+}
+
+static void request_series(uint32_t trip_id)
+{
+    s_detail_trip_id = trip_id;
+    s_series_count = trip_log_read_series(trip_id, s_series, MAX_SERIES);
+    on_series_ready(NULL);
+}
+#endif
 
 static void start_live(void)
 {

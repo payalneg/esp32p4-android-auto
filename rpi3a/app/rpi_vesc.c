@@ -1290,6 +1290,12 @@ static void ui_update_timer_cb(lv_timer_t *t)
         update_range(rpi_compute_smart_range_km(&st, disp_ah));
     }
     update_uptime(st.has_uptime ? st.uptime_ms : now);
+    {
+        extern void trip_log_tick(const vesc_setup_values_t *rt);
+        vesc_setup_values_t rt;
+        rpi_vesc_fill_setup_values(&rt);
+        trip_log_tick(&rt);
+    }
 }
 
 void rpi_vesc_start(void)
@@ -1297,6 +1303,8 @@ void rpi_vesc_start(void)
     if (s_running) return;
     s_running = true;
     s_fps_last_ms = rpi_tick_ms();
+    extern void trip_log_init(void);
+    trip_log_init();
 
     if (pthread_create(&s_usb_tid, NULL, usb_thread, NULL) == 0) {
         s_usb_started = true;
@@ -1320,6 +1328,8 @@ void rpi_vesc_stop(void)
         pthread_join(s_can_tid, NULL);
         s_can_started = false;
     }
+    extern void rpi_trip_log_flush(void);
+    rpi_trip_log_flush();
 }
 
 bool rpi_vesc_is_connected(void)

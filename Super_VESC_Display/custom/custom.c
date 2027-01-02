@@ -2930,7 +2930,8 @@ static void reset_trip_button_event_cb(lv_event_t *e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
         return;
     }
-#ifdef LV_REALDEVICE
+#if defined(LV_REALDEVICE) || defined(RPI3A_PORT)
+    extern void battery_calc_reset_trip_and_ah(void);
     battery_calc_reset_trip_and_ah();
 #endif
     if (settings_info_label) {

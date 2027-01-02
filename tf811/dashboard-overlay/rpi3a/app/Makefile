@@ -49,6 +49,7 @@ CFLAGS += -I$(REPO_ROOT)/components/vesc_config
 CFLAGS += -I$(REPO_ROOT)/components/vesc_ui/include
 CFLAGS += -I$(REPO_ROOT)/components/dev_settings/include
 CFLAGS += -I$(REPO_ROOT)/components/pal/include
+CFLAGS += -I$(REPO_ROOT)/components/trip_log/include
 CFLAGS += $(EXTRA_CFLAGS)
 
 CFLAGS += -I$(HOME)/tf811-work/arm-libs/install/include
@@ -70,7 +71,7 @@ include $(PRJ_DIR)/custom/custom.mk
 VC_DIR       := $(REPO_ROOT)/components/vesc_config
 VESC_CAN_DIR := $(REPO_ROOT)/components/vesc_can
 
-CSRCS += rpi_backend.c pal_linux.c
+CSRCS += rpi_backend.c rpi_trip_log.c pal_linux.c
 CSRCS += vesc_config_runtime.c vesc_config_serdes.c
 CSRCS += $(notdir $(wildcard $(VC_DIR)/generated/*.c))
 CSRCS += buffer.c crc.c
